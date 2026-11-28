@@ -14,6 +14,9 @@ class libvisca_thread : public ptz_backend {
 	volatile long pan_rsvd, tilt_rsvd, zoom_rsvd;
 	volatile int preset_rsvd;
 	volatile long zoom_got;
+	volatile long fine_pan,
+		fine_tilt; // wanted speed in hundredths of the speed-table unit, for a head that takes it
+	bool fine_ok;      // the device at the other end is an X70 head with fine speeds
 
 	static void *thread_main(void *);
 	void thread_connect();
@@ -30,6 +33,12 @@ public:
 	{
 		os_atomic_set_long(&pan_rsvd, pan);
 		os_atomic_set_long(&tilt_rsvd, tilt);
+	}
+	void set_pantiltzoom_speed(float pan, float tilt, float zoom) override
+	{
+		(void)zoom;
+		os_atomic_set_long(&fine_pan, (long)(pan < 0 ? pan * 100.0f - 0.5f : pan * 100.0f + 0.5f));
+		os_atomic_set_long(&fine_tilt, (long)(tilt < 0 ? tilt * 100.0f - 0.5f : tilt * 100.0f + 0.5f));
 	}
 	void set_zoom_speed(int zoom) override { os_atomic_set_long(&zoom_rsvd, zoom); }
 	void recall_preset(int preset) override

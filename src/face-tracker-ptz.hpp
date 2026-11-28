@@ -82,9 +82,12 @@ struct face_tracker_ptz
 	float zone_last_x[2];        // where the person was, relative to the target point, when last seen (px)
 	float zone_pursuit_left;     // seconds of pursuit remaining
 	float zone_pursuit_cmd;
-	bool pan_only;   // tilt is left where the operator put it
-	float lead_frac; // lead room when walking, as a fraction of the picture width
-	float zone_lead; // lead room in use right now, px (eases in and out)
+	bool pan_only;                   // tilt is left where the operator put it
+	float lead_frac;                 // lead room when walking, as a fraction of the picture width
+	float zone_lead;                 // lead room in use right now, px (eases in and out)
+	float zone_xf[2], zone_xd[2];    // the framing error, smoothed, and its rate of change
+	float zone_out[2], zone_walk[2]; // time spent outside the tolerance box; time spent at a walking pace
+	float zone_u[2], zone_ud[2];     // the picture speed being asked for, eased, and its rate of change
 
 	// What happened in the last minute, written to the OBS log as one "X70-STATS" line for tuning afterwards.
 	struct stats_s

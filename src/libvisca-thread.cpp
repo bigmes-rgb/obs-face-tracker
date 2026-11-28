@@ -8,6 +8,7 @@
 #include "plugin-macros.generated.h"
 #include "libvisca-thread.hpp"
 #include "libvisca.h"
+#include <algorithm>
 #ifdef _WIN32
 #include <winsock.h>
 #endif
@@ -32,6 +33,9 @@ libvisca_thread::libvisca_thread()
 	tilt_rsvd = 0;
 	zoom_rsvd = 0;
 	zoom_got = 0;
+	fine_pan = 0;
+	fine_tilt = 0;
+	fine_ok = false;
 	pthread_mutex_init(&mutex, 0);
 
 	add_ref(); // release inside thread_main
@@ -114,6 +118,10 @@ void libvisca_thread::thread_connect()
 	debug("libvisca_thread::thread_connect sending VISCA_clear...");
 	camera->address = 1;
 	VISCA_clear(iface, camera);
+	// An X70 head says so in its answer to the version question, and then takes speeds as exact numbers instead of
+	// the 24 steps of the standard command. Any other camera gets the standard command.
+	fine_ok = VISCA_get_camera_info(iface, camera) == VISCA_SUCCESS && camera->model == 0x5870;
+	blog(LOG_INFO, "camera link: %s", fine_ok ? "X70 head, fine speed control" : "standard speed steps");
 	debug("libvisca_thread::thread_connect exiting successfully");
 }
 
@@ -172,6 +180,31 @@ static inline bool send_pantilt(struct _VISCA_interface *iface, struct _VISCA_ca
 	return true;
 }
 
+extern "C" {
+void _VISCA_init_packet(VISCAPacket_t *packet);
+void _VISCA_append_byte(VISCAPacket_t *packet, unsigned char byte);
+uint32_t _VISCA_send_packet_with_reply(VISCAInterface_t *iface, VISCACamera_t *camera, VISCAPacket_t *packet);
+}
+
+// Pan and tilt speed as exact numbers (hundredths of the speed-table unit, signed): 8x 01 06 7E pppp tttt FF, each
+// value as four half-bytes. Understood by the X70 head only.
+static inline bool send_pantilt_fine(struct _VISCA_interface *iface, struct _VISCA_camera *camera, long pan, long tilt)
+{
+	pan = std::max(-32000L, std::min(32000L, pan));
+	tilt = std::max(-32000L, std::min(32000L, tilt));
+	const unsigned p = (unsigned)(pan & 0xFFFF), t = (unsigned)(tilt & 0xFFFF);
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x01);
+	_VISCA_append_byte(&packet, 0x06);
+	_VISCA_append_byte(&packet, 0x7E);
+	for (int sh = 12; sh >= 0; sh -= 4)
+		_VISCA_append_byte(&packet, (unsigned char)((p >> sh) & 0x0F));
+	for (int sh = 12; sh >= 0; sh -= 4)
+		_VISCA_append_byte(&packet, (unsigned char)((t >> sh) & 0x0F));
+	return _VISCA_send_packet_with_reply(iface, camera, &packet) == VISCA_SUCCESS;
+}
+
 static inline bool send_zoom(struct _VISCA_interface *iface, struct _VISCA_camera *camera, int zoom, int retry = 0)
 {
 	debug("send_zoom moving zoom=%d", zoom);
@@ -222,9 +255,17 @@ void libvisca_thread::thread_loop()
 		bool ptz_changed = false;
 		// While the camera is being driven, repeat the command a few times per second so that the
 		// device can stop by itself if this program or the network goes away.
+		if (fine_ok) {
+			// exact speeds; at most 25 a second, which is plenty for a head that eases every change
+			pan = os_atomic_load_long(&fine_pan);
+			tilt = os_atomic_load_long(&fine_tilt);
+		}
 		bool keepalive = (pan != 0 || tilt != 0) && os_gettime_ns() - pantilt_sent_ns > 400000000ULL;
-		if (pan != pan_prev || tilt != tilt_prev || keepalive) {
-			if (send_pantilt(iface, camera, pan, tilt)) {
+		const bool may_send = !fine_ok || os_gettime_ns() - pantilt_sent_ns > 40000000ULL ||
+				      (pan == 0 && tilt == 0);
+		if ((pan != pan_prev || tilt != tilt_prev || keepalive) && may_send) {
+			if (fine_ok ? send_pantilt_fine(iface, camera, pan, tilt)
+				    : send_pantilt(iface, camera, pan, tilt)) {
 				pantilt_sent_ns = os_gettime_ns();
 				pan_prev = pan;
 				tilt_prev = tilt;

@@ -56,6 +56,7 @@ public:
 	{
 		if (dev) {
 			dev->set_pantilt_speed(0, 0);
+			dev->set_pantiltzoom_speed(0.0f, 0.0f, 0.0f);
 			dev->set_zoom_speed(0);
 			dev->release();
 			dev = NULL;
@@ -280,8 +281,15 @@ static void ftptz_update(void *data, obs_data_t *settings)
 	s->tlpf.v[0] = s->tlpf.v[1] = (float)obs_data_get_double(settings, "Tdlpf");
 	s->tlpf.v[2] = (float)obs_data_get_double(settings, "Tdlpf_z");
 	s->zone_mode = obs_data_get_bool(settings, "zone_mode");
-	s->zone_x = (float)choice_value(settings, "sensitivity", ch_sens_w, "zone_w_pct") * 0.5e-2f;
-	s->zone_y = (float)choice_value(settings, "sensitivity", ch_sens_h, "zone_h_pct") * 0.5e-2f;
+	if (!obs_data_get_bool(settings, "ui_v4")) {
+		obs_data_set_double(settings, "zone_w_pct",
+				    choice_value(settings, "sensitivity", ch_sens_w, "zone_w_pct"));
+		obs_data_set_double(settings, "zone_h_pct",
+				    choice_value(settings, "sensitivity", ch_sens_h, "zone_h_pct"));
+		obs_data_set_bool(settings, "ui_v4", true);
+	}
+	s->zone_x = (float)obs_data_get_double(settings, "zone_w_pct") * 0.5e-2f;
+	s->zone_y = (float)obs_data_get_double(settings, "zone_h_pct") * 0.5e-2f;
 	s->zone_anticipation = (float)obs_data_get_double(settings, "zone_anticipation");
 	s->zone_strength = (float)obs_data_get_double(settings, "zone_strength");
 	if (s->zone_strength < 0.2f)
@@ -470,6 +478,36 @@ static bool ptz_type_modified(obs_properties_t *props, obs_property_t *, obs_dat
 }
 
 // Everyday settings are always shown; everything else appears only with "Show advanced settings".
+// The tolerance box: picking a named size sets the two sliders; moving a slider makes it "my own size".
+static bool tolerance_choice_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const char *c = obs_data_get_string(settings, "sensitivity");
+	for (int i = 0; ch_sens_w[i].name; i++) {
+		if (strcmp(c, ch_sens_w[i].name) == 0) {
+			if (obs_data_get_double(settings, "zone_w_pct") == ch_sens_w[i].value &&
+			    obs_data_get_double(settings, "zone_h_pct") == ch_sens_h[i].value)
+				return false;
+			obs_data_set_double(settings, "zone_w_pct", ch_sens_w[i].value);
+			obs_data_set_double(settings, "zone_h_pct", ch_sens_h[i].value);
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool tolerance_size_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	const double w = obs_data_get_double(settings, "zone_w_pct"), h = obs_data_get_double(settings, "zone_h_pct");
+	const char *want = "custom";
+	for (int i = 0; ch_sens_w[i].name; i++)
+		if (w == ch_sens_w[i].value && h == ch_sens_h[i].value)
+			want = ch_sens_w[i].name;
+	if (strcmp(obs_data_get_string(settings, "sensitivity"), want) == 0)
+		return false;
+	obs_data_set_string(settings, "sensitivity", want);
+	return true;
+}
+
 static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
 	static const char *advanced[] = {
@@ -591,16 +629,24 @@ static obs_properties_t *ftptz_properties(void *data)
 	{
 		obs_properties_t *pp = obs_properties_create();
 		obs_property_t *p;
-		p = obs_properties_add_list(pp, "sensitivity", obs_module_text("Sensitivity"), OBS_COMBO_TYPE_LIST,
-					    OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(p, obs_module_text("Low: calm camera, ignores small movements"), "low");
+		p = obs_properties_add_list(pp, "sensitivity", obs_module_text("Tolerance box (yellow)"),
+					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(p, obs_module_text("Large: calm camera, ignores small movements"), "low");
 		obs_property_list_add_string(p, obs_module_text("Medium"), "medium");
-		obs_property_list_add_string(p, obs_module_text("High: follows small movements too"), "high");
-		obs_property_list_add_string(p, obs_module_text("Custom (numbers under Advanced)"), "custom");
+		obs_property_list_add_string(p, obs_module_text("Small: follows small movements too"), "high");
+		obs_property_list_add_string(p, obs_module_text("My own size (the two sliders below)"), "custom");
 		obs_property_set_long_description(
-			p,
-			obs_module_text("How far the person may move from the yellow cross before the camera follows. "
-					"The big yellow box on the preview shows it."));
+			p, obs_module_text("While the head stays inside the big yellow box the camera holds still. "
+					   "Leaving it starts a smooth move that brings the head back to the yellow "
+					   "cross; the small yellow box is where the camera comes to rest again. Also "
+					   "called dead zone or sensitivity on tracking cameras."));
+		obs_property_set_modified_callback(p, tolerance_choice_modified);
+		p = obs_properties_add_float_slider(pp, "zone_w_pct", obs_module_text("Box width"), 4.0, 80.0, 1.0);
+		obs_property_float_set_suffix(p, " % of the picture width");
+		obs_property_set_modified_callback(p, tolerance_size_modified);
+		p = obs_properties_add_float_slider(pp, "zone_h_pct", obs_module_text("Box height"), 4.0, 80.0, 1.0);
+		obs_property_float_set_suffix(p, " % of the picture height");
+		obs_property_set_modified_callback(p, tolerance_size_modified);
 		p = obs_properties_add_list(pp, "zone_strength", obs_module_text("Speed"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Gentle: slow, smooth catching up"), 0.6);
@@ -663,12 +709,6 @@ static obs_properties_t *ftptz_properties(void *data)
 		p = obs_properties_add_float_slider(pp, "lead_pct", obs_module_text("Space in front = Custom"), 0.0,
 						    15.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the width");
-		p = obs_properties_add_float_slider(
-			pp, "zone_w_pct", obs_module_text("Sensitivity = Custom: rest zone width"), 4.0, 80.0, 1.0);
-		obs_property_float_set_suffix(p, " % of the width");
-		p = obs_properties_add_float_slider(
-			pp, "zone_h_pct", obs_module_text("Sensitivity = Custom: rest zone height"), 4.0, 80.0, 1.0);
-		obs_property_float_set_suffix(p, " % of the height");
 		p = obs_properties_add_float_slider(
 			pp, "search_b_pct", obs_module_text("Seats = Custom: ignore the bottom"), 0.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the height");
@@ -1240,11 +1280,21 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				s->zone_lead += (want - s->zone_lead) * std::min(1.0f, second / 0.8f);
 				x += s->zone_lead;
 			}
-			if (std::abs(s->zone_v[i]) > v_walk)
-				s->zone_fast_s[i] += second;
-			else
-				s->zone_fast_s[i] = 0.0f;
-
+			// ---- The operator model. Measured against the earlier law in a closed-loop simulation
+			// (tools/framing_sim.py): the camera no longer answers swaying at all, and its speed changes
+			// two to five times more gently, for a little more trailing behind a fast walker.
+			//
+			// 1. The error is smoothed twice over, so the flicker of the detector never reaches the motors.
+			// 2. Outside the tolerance box the camera waits before it follows, less the further out the
+			//    person is: a lean comes back by itself. Steady walking (a held pace, not a sway) starts it
+			//    at once, and so does being far out.
+			// 3. The speed asked of the head eases in and out by itself (a critically damped follower), so
+			//    starts, stops and reversals are curves, never steps.
+			const float w_cmd = s->zone_strength < 0.8f ? 7.0f : s->zone_strength > 1.3f ? 14.0f : 10.0f;
+			const float dwell = 0.9f, t_walk = 0.5f;
+			const float v_pace = 0.10f * size; // a walk; the peak of a sway stays under this
+			const int n_sub = std::max(1, std::min(8, (int)ceilf(second / 0.012f)));
+			const float h = second / (float)n_sub;
 			if (!s->face_found) {
 				// Just lost. If the person was walking out of the side of the picture, keep turning that
 				// way for a moment: they are most likely just beyond the edge.
@@ -1253,42 +1303,83 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				    s->zone_last_x[0] * s->zone_v[0] > 0.0f &&
 				    s->zone_last_x[0] * s->zone_cmd[0] > 0.0f) {
 					s->zone_pursuit_left = s->pursuit_s;
-					s->zone_pursuit_cmd = s->zone_cmd[0];
+					s->zone_pursuit_cmd = s->zone_u[0];
 					blog(LOG_INFO,
 					     "presenter walked out of the picture: turning after them for %.1f s",
 					     s->pursuit_s);
 				}
 				s->zone_moving[i] = false;
 				s->zone_v[i] = 0.0f;
-				s->zone_fast_s[i] = 0.0f;
-			} else if (!s->zone_moving[i] && (std::abs(x) > outer || s->zone_fast_s[i] > 0.3f)) {
-				s->zone_moving[i] = true;
-			} else if (s->zone_moving[i] && std::abs(x) < inner && std::abs(s->zone_v[i]) < v_still) {
-				s->zone_moving[i] = false;
-			}
-
-			float cmd = 0.0f;
-			if (s->face_found) {
-				s->zone_last_x[i] = x;
+				s->zone_xf[i] = s->zone_xd[i] = 0.0f;
+				s->zone_out[i] = s->zone_walk[i] = 0.0f;
+			} else {
+				if (!s->face_found_last) { // seen again: start from where they are, not from an old error
+					s->zone_xf[i] = x;
+					s->zone_xd[i] = 0.0f;
+				}
+				const float wf = 2.0f / 0.06f;
+				for (int k = 0; k < n_sub; k++) {
+					const float a = wf * wf * (x - s->zone_xf[i]) - 2.0f * wf * s->zone_xd[i];
+					s->zone_xd[i] += a * h;
+					s->zone_xf[i] += s->zone_xd[i] * h;
+				}
+				s->zone_last_x[i] = s->zone_xf[i];
 				if (i == 0)
 					s->zone_pursuit_left = 0.0f;
-			} else if (i == 0 && s->zone_pursuit_left > 0.0f) {
-				s->zone_pursuit_left -= second;
-				cmd = s->zone_pursuit_cmd;
 			}
-			if (s->zone_moving[i]) {
+			const float xf = s->zone_xf[i], ax = std::abs(xf);
+			if (s->face_found) {
+				if (ax > outer)
+					s->zone_out[i] += second * (1.0f + 3.0f * (ax - outer) / std::max(1.0f, outer));
+				else
+					s->zone_out[i] = std::max(0.0f, s->zone_out[i] - 2.0f * second);
+				if (std::abs(s->zone_v[i]) > v_pace)
+					s->zone_walk[i] += second;
+				else
+					s->zone_walk[i] = std::max(0.0f, s->zone_walk[i] - second);
+				if (!s->zone_moving[i] &&
+				    (s->zone_out[i] > dwell || ax > 0.3f * size || s->zone_walk[i] > t_walk)) {
+					s->zone_moving[i] = true;
+				} else if (s->zone_moving[i] && ax < 0.25f * outer &&
+					   std::abs(s->zone_v[i]) < 0.03f * size &&
+					   std::abs(s->zone_u[i]) < 0.03f * size) {
+					s->zone_moving[i] = false;
+					s->zone_out[i] = 0.0f;
+				}
+			}
+
+			// what the picture should do, in pixels a second
+			float tgt = 0.0f;
+			if (!s->face_found && i == 0 && s->zone_pursuit_left > 0.0f) {
+				s->zone_pursuit_left -= second;
+				tgt = s->zone_pursuit_cmd;
+			} else if (s->zone_moving[i]) {
 				// position: bring the person to the middle. speed: travel with them. Without a measured
 				// camera speed the second part is only an estimate, so it is used at half strength.
 				const float ff = s->zone_anticipation * (measured ? 1.0f : 0.5f);
 				// How firmly to pull the person back: the chosen strength, and firmer still when they are
 				// far from the middle and about to leave the picture.
 				float pull = s->zone_strength;
-				if (std::abs(x) > 0.3f * size)
+				if (ax > 0.3f * size)
 					pull *= 1.6f;
-				cmd = (pull * x + ff * s->zone_v[i]) / (K * s->zone_gain[i]);
+				// their speed, less the flicker a standing person shows
+				const float v = s->zone_v[i];
+				const float vv = std::abs(v) > 0.02f * size ? v - (v > 0 ? 0.02f : -0.02f) * size
+									    : 0.0f;
+				tgt = pull * xf + ff * vv;
 				const float cmd_max = 0.6f * size;
-				cmd = std::max(-cmd_max, std::min(cmd_max, cmd));
+				tgt = std::max(-cmd_max, std::min(cmd_max, tgt));
 			}
+			if (i == 1 && s->pan_only)
+				tgt = 0.0f; // tilt stays where the operator left it
+			for (int k = 0; k < n_sub; k++) {
+				const float a = w_cmd * w_cmd * (tgt - s->zone_u[i]) - 2.0f * w_cmd * s->zone_ud[i];
+				s->zone_ud[i] += a * h;
+				s->zone_u[i] += s->zone_ud[i] * h;
+			}
+			if (tgt == 0.0f && std::abs(s->zone_u[i]) < 0.002f * size)
+				s->zone_u[i] = s->zone_ud[i] = 0.0f; // at rest means at rest
+			float cmd = s->zone_u[i] / (K * s->zone_gain[i]);
 			if (i == 1 && s->pan_only)
 				cmd = 0.0f; // tilt stays where the operator left it
 			s->zone_cmd[i] = cmd;
@@ -1768,8 +1859,8 @@ static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = fal
 				// head leaves the big box and stops once it is back inside the small one.
 				still_x = s->zone_x * (float)s->known_width;
 				still_y = s->zone_y * (float)s->known_height;
-				draw_box(rcx - still_x * 0.3f, rcy - still_y * 0.3f, rcx + still_x * 0.3f,
-					 rcy + still_y * 0.3f);
+				draw_box(rcx - still_x * 0.25f, rcy - still_y * 0.25f, rcx + still_x * 0.25f,
+					 rcy + still_y * 0.25f);
 			}
 			if (still_x > 0.0f && still_y > 0.0f)
 				draw_box(rcx - still_x, rcy - still_y, rcx + still_x, rcy + still_y);

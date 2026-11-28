@@ -1236,7 +1236,6 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			//  - when they stop, the camera eases them back to the middle and rests.
 			const float size = i == 0 ? (float)s->known_width : (float)s->known_height;
 			const float outer = (i == 0 ? s->zone_x : s->zone_y) * size;
-			const float inner = outer * 0.3f;
 			const float K = 1.0f; // 1/s: how a calibrated head answers with the speed settings as designed
 			// The person's own speed is what the detector sees plus what the camera's movement takes away.
 			// The camera's movement is measured from the background sliding across the picture. If that

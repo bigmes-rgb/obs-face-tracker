@@ -79,7 +79,7 @@ struct choice_s
 static const choice_s ch_headroom[] = {{"tight", 18.0}, {"normal", 25.0}, {"generous", 32.0}, {NULL, 0}};
 static const choice_s ch_lead[] = {{"off", 0.0}, {"some", 5.0}, {"more", 9.0}, {NULL, 0}};
 static const choice_s ch_sens_w[] = {{"high", 12.0}, {"medium", 20.0}, {"low", 32.0}, {NULL, 0}};
-static const choice_s ch_sens_h[] = {{"high", 12.0}, {"medium", 20.0}, {"low", 28.0}, {NULL, 0}};
+static const choice_s ch_sens_h[] = {{"high", 10.0}, {"medium", 14.0}, {"low", 20.0}, {NULL, 0}};
 static const choice_s ch_seats[] = {{"none", 0.0}, {"low", 15.0}, {"medium", 28.0}, {"high", 40.0}, {NULL, 0}};
 
 static bool pairs_apply_names(obs_data_t *settings);
@@ -971,7 +971,7 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, "head_top_pct", 25.0);
 	obs_data_set_default_double(settings, "head_left_pct", 50.0);
 	obs_data_set_default_double(settings, "zone_w_pct", 20.0);
-	obs_data_set_default_double(settings, "zone_h_pct", 20.0);
+	obs_data_set_default_double(settings, "zone_h_pct", 14.0);
 	obs_data_set_default_double(settings, "search_l_pct", 0.0);
 	obs_data_set_default_double(settings, "search_r_pct", 0.0);
 	obs_data_set_default_double(settings, "search_t_pct", 0.0);
@@ -1273,7 +1273,17 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			//    for them to reach the edge of the zone;
 			//  - when they stop, the camera eases them back to the middle and rests.
 			const float size = i == 0 ? (float)s->known_width : (float)s->known_height;
-			const float outer = (i == 0 ? s->zone_x : s->zone_y) * size;
+			float outer = (i == 0 ? s->zone_x : s->zone_y) * size;
+			// Up and down, the box may not be so tall that the head could rest against the top of the picture:
+			// it reaches no higher than the room there is above the head's proper place.
+			if (i == 1) {
+				float half_head = 0.08f * size;
+				if (s->face_found && !s->ftm->tracker_rects.empty())
+					half_head = 0.5f * (float)(s->ftm->tracker_rects[0].rect.y1 -
+								   s->ftm->tracker_rects[0].rect.y0);
+				const float room = (0.5f - s->track_y) * size - half_head - 0.03f * size;
+				outer = std::min(outer, std::max(0.03f * size, room));
+			}
 			const float K = 1.0f; // 1/s: how a calibrated head answers with the speed settings as designed
 			// The person's own speed is what the detector sees plus what the camera's movement takes away.
 			// The camera's movement is measured from the background sliding across the picture. If that
@@ -1328,7 +1338,20 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			// 3. The speed asked of the head eases in and out by itself (a critically damped follower), so
 			//    starts, stops and reversals are curves, never steps.
 			const float w_cmd = s->zone_strength < 0.8f ? 7.0f : s->zone_strength > 1.3f ? 14.0f : 10.0f;
-			const float dwell = 0.9f, t_walk = 0.5f;
+			// how long to wait outside the box before following: a calm camera rides out a lean, a firm one
+			// goes almost at once
+			const float dwell = s->zone_strength < 0.8f ? 1.0f : s->zone_strength > 1.3f ? 0.3f : 0.6f;
+			const float t_walk = 0.5f;
+			// The tolerance box is for comfort; it never excuses a cut-off head. If the head is at the edge
+			// of the picture, the camera moves now.
+			bool must = false;
+			if (s->face_found && !s->ftm->tracker_rects.empty()) {
+				const auto &hr = s->ftm->tracker_rects[0].rect;
+				if (i == 1)
+					must = (float)hr.y0 < 0.04f * size || (float)hr.y1 > 0.97f * size;
+				else
+					must = (float)hr.x0 < 0.03f * size || (float)hr.x1 > 0.97f * size;
+			}
 			const float v_pace = 0.10f * size; // a walk; the peak of a sway stays under this
 			const int n_sub = std::max(1, std::min(8, (int)ceilf(second / 0.012f)));
 			const float h = second / (float)n_sub;
@@ -1375,9 +1398,9 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				else
 					s->zone_walk[i] = std::max(0.0f, s->zone_walk[i] - second);
 				if (!s->zone_moving[i] &&
-				    (s->zone_out[i] > dwell || ax > 0.3f * size || s->zone_walk[i] > t_walk)) {
+				    (must || s->zone_out[i] > dwell || ax > 0.3f * size || s->zone_walk[i] > t_walk)) {
 					s->zone_moving[i] = true;
-				} else if (s->zone_moving[i] && ax < 0.25f * outer &&
+				} else if (s->zone_moving[i] && !must && ax < 0.25f * outer &&
 					   std::abs(s->zone_v[i]) < 0.03f * size &&
 					   std::abs(s->zone_u[i]) < 0.03f * size) {
 					s->zone_moving[i] = false;
@@ -1900,6 +1923,16 @@ static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = fal
 				// head leaves the big box and stops once it is back inside the small one.
 				still_x = s->zone_x * (float)s->known_width;
 				still_y = s->zone_y * (float)s->known_height;
+				{ // the box is drawn as it acts: no taller than the room above the head (see tick_filter)
+					const float hh = (float)s->known_height;
+					float half_head = 0.08f * hh;
+					if (!s->ftm->tracker_rects.empty())
+						half_head = 0.5f * (float)(s->ftm->tracker_rects[0].rect.y1 -
+									   s->ftm->tracker_rects[0].rect.y0);
+					still_y = std::min(still_y,
+							   std::max(0.03f * hh,
+								    (0.5f - s->track_y) * hh - half_head - 0.03f * hh));
+				}
 				draw_box(rcx - still_x * 0.25f, rcy - still_y * 0.25f, rcx + still_x * 0.25f,
 					 rcy + still_y * 0.25f);
 			}

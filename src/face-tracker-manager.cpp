@@ -555,7 +555,10 @@ void face_tracker_manager::tick(float second)
 			float hx, hy;
 			pose_known = pose_on && presenter.head_point(t_now, hx, hy);
 			if (pose_known) {
-				cx = hx;
+				// up and down: the head. left and right: the torso, which stays put through leans and
+				// gestures (the head only if the torso is not known).
+				float tx;
+				cx = presenter.torso_x(t_now, tx) ? tx : hx;
 				top = hy - head * 0.55f; // the point is the middle of the face
 			}
 			presenter_facing = pose_known ? presenter.facing(t_now) : 0.0f;

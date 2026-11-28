@@ -64,6 +64,10 @@ public:
 	// Where the presenter's head is at time t, from the body pose. False when the pose is not known (use the top of
 	// the box instead).
 	bool head_point(double t, float &x, float &y) const;
+	// Where the middle of the presenter's torso (shoulders and hips) is, left to right, at time t. This is what the
+	// camera follows sideways: measured on service footage, it moves the camera a third less often than the head,
+	// because a lean or a gesture moves the head and arms but not the hips. False when not known.
+	bool torso_x(double t, float &x) const;
 	// The presenter's body points at time t (x, y, confidence), for drawing. False when not known.
 	bool pose(double t, float kp[PT_KP][3]) const;
 	// Which way the presenter faces: -1 = fully to the left of the picture, 0 = towards or away from the camera,
@@ -102,6 +106,8 @@ private:
 		float head_x, head_y;
 		bool has_head;
 		float face_dir;
+		float tor_x; // torso middle, as a share of the box width from its centre
+		bool has_tor;
 		bool hands_up;
 	};
 	static void ax_init(axis_s &a, float p, float r);

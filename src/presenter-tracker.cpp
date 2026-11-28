@@ -113,6 +113,8 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.head_x = tr.head_y = 0.0f;
 	tr.has_head = false;
 	tr.face_dir = 0.0f;
+	tr.tor_x = 0.0f;
+	tr.has_tor = false;
 	tr.hands_up = false;
 	if (d.has_sig) {
 		memcpy(tr.sig[0], d.sig, sizeof(tr.sig[0]));
@@ -226,6 +228,22 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				tr.kp[k][2] = d.kp[k][2];
 			}
 			tr.t_kp = t;
+			// the torso: both shoulders, and both hips when they are in view (behind a lectern or below the
+			// picture they are not, and the shoulders stand in)
+			if (tr.kp[5][2] >= 0.35f && tr.kp[6][2] >= 0.35f) {
+				float tx = (tr.kp[5][0] + tr.kp[6][0]) * 0.5f;
+				if (tr.kp[11][2] >= 0.35f && tr.kp[12][2] >= 0.35f && tr.kp[11][1] < 1.0f &&
+				    tr.kp[12][1] < 1.0f)
+					tx = (tx + (tr.kp[11][0] + tr.kp[12][0]) * 0.5f) * 0.5f;
+				if (fabsf(tx) < 0.6f) {
+					if (!tr.has_tor) {
+						tr.tor_x = tx;
+						tr.has_tor = true;
+					} else {
+						tr.tor_x += 0.4f * (tx - tr.tor_x);
+					}
+				}
+			}
 			float sx = 0.0f, sy = 0.0f;
 			int n = 0;
 			for (int k = 0; k < 5; k++) {
@@ -488,6 +506,16 @@ bool presenter_tracker::head_point(double t, float &x, float &y) const
 		return false;
 	x = (x0 + x1) * 0.5f + pr->head_x * (x1 - x0);
 	y = y0 + pr->head_y * (y1 - y0);
+	return true;
+}
+
+bool presenter_tracker::torso_x(double t, float &x) const
+{
+	const track_s *pr = presenter();
+	float x0, y0, x1, y1;
+	if (!pr || !pr->has_tor || t - pr->t_kp > 1.5 || !predict(t, x0, y0, x1, y1))
+		return false;
+	x = (x0 + x1) * 0.5f + pr->tor_x * (x1 - x0);
 	return true;
 }
 

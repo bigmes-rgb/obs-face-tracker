@@ -82,6 +82,8 @@ static const choice_s ch_sens_w[] = {{"high", 12.0}, {"medium", 20.0}, {"low", 3
 static const choice_s ch_sens_h[] = {{"high", 12.0}, {"medium", 20.0}, {"low", 28.0}, {NULL, 0}};
 static const choice_s ch_seats[] = {{"none", 0.0}, {"low", 15.0}, {"medium", 28.0}, {"high", 40.0}, {NULL, 0}};
 
+static bool pairs_apply_names(obs_data_t *settings);
+
 static double choice_value(obs_data_t *settings, const char *choice_key, const choice_s *table, const char *number_key)
 {
 	const char *c = obs_data_get_string(settings, choice_key);
@@ -256,6 +258,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		choice_from_number(settings, "seats", ch_seats, "search_b_pct");
 		obs_data_set_bool(settings, "ui_v3", true);
 	}
+	pairs_apply_names(settings); // a name set from anywhere (this window, the phone page) brings its numbers along
 	s->track_x = obs_data_get_double(settings, "head_left_pct") * 0.01 - 0.5;
 	s->track_y = 0.5 - choice_value(settings, "headroom", ch_headroom, "head_top_pct") * 0.01;
 	s->pan_only = strcmp(obs_data_get_string(settings, "scope"), "pan") == 0;
@@ -281,15 +284,8 @@ static void ftptz_update(void *data, obs_data_t *settings)
 	s->tlpf.v[0] = s->tlpf.v[1] = (float)obs_data_get_double(settings, "Tdlpf");
 	s->tlpf.v[2] = (float)obs_data_get_double(settings, "Tdlpf_z");
 	s->zone_mode = obs_data_get_bool(settings, "zone_mode");
-	if (!obs_data_get_bool(settings, "ui_v4")) {
-		obs_data_set_double(settings, "zone_w_pct",
-				    choice_value(settings, "sensitivity", ch_sens_w, "zone_w_pct"));
-		obs_data_set_double(settings, "zone_h_pct",
-				    choice_value(settings, "sensitivity", ch_sens_h, "zone_h_pct"));
-		obs_data_set_bool(settings, "ui_v4", true);
-	}
-	s->zone_x = (float)obs_data_get_double(settings, "zone_w_pct") * 0.5e-2f;
-	s->zone_y = (float)obs_data_get_double(settings, "zone_h_pct") * 0.5e-2f;
+	s->zone_x = (float)choice_value(settings, "sensitivity", ch_sens_w, "zone_w_pct") * 0.5e-2f;
+	s->zone_y = (float)choice_value(settings, "sensitivity", ch_sens_h, "zone_h_pct") * 0.5e-2f;
 	s->zone_anticipation = (float)obs_data_get_double(settings, "zone_anticipation");
 	s->zone_strength = (float)obs_data_get_double(settings, "zone_strength");
 	if (s->zone_strength < 0.2f)
@@ -478,34 +474,69 @@ static bool ptz_type_modified(obs_properties_t *props, obs_property_t *, obs_dat
 }
 
 // Everyday settings are always shown; everything else appears only with "Show advanced settings".
-// The tolerance box: picking a named size sets the two sliders; moving a slider makes it "my own size".
-static bool tolerance_choice_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+// Settings that come as a named choice plus a number of your own. One rule everywhere: the name decides, unless it
+// says "custom", and the number always shows what is in force - whichever window or page made the change.
+struct pair_s
 {
-	const char *c = obs_data_get_string(settings, "sensitivity");
-	for (int i = 0; ch_sens_w[i].name; i++) {
-		if (strcmp(c, ch_sens_w[i].name) == 0) {
-			if (obs_data_get_double(settings, "zone_w_pct") == ch_sens_w[i].value &&
-			    obs_data_get_double(settings, "zone_h_pct") == ch_sens_h[i].value)
-				return false;
-			obs_data_set_double(settings, "zone_w_pct", ch_sens_w[i].value);
-			obs_data_set_double(settings, "zone_h_pct", ch_sens_h[i].value);
-			return true;
+	const char *choice;
+	const choice_s *table;
+	const char *number;
+};
+static const pair_s setting_pairs[] = {
+	{"headroom", ch_headroom, "head_top_pct"}, {"lead", ch_lead, "lead_pct"},
+	{"sensitivity", ch_sens_w, "zone_w_pct"},  {"sensitivity", ch_sens_h, "zone_h_pct"},
+	{"seats", ch_seats, "search_b_pct"},       {NULL, NULL, NULL}};
+
+// name -> numbers. True if something changed.
+static bool pairs_apply_names(obs_data_t *settings)
+{
+	bool changed = false;
+	for (int k = 0; setting_pairs[k].choice; k++) {
+		const pair_s &pr = setting_pairs[k];
+		const char *c = obs_data_get_string(settings, pr.choice);
+		for (int i = 0; pr.table[i].name; i++) {
+			if (strcmp(c, pr.table[i].name) == 0 &&
+			    obs_data_get_double(settings, pr.number) != pr.table[i].value) {
+				obs_data_set_double(settings, pr.number, pr.table[i].value);
+				changed = true;
+			}
 		}
 	}
-	return false;
+	return changed;
 }
 
-static bool tolerance_size_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+// numbers -> name: the name whose numbers these are, else "custom". True if something changed.
+static bool pairs_apply_numbers(obs_data_t *settings)
 {
-	const double w = obs_data_get_double(settings, "zone_w_pct"), h = obs_data_get_double(settings, "zone_h_pct");
-	const char *want = "custom";
-	for (int i = 0; ch_sens_w[i].name; i++)
-		if (w == ch_sens_w[i].value && h == ch_sens_h[i].value)
-			want = ch_sens_w[i].name;
-	if (strcmp(obs_data_get_string(settings, "sensitivity"), want) == 0)
-		return false;
-	obs_data_set_string(settings, "sensitivity", want);
-	return true;
+	bool changed = false;
+	for (int k = 0; setting_pairs[k].choice; k++) {
+		const pair_s &pr = setting_pairs[k];
+		if (k > 0 && strcmp(setting_pairs[k - 1].choice, pr.choice) == 0)
+			continue; // second number of the same choice: handled with the first
+		const bool two = setting_pairs[k + 1].choice && strcmp(setting_pairs[k + 1].choice, pr.choice) == 0;
+		const char *want = "custom";
+		for (int i = 0; pr.table[i].name; i++) {
+			if (obs_data_get_double(settings, pr.number) == pr.table[i].value &&
+			    (!two || obs_data_get_double(settings, setting_pairs[k + 1].number) ==
+					     setting_pairs[k + 1].table[i].value))
+				want = pr.table[i].name;
+		}
+		if (strcmp(obs_data_get_string(settings, pr.choice), want) != 0) {
+			obs_data_set_string(settings, pr.choice, want);
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+static bool pair_choice_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	return pairs_apply_names(settings);
+}
+
+static bool pair_number_modified(obs_properties_t *, obs_property_t *, obs_data_t *settings)
+{
+	return pairs_apply_numbers(settings);
 }
 
 static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
@@ -613,13 +644,15 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(p, obs_module_text("Tight (closer shots)"), "tight");
 		obs_property_list_add_string(p, obs_module_text("Normal"), "normal");
 		obs_property_list_add_string(p, obs_module_text("Generous (wide shots)"), "generous");
-		obs_property_list_add_string(p, obs_module_text("Custom (number under Advanced)"), "custom");
+		obs_property_list_add_string(p, obs_module_text("My own number (under Advanced)"), "custom");
+		obs_property_set_modified_callback(p, pair_choice_modified);
 		p = obs_properties_add_list(pp, "lead", obs_module_text("Space in front of a walking person"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(p, obs_module_text("None: always centred"), "off");
 		obs_property_list_add_string(p, obs_module_text("A little"), "some");
 		obs_property_list_add_string(p, obs_module_text("More"), "more");
-		obs_property_list_add_string(p, obs_module_text("Custom (number under Advanced)"), "custom");
+		obs_property_list_add_string(p, obs_module_text("My own number (under Advanced)"), "custom");
+		obs_property_set_modified_callback(p, pair_choice_modified);
 		obs_properties_add_group(props, "g_frame",
 					 obs_module_text("2. Framing    (yellow cross = where the head goes)"),
 					 OBS_GROUP_NORMAL, pp);
@@ -640,13 +673,13 @@ static obs_properties_t *ftptz_properties(void *data)
 					   "Leaving it starts a smooth move that brings the head back to the yellow "
 					   "cross; the small yellow box is where the camera comes to rest again. Also "
 					   "called dead zone or sensitivity on tracking cameras."));
-		obs_property_set_modified_callback(p, tolerance_choice_modified);
+		obs_property_set_modified_callback(p, pair_choice_modified);
 		p = obs_properties_add_float_slider(pp, "zone_w_pct", obs_module_text("Box width"), 4.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the picture width");
-		obs_property_set_modified_callback(p, tolerance_size_modified);
+		obs_property_set_modified_callback(p, pair_number_modified);
 		p = obs_properties_add_float_slider(pp, "zone_h_pct", obs_module_text("Box height"), 4.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the picture height");
-		obs_property_set_modified_callback(p, tolerance_size_modified);
+		obs_property_set_modified_callback(p, pair_number_modified);
 		p = obs_properties_add_list(pp, "zone_strength", obs_module_text("Speed"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Gentle: slow, smooth catching up"), 0.6);
@@ -686,6 +719,7 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(p, obs_module_text("Front rows (ignore the bottom 28 %)"), "medium");
 		obs_property_list_add_string(p, obs_module_text("Many rows (ignore the bottom 40 %)"), "high");
 		obs_property_list_add_string(p, obs_module_text("Custom (numbers under Advanced)"), "custom");
+		obs_property_set_modified_callback(p, pair_choice_modified);
 		obs_property_set_long_description(
 			p, obs_module_text("People below the orange line are never followed. Set it so the orange box "
 					   "covers the stage and leaves out the congregation."));
@@ -702,15 +736,18 @@ static obs_properties_t *ftptz_properties(void *data)
 		p = obs_properties_add_float_slider(pp, "head_top_pct",
 						    obs_module_text("Head room = Custom: head this far from the top"),
 						    5.0, 60.0, 1.0);
+		obs_property_set_modified_callback(p, pair_number_modified);
 		obs_property_float_set_suffix(p, " % of the height");
 		p = obs_properties_add_float_slider(pp, "head_left_pct", obs_module_text("Head this far from the left"),
 						    20.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the width");
 		p = obs_properties_add_float_slider(pp, "lead_pct", obs_module_text("Space in front = Custom"), 0.0,
 						    15.0, 1.0);
+		obs_property_set_modified_callback(p, pair_number_modified);
 		obs_property_float_set_suffix(p, " % of the width");
 		p = obs_properties_add_float_slider(
 			pp, "search_b_pct", obs_module_text("Seats = Custom: ignore the bottom"), 0.0, 80.0, 1.0);
+		obs_property_set_modified_callback(p, pair_number_modified);
 		obs_property_float_set_suffix(p, " % of the height");
 		p = obs_properties_add_float_slider(pp, "search_t_pct", obs_module_text("Ignore the top"), 0.0, 80.0,
 						    1.0);
@@ -748,6 +785,11 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_properties_remove_by_name(pp, "follow_mode");
 		obs_properties_remove_by_name(pp, "lock_hold");
 		obs_properties_remove_by_name(pp, "person_model");
+		// the search area is set in percent in group 4; these pixel versions are overwritten from it
+		obs_properties_remove_by_name(pp, "detector_crop_l");
+		obs_properties_remove_by_name(pp, "detector_crop_r");
+		obs_properties_remove_by_name(pp, "detector_crop_t");
+		obs_properties_remove_by_name(pp, "detector_crop_b");
 		obs_properties_add_group(props, "ftm", obs_module_text("Advanced: detector"), OBS_GROUP_NORMAL, pp);
 	}
 
@@ -761,10 +803,6 @@ static obs_properties_t *ftptz_properties(void *data)
 			obs_module_text("Where the face sits in the picture. 0 = middle. Higher numbers put the face "
 					"higher, leaving less space above the head. Typical: 0.15 to 0.35. "
 					"The yellow cross on the preview shows the spot."));
-		p = obs_properties_add_float_slider(pp, "track_x", obs_module_text("Face left or right"), -0.5, +0.5,
-						    0.01);
-		obs_property_set_long_description(p,
-						  obs_module_text("0 = centred. Negative = left, positive = right."));
 		obs_properties_add_float(pp, "track_z", obs_module_text("Zoom"), 0.1, 2.0, 0.05);
 		obs_property_t *p_fps =
 			obs_properties_add_int(pp, "track_fps", obs_module_text("Tracking rate limit"), 0, 60, 1);
@@ -1447,6 +1485,10 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 	const float kp[3] = {s->kp_x / srwh / kp_zoom, s->kp_y / srwh / kp_zoom, s->kp_z / srwh};
 	for (int i = 0; i < 3; i++) {
 		float x = uf.v[i] * kp[i];
+		// An X70 head has its directions set on its own page, once, for joystick, presets and tracking alike.
+		// The "invert" boxes here are for other cameras and are not applied on top of that.
+		if (i < 2 && s->ftm->dev && s->ftm->dev->directions_fixed())
+			x = uf.v[i] * std::abs(kp[i]);
 		s->u_linear[i] = x;
 		int n = s->u[i];
 		switch (i) {

@@ -21,6 +21,9 @@ public:
 	virtual void recall_preset(int preset) = 0;
 	virtual float get_zoom() = 0;
 
+	// True when the device has its own, fixed idea of left/right and up/down (an X70 head).
+	virtual bool directions_fixed() { return false; }
+
 	virtual void set_pantiltzoom_speed(float pan, float tilt, float zoom)
 	{
 		(void)pan;

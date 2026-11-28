@@ -40,6 +40,7 @@ public:
 		os_atomic_set_long(&fine_pan, (long)(pan < 0 ? pan * 100.0f - 0.5f : pan * 100.0f + 0.5f));
 		os_atomic_set_long(&fine_tilt, (long)(tilt < 0 ? tilt * 100.0f - 0.5f : tilt * 100.0f + 0.5f));
 	}
+	bool directions_fixed() override { return fine_ok; }
 	void set_zoom_speed(int zoom) override { os_atomic_set_long(&zoom_rsvd, zoom); }
 	void recall_preset(int preset) override
 	{

@@ -682,7 +682,8 @@ void face_tracker_manager::get_properties(obs_properties_t *pp)
 	obs_properties_add_float(pp, "upsize_t", obs_module_text("Face box padding: top"), -0.4, 4.0, 0.2);
 	obs_properties_add_float(pp, "upsize_b", obs_module_text("Face box padding: bottom"), -0.4, 4.0, 0.2);
 	obs_properties_add_float(
-		pp, "scale", obs_module_text("Shrink picture before analysing (1 = finds smaller faces, 2 = less CPU)"),
+		pp, "scale",
+		obs_module_text("Face detectors only: shrink picture before analysing (Whole person sets this itself)"),
 		1.0, 16.0, 1.0);
 	p = obs_properties_add_list(pp, "detector_engine", obs_module_text("Detector"), OBS_COMBO_TYPE_LIST,
 				    OBS_COMBO_FORMAT_INT);

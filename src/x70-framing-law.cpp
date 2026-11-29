@@ -98,7 +98,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	const float look = set.lookahead;
 	const float bh = std::max(0.05f, in.body_deg);
 	const float C = set.comfort * W;
-	const float far = set.far * W;
+	const float far_px = set.far_off * W;
 	const float e = (in.subj_pan + in.subj_vpan * look) - (in.cam_pan + in.cam_vpan * look) - in.frame_x_deg;
 	const float v = in.subj_vpan;
 	o.err_pan = e;
@@ -186,7 +186,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	const bool moved = std::fabs(in.subj_pan - anchor) > set.disp * bh;
 	// the way out must hold for a moment (a noise spike in the estimate lasts a frame or two)
 	out_conf = heading_out ? out_conf + dt : 0.0f;
-	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far;
+	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px;
 #ifdef X70_LAW_DEBUG
 	if (start && pm != pan_mode::follow)
 		fprintf(stderr,
@@ -204,7 +204,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		}
 		break;
 	case pan_mode::follow:
-		if (off_t >= set.t_off && std::fabs(e) < far)
+		if (off_t >= set.t_off && std::fabs(e) < far_px)
 			pm = pan_mode::hold;
 		break;
 	default:

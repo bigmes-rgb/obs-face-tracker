@@ -41,7 +41,8 @@ libvisca_thread::libvisca_thread()
 	head_st_ms = 0;
 	head_ask_ns = 0;
 	proto = 0;
-	v2_pan = v2_tilt = 0;
+	v2_pan = 0;
+	v2_tilt = 0;
 	prof_a = 80;  // 8 deg/s^2 until the tracker says otherwise
 	prof_d = 140; // 14 deg/s^2
 	prof_j = 60;  // 60 deg/s^3

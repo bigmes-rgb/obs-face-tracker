@@ -44,7 +44,7 @@ struct law_settings
 					   //     following starts when he reaches the edge of the box
 	float v_off = 0.10f;               // body heights / s: stopped
 	float t_off = 0.15f;               // s below that before the camera stops
-	float far = 0.30f;                 // share of the width off the framing point: follow at once
+	float far_off = 0.30f;             // share of the width off the framing point: follow at once
 	float reframe_after = 2.5f;        // s outside the comfort box, standing, before a reframe
 	float reframe_speed = 0.04f;       // widths / s, the speed of a reframe
 	float v_max = 0.9f;                // widths / s, never faster than this

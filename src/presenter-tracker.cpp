@@ -24,7 +24,7 @@ static const float FORGET = 1.5f;     // s. Other people are forgotten this long
 static const float SIM_SAME = 0.6f;     // this similar: the same person (used to take a lost presenter back)
 static const float SIM_NEW_VIEW = 0.7f; // below this against every remembered view: remember this view as well
 // Taking a lost presenter back: only someone about his size in the picture (as Trackmind's lock gate, 70-140 %).
-static const float SIZE_MIN = 0.7f, SIZE_MAX = 1.4f;
+static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
 
 void presenter_tracker::take_measurements(std::vector<measurement> &out)
 {
@@ -508,7 +508,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				continue;
 			// about his size in the picture: someone much nearer or further away is someone else
 			const float ratio = (dets[di].y1 - dets[di].y0) / std::max(1.0f, pr->h);
-			if (ratio < SIZE_MIN || ratio > SIZE_MAX)
+			if (ratio < SIZE_GATE_LO || ratio > SIZE_GATE_HI)
 				continue;
 			const float sim = track_similarity(*pr, dets[di]);
 			if (sim > back_sim) {
@@ -543,7 +543,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const track_s &o = tracks[i];
 			if (o.id == presenter_id || o.n_sig == 0 || t - o.t_seen > 0.3)
 				continue;
-			if (o.h / std::max(1.0f, pr->h) < SIZE_MIN || o.h / std::max(1.0f, pr->h) > SIZE_MAX)
+			if (o.h / std::max(1.0f, pr->h) < SIZE_GATE_LO || o.h / std::max(1.0f, pr->h) > SIZE_GATE_HI)
 				continue;
 			float sim = 0.0f;
 			for (int a = 0; a < pr->n_sig; a++)

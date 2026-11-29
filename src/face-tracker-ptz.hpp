@@ -46,6 +46,9 @@ struct face_tracker_ptz
 	float zone_cmd_lag[2];   // zone_cmd, delayed the way the head eases into a speed
 	float zone_gain[2]; // how strongly the head really answers, compared with what the settings assume (learned)
 	uint64_t zone_gain_log_ns;
+	// The picture does not follow the head (another camera is on the program feed, say): time it has been so,
+	// how long tracking still holds, and how long the next hold will be (doubling while it repeats).
+	float notlive_t, notlive_left, notlive_next;
 	f3 filter_int;
 	f3 filter_lpf;
 	float f_att_int;
@@ -103,5 +106,8 @@ struct face_tracker_ptz
 		int lost_edge = 0, lost_fast = 0; // lost near the side of the picture; lost while walking
 		float gone = 0, gone_max = 0;     // how long the current / the longest absence lasted
 		int people_max = 0;
+		float t_held = 0;      // the head did not obey: blocked, joystick in hand, motors off, preset
+		float t_seen_held = 0; // of t_seen, while held (not counted in how far off the framing was)
+		int notlive = 0;       // times the picture did not follow the head
 	} stats;
 };

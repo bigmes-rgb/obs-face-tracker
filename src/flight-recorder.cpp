@@ -22,7 +22,9 @@ const char *flight_recorder::tick_columns()
 	       "box_x0,box_y0,box_x1,box_y1,head_x0,head_y0,head_x1,head_y1,pose_known,head_off_top,facing,"
 	       "cross_x,cross_y,err_x,err_y,errf_x,errf_y,box_half_w,box_half_h,moving_x,moving_y,out_x,out_y,walk_x,"
 	       "person_v_x,person_v_y,camera_v_x,camera_v_y,camera_v_known,want_x,want_y,cmd_x,cmd_y,gain_x,gain_y,"
-	       "sent_pan,sent_tilt,fine,pursuit_left";
+	       "sent_pan,sent_tilt,fine,pursuit_left,head_pan,head_tilt,notlive_left";
+	// head_*: what the X70 head says it does with the commands: 0 obeys, 1 tracking blocked, 2 joystick in
+	// hand, 3 at a limit, 4 motors off, 5 going to a preset, -1 not known
 }
 
 const char *flight_recorder::det_columns()

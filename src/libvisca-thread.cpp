@@ -9,6 +9,7 @@
 #include "libvisca-thread.hpp"
 #include "libvisca.h"
 #include <algorithm>
+#include <string>
 #ifdef _WIN32
 #include <winsock.h>
 #endif
@@ -36,6 +37,9 @@ libvisca_thread::libvisca_thread()
 	fine_pan = 0;
 	fine_tilt = 0;
 	fine_ok = false;
+	head_st = -1;
+	head_st_ms = 0;
+	head_ask_ns = 0;
 	pthread_mutex_init(&mutex, 0);
 
 	add_ref(); // release inside thread_main
@@ -120,8 +124,25 @@ void libvisca_thread::thread_connect()
 	VISCA_clear(iface, camera);
 	// An X70 head says so in its answer to the version question, and then takes speeds as exact numbers instead of
 	// the 24 steps of the standard command. Any other camera gets the standard command.
-	fine_ok = VISCA_get_camera_info(iface, camera) == VISCA_SUCCESS && camera->model == 0x5870;
-	blog(LOG_INFO, "camera link: %s", fine_ok ? "X70 head, fine speed control" : "standard speed steps");
+	// A lost reply must not turn an X70 head into a standard camera for the rest of the service: ask up to three
+	// times, and once a head at this address has said it is an X70 head, it stays one until a reply names
+	// another model.
+	bool answered = false;
+	for (int i = 0; i < 3 && !answered; i++)
+		answered = VISCA_get_camera_info(iface, camera) == VISCA_SUCCESS && iface->type != VISCA_RESPONSE_ERROR;
+	pthread_mutex_lock(&mutex);
+	const std::string where = std::string(obs_data_get_string(data, "address")) + ":" +
+				  std::to_string(obs_data_get_int(data, "port"));
+	pthread_mutex_unlock(&mutex);
+	if (answered) {
+		fine_ok = camera->model == 0x5870;
+		x70_at = fine_ok ? where : std::string();
+	} else {
+		fine_ok = x70_at == where;
+	}
+	os_atomic_set_long(&head_st, -1);
+	blog(LOG_INFO, "camera link: %s%s", fine_ok ? "X70 head, fine speed control" : "standard speed steps",
+	     answered ? "" : " (no answer to the version question; kept what this address was before)");
 	debug("libvisca_thread::thread_connect exiting successfully");
 }
 
@@ -231,6 +252,24 @@ static inline bool send_zoom(struct _VISCA_interface *iface, struct _VISCA_camer
 	return true;
 }
 
+// The X70 head answers 8x 09 7E 01 FF with 90 50 0p 0t FF: whether each axis obeys the tracker right now.
+void libvisca_thread::ask_head_state()
+{
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x09);
+	_VISCA_append_byte(&packet, 0x7E);
+	_VISCA_append_byte(&packet, 0x01);
+	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS)
+		return;
+	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 5) {
+		os_atomic_set_long(&head_st, -1); // an older head: does not know the question
+		return;
+	}
+	os_atomic_set_long(&head_st, (long)((iface->ibuf[2] & 15) | (iface->ibuf[3] & 15) << 4));
+	os_atomic_set_long(&head_st_ms, (long)(os_gettime_ns() / 1000000ULL));
+}
+
 void libvisca_thread::thread_loop()
 {
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
@@ -302,6 +341,11 @@ void libvisca_thread::thread_loop()
 			}
 		}
 
+		if (fine_ok && os_gettime_ns() - head_ask_ns > 250000000ULL) {
+			head_ask_ns = os_gettime_ns();
+			ask_head_state();
+		}
+
 		if (!ptz_changed)
 			os_sleep_ms(50);
 	}
@@ -312,16 +356,18 @@ void libvisca_thread::set_config(struct obs_data *data_)
 	pthread_mutex_lock(&mutex);
 
 	obs_data_addref(data_);
+	// Compare with the old settings before letting go of them. The settings come as a new object on every
+	// change of any tracking setting; reading the old one after releasing it read freed memory, which often
+	// looked like a new address, so the camera link was dropped and made again (73 times in one minute in a
+	// service log, each time asking the head again what it is, and twice falling back to the coarse steps).
 	if (data) {
-		obs_data_release(data);
 		const char *address_old = obs_data_get_string(data, "address");
 		int port_old = (int)obs_data_get_int(data, "port");
 		const char *address_new = obs_data_get_string(data_, "address");
 		int port_new = (int)obs_data_get_int(data_, "port");
-		if (strcmp(address_old, address_new))
+		if (strcmp(address_old, address_new) || port_old != port_new)
 			data_changed = true;
-		if (port_old != port_new)
-			data_changed = true;
+		obs_data_release(data);
 	} else
 		data_changed = true;
 	data = data_;

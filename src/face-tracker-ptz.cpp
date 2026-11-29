@@ -1228,7 +1228,15 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 		auto &st = s->stats;
 		const float w = (float)s->known_width;
 		st.t += second;
-		if (s->face_found) {
+		const int hs0 = s->ftm->dev ? s->ftm->dev->head_state(0) : -1;
+		const bool held_now = hs0 == 1 || hs0 == 2 || hs0 == 4 || hs0 == 5 || s->notlive_left > 0.0f;
+		if (held_now)
+			st.t_held += second;
+		if (s->face_found && held_now) {
+			st.t_seen += second; // seen, but the head was not ours to move: not counted as framing
+			st.t_seen_held += second;
+			st.gone = 0.0f;
+		} else if (s->face_found) {
 			st.t_seen += second;
 			const float off = std::abs(e.v[0]) / w;
 			st.off_sum += off * second;
@@ -1262,15 +1270,17 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				     "X70-STATS secs=%.0f seen=%.0f%% lost=%d lost_edge=%d lost_fast=%d gone_max=%.1f "
 				     "chased=%d off_avg=%.1f%% off_max=%.0f%% v_max=%.0f%%/s moving=%.0f%% cmd_max=%.0f%% "
 				     "people_max=%d pose=%.0f%% gain_pan=%.2f gain_tilt=%.2f cam_measured=%d look_age_ms=%.0f zone=%.0f%% "
-				     "strength=%.1f antic=%.1f pursuit=%.0f lead=%.0f%%",
+				     "strength=%.1f antic=%.1f pursuit=%.0f lead=%.0f%% held=%.0f%% notlive=%d",
 				     st.t, 100.0f * st.t_seen / st.t, st.lost, st.lost_edge, st.lost_fast, st.gone_max,
-				     st.chased, st.t_seen > 0 ? 100.0f * st.off_sum / st.t_seen : 0.0f,
+				     st.chased,
+				     st.t_seen - st.t_seen_held > 0 ? 100.0f * st.off_sum / (st.t_seen - st.t_seen_held)
+								    : 0.0f,
 				     100.0f * st.off_max, 100.0f * st.v_max, 100.0f * st.t_moving / st.t,
 				     100.0f * st.cmd_max, st.people_max,
 				     st.t_seen > 0 ? 100.0f * st.t_pose / st.t_seen : 0.0f, s->zone_gain[0],
 				     s->zone_gain[1], (int)s->ftm->camera_speed_known, 1000.0f * s->ftm->look_latency,
 				     200.0f * s->zone_x, s->zone_strength, s->zone_anticipation, s->pursuit_s,
-				     100.0f * s->lead_frac);
+				     100.0f * s->lead_frac, 100.0f * st.t_held / st.t, st.notlive);
 			const float gone = st.gone;
 			st = face_tracker_ptz::stats_s();
 			st.gone = gone;
@@ -1285,6 +1295,13 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			//    for them to reach the edge of the zone;
 			//  - when they stop, the camera eases them back to the middle and rests.
 			const float size = i == 0 ? (float)s->known_width : (float)s->known_height;
+			// What the X70 head says it does with our commands (-1: not known, another camera or an older
+			// head). Blocked on the joystick box, joystick in hand, motors off or going to a preset: the
+			// camera is not ours to move, so nothing is learned and the follower starts afresh afterwards.
+			const int hs = s->ftm->dev ? s->ftm->dev->head_state(i) : -1;
+			if (i == 0 && s->notlive_left > 0.0f)
+				s->notlive_left = std::max(0.0f, s->notlive_left - second);
+			const bool held = hs == 1 || hs == 2 || hs == 4 || hs == 5 || s->notlive_left > 0.0f;
 			float outer = (i == 0 ? s->zone_x : s->zone_y) * size;
 			// Up and down, the box may not be so tall that the head could rest against the top of the picture:
 			// it reaches no higher than the room there is above the head's proper place.
@@ -1317,9 +1334,38 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			// 0.7 in the logs, which doubled every tilt command), so tilt keeps the designed strength.
 			if (i == 1)
 				s->zone_gain[1] = 1.0f;
-			if (i == 0 && measured && std::abs(s->zone_cmd_lag[i]) > 0.03f * size &&
+			// Does the picture follow the head at all? With the program feed of a switcher, the picture is
+			// another camera's whenever the X70 is not on air: the head turns and nothing slides. Only judged
+			// when the head confirms it obeys and the background can be measured. Then tracking holds - 10 s,
+			// doubling up to a minute while it repeats - instead of steering the X70 by someone else's
+			// picture, and nothing is learned from it.
+			if (i == 0 && hs == 0 && !held && measured && std::abs(s->zone_cmd_lag[0]) > 0.05f * size) {
+				const float r = v_camera / (K * s->zone_gain[0] * s->zone_cmd_lag[0]);
+				if (r < 0.25f)
+					s->notlive_t += second;
+				else {
+					s->notlive_t = 0.0f;
+					s->notlive_next = 0.0f; // it followed: the next hold starts short again
+				}
+				if (s->notlive_t > 1.5f) {
+					s->notlive_t = 0.0f;
+					s->notlive_left = s->notlive_next > 0.0f ? s->notlive_next : 10.0f;
+					s->notlive_next = std::min(60.0f, 2.0f * s->notlive_left);
+					s->stats.notlive++;
+					blog(LOG_INFO,
+					     "the picture does not follow the head (is the X70 on air in this picture?): "
+					     "tracking holds for %.0f s",
+					     s->notlive_left);
+				}
+			} else if (i == 0 && std::abs(s->zone_cmd_lag[0]) < 0.02f * size) {
+				s->notlive_t = std::max(0.0f, s->notlive_t - second);
+			}
+			if (i == 0 && !held && hs <= 0 && measured && std::abs(s->zone_cmd_lag[i]) > 0.03f * size &&
 			    std::abs(v_camera) > 0.02f * size) {
 				float g = v_camera / (K * s->zone_cmd_lag[i]);
+				// far below what any head does: the picture is not following (see above), not a weak head
+				if (g < 0.35f)
+					g = s->zone_gain[i];
 				// learned within bounds and slowly: on a PC with slow looks the comparison is rough, and an
 				// estimate that ran away (0.2 was seen) multiplied every command by five
 				g = std::max(0.5f, std::min(2.0f, g));
@@ -1409,6 +1455,22 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				s->zone_last_x[i] = s->zone_xf[i];
 				if (i == 0)
 					s->zone_pursuit_left = 0.0f;
+			}
+			if (held) {
+				// not ours to move: send nothing, and forget the follower's motion so that it starts from
+				// rest when the head is ours again (no jump, no wound-up error)
+				s->zone_u[i] = s->zone_ud[i] = 0.0f;
+				s->zone_moving[i] = false;
+				s->zone_out[i] = s->zone_walk[i] = 0.0f;
+				s->zone_cmd[i] = s->zone_cmd_lag[i] = s->zone_rate[i] = 0.0f;
+				if (i == 0) {
+					s->zone_pursuit_left = 0.0f;
+					s->zone_lead = 0.0f;
+				}
+				s->filter_int.v[i] = 0.0f;
+				e_int.v[i] = 0.0f;
+				e.v[i] = 0.0f;
+				continue;
 			}
 			const float xf = s->zone_xf[i], ax = std::abs(xf);
 			if (s->face_found) {
@@ -1656,7 +1718,7 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 		 "%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%.2f," // box, head, pose_known, head_off_top, facing
 		 "%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f," // cross .. walk_x
 		 "%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%.3f,%.3f,"         // speeds, want, cmd, gain
-		 "%.3f,%.3f,%d,%.2f",
+		 "%.3f,%.3f,%d,%.2f,%d,%d,%.1f",
 		 now, second, s->known_width, s->known_height, s->ftm->look_count, (float)(now - s->ftm->look_last_s),
 		 s->ftm->look_latency, (int)s->face_found, state, people, (int)s->ftm->follow_manual, bx0, by0, bx1,
 		 by1, hr.x0, hr.y0, hr.x1, hr.y1, (int)s->ftm->pose_known, (int)s->ftm->head_off_top,
@@ -1665,7 +1727,9 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 		 (int)s->zone_moving[0], (int)s->zone_moving[1], s->zone_out[0], s->zone_out[1], s->zone_walk[0],
 		 s->zone_v[0], s->zone_v[1], s->ftm->camera_vx, s->ftm->camera_vy, (int)s->ftm->camera_speed_known,
 		 s->zone_u[0], s->zone_u[1], s->zone_cmd[0], s->zone_cmd[1], s->zone_gain[0], s->zone_gain[1],
-		 s->u_linear[0], s->u_linear[1], (int)fine, s->zone_pursuit_left);
+		 s->u_linear[0], s->u_linear[1], (int)fine, s->zone_pursuit_left,
+		 s->ftm->dev ? s->ftm->dev->head_state(0) : -1, s->ftm->dev ? s->ftm->dev->head_state(1) : -1,
+		 s->notlive_left);
 	rec.tick_line(l);
 }
 

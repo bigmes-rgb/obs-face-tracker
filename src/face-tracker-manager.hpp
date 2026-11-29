@@ -64,8 +64,9 @@ public: // properties
 	float presenter_vx = 0.0f, presenter_vy = 0.0f; // presenter's speed across the picture, px/s
 	float look_latency = 0.0f; // how old the knowledge of where the person is, on average, s (0 = not measured)
 	double look_last_s = 0.0;
-	bool pose_on = true;                      // find the presenter's head, shoulders and limbs
-	bool pose_known = false;                  // the framing point comes from the body pose right now
+	bool pose_on = true;       // find the presenter's head, shoulders and limbs
+	bool head_off_top = false; // the body runs off the top of the picture: the head is at the edge or out of sight
+	bool pose_known = false;   // the framing point comes from the body pose right now
 	float presenter_head = 0.0f;              // size of the presenter's head, px
 	float presenter_facing = 0.0f;            // -1 = facing left, 0 = towards the camera, +1 = facing right
 	bool camera_speed_known = false;          // the camera's own movement was measured from the background

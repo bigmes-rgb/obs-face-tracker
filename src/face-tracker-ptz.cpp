@@ -1456,7 +1456,7 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 					// goes up or the box is cut by the picture edge, and the camera used to follow that
 					tgt = 0.5f * pull * xf;
 					if (s->ftm->detector_engine == face_tracker_manager::engine_person &&
-					    s->ftm->pose_on && !s->ftm->pose_known)
+					    s->ftm->pose_on && !s->ftm->pose_known && !s->ftm->head_off_top)
 						tgt = 0.0f;
 				}
 				const float cmd_max = 0.6f * size;

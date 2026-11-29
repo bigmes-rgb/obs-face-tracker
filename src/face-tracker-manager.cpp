@@ -576,6 +576,15 @@ void face_tracker_manager::tick(float second)
 				cx = presenter.torso_x(t_now, tx) ? tx : hx;
 				top = hy - head * 0.55f; // the point is the middle of the face
 			}
+			// The body runs off the top of the picture: the head is at the edge or already out of sight. The
+			// pose model then "finds" a face on the chest, and the camera used to rest there with the head cut
+			// off. In that case the head is taken to be just above the picture, which sends the camera up
+			// until the top of the body comes clear of the edge.
+			head_off_top = y0 <= (float)detector_crop_t + 12.0f;
+			if (head_off_top) {
+				pose_known = false;
+				top = y0 - head;
+			}
 			presenter_facing = pose_known ? presenter.facing(t_now) : 0.0f;
 			tracker_rects.resize(1);
 			auto &r = tracker_rects[0];
@@ -586,6 +595,7 @@ void face_tracker_manager::tick(float second)
 		} else {
 			tracker_rects.clear();
 			presenter_head = 0.0f;
+			head_off_top = false;
 			pose_known = false;
 			presenter_facing = 0.0f;
 		}

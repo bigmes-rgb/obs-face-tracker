@@ -51,6 +51,38 @@ New in the OBS log:
 
 **OBS CPU was about 50 %, and one detection took 160 to 480 ms.** The hidden X70 capture ("Video Capture Device 2") runs at 1920x1080, 50 fps MJPEG. Setting it to 1280x720 at 30 fps should roughly halve the decoding and detection work without hurting the tracking.
 
+## Updating the tracking while OBS runs
+
+OBS cannot unload or reload a plugin while it runs. I checked libobs at 30.0, 32.0 and master:
+- there is no call to unregister a source type;
+- every filter keeps its own copy of the plugin's callbacks;
+- even at shutdown the plugin's library is never closed.
+
+I found no community project that does it either. So the plugin now does what OBS itself does for Lua script sources: fixed callbacks, with the code behind them swappable.
+
+- **Two parts.**
+  - The plugin is a fixed shell: the OBS filter, the detector, the follower and the dock.
+  - Everything that decides how the camera moves is the *tracking core*: the presenter tracker, the stage estimator, the operator law, the calibration, the status words and the telemetry.
+  - The shell has a core built in. `src/x70-brain.hpp` is the fixed interface between the two.
+- **"Update tracking now"** in the Face Tracker dock:
+  1. It asks GitHub for the newest release of this repository.
+  2. It downloads that release's core for this computer (`x70-brain-<build>-windows-x64-abi<N>.dll` or `...-macos-universal-abi<N>.dylib`) with the system's curl, run without a shell.
+  3. It checks the file against the SHA-256 checksum GitHub publishes for it.
+  4. It switches to the new core. The download lands in OBS's plugin settings folder (`plugin_config/face-tracker/brains`).
+- **The switch** (`src/x70-brain-host.cpp`):
+  - Each filter switches at the start of its next video tick, on OBS's video thread. That is also where the detector results, the follower and the X70 tick come in. Calls from the dock, the LOCK button and the settings take the filter's lock, and so does the switch.
+  - The new core is handed the settings and the calibration in use, the session folder, and a LOCK on wherever the presenter was. In the end-to-end test it locked on him again 0.07 s after the switch.
+  - A switched-out core stays loaded until OBS quits, so nothing can be left pointing into freed code. That costs a few MB per update.
+- **At OBS start** the newest core already downloaded is used, if it is newer than the plugin's own.
+- **What needs the full installer.** A release whose core no longer fits the plugin has another `X70_BRAIN_ABI`. The dock then says so, and that release needs the installer and an OBS restart. The same goes for changes to the shell itself (the dock, the detector, the follower). Changes to the tracking itself, like every fix from the two tests on 29 Nov, can be loaded live. The interface is guarded:
+  - `tools/brain_abi.py` (in CI) fails when the interface headers change without a decision about `X70_BRAIN_ABI`.
+  - The end-to-end test runs the whole two minutes through the plugin's side of the interface. It switches to another build at 75 s, while tracking, and checks that the camera keeps him, the calibration is kept and the session log goes on in a second file. It also checks that at start the newest downloaded core is taken and one of another interface is not.
+- **Each session log names the tracking build** that wrote it (`# X70 session log, plugin 0.9.1, tracking build 57`).
+
+## Mac
+
+The Mac build (universal, Apple silicon and Intel) runs in CI again, and each release carries `FaceTracker-X70-for-OBS-33-macOS.pkg` next to the Windows installer, and the Mac tracking core for "Update tracking now". It is not signed by Apple. If macOS refuses to open it: System Settings, Privacy & Security, Open Anyway.
+
 ## Second test (29 Nov 2026, afternoon, build 53, streaming)
 
 A phone video of the dock, the session log and the OBS log, one hour.

@@ -3,7 +3,7 @@
 #include <deque>
 #include <string>
 #include "face-tracker-base.h"
-#include "presenter-tracker.hpp"
+#include "x70-brain-host.hpp"
 #include "flight-recorder.hpp"
 #include "follower-thread.hpp"
 
@@ -58,11 +58,11 @@ public: // properties
 	uint64_t target_confirmed_ns = 0;
 	int diag_target_state = 0;
 	// person engine
-	std::string person_model;     // "tiny" (accurate) or "nano" (fast)
-	float person_interval = 0.1f; // seconds between detector runs
-	bool follow_manual = false;   // only the operator chooses who is followed
-	presenter_tracker presenter;
-	double presenter_det_time = 0.0;                // when the picture now in the detector was taken
+	std::string person_model;        // "tiny" (accurate) or "nano" (fast)
+	float person_interval = 0.1f;    // seconds between detector runs
+	bool follow_manual = false;      // only the operator chooses who is followed
+	x70brain::handle presenter;      // the presenter tracker, in the tracking core in use (x70-brain-host.hpp)
+	double presenter_det_time = 0.0; // when the picture now in the detector was taken
 	float presenter_vx = 0.0f, presenter_vy = 0.0f; // presenter's speed across the picture, px/s
 	flight_recorder rec;                            // writes down pictures and numbers while a recording is running
 	int look_count = 0;                             // looks taken since the plugin started

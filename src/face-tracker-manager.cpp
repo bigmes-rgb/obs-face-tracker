@@ -597,6 +597,8 @@ void face_tracker_manager::stage_to_follower()
 
 void face_tracker_manager::tick(float second)
 {
+	// a newer tracking core was loaded while OBS runs: switch to it here, on OBS's video thread (x70-brain-host.hpp)
+	presenter.maybe_swap((double)os_gettime_ns() * 1e-9);
 	if (reset_requested) {
 		for (int i = trackers.size() - 1; i >= 0; i--)
 			trackers[i].att = 0.0f;

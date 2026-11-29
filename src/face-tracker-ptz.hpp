@@ -4,6 +4,10 @@
 #include <deque>
 #include "helper.hpp"
 
+namespace x70brain {
+class v2_handle;
+}
+
 struct face_tracker_ptz
 {
 	obs_source_t *context;
@@ -26,7 +30,7 @@ struct face_tracker_ptz
 
 	class ft_manager_for_ftptz *ftm;
 	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
-	struct x70v2_state *v2; // X70 head protocol 2: stage estimator, operator law, calibration
+	x70brain::v2_handle *v2; // X70 head protocol 2: stage estimator, operator law, calibration (in the tracking core)
 
 	float track_z, track_x, track_y;
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <obs.h>
 #include <util/threading.h>
 #include <cstdint>
 #include <vector>

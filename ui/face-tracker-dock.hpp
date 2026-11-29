@@ -28,6 +28,9 @@ public:
 	class X70StatusCard *statusCard = nullptr;
 	class QTimer *statusTimer = nullptr;
 	void updateStatus();
+	// which tracking build is in use, and "Update tracking now" (x70-update.hpp): no OBS restart needed
+	class QLabel *updateLabel = nullptr;
+	class QPushButton *updateButton = nullptr;
 
 	bool updating_widget = false;
 	bool in_updateState = false;

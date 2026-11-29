@@ -10,7 +10,14 @@
 //   4. The Calibrate button: the scripted moves, and its result replaces the automatic one.
 // Exit code = number of failed checks.
 //   test-x70-v2 <folder for the session log>
+#ifdef X70_VIA_BRAIN
+// built with X70_VIA_BRAIN: the same run through the plugin's handles (x70-brain-host.hpp), and with a brain library
+// as the third argument, a switch to it while tracking (as "Update tracking now" does)
+#include "../src/x70-brain-host.hpp"
+#include "../src/presenter-tracker.hpp" // its states, by name
+#else
 #include "../src/x70-v2.hpp"
+#endif
 #include "../src/x70-motion-profile.hpp"
 #include <algorithm>
 #include <cmath>
@@ -204,12 +211,27 @@ int main(int argc, char **argv)
 	std::normal_distribution<float> nd(0.0f, 1.0f);
 
 	sim_head head;
+#ifdef X70_VIA_BRAIN
+	x70brain::handle pt;
+	x70brain::v2_handle v2(pt);
+	const char *swap_lib = argc > 3 ? argv[3] : nullptr;
+	const double SWAP_AT = 75.0; // after the minute's moves, before the other camera goes on air
+	bool swapped = false;
+	int build_before = 0, build_after = 0;
+	float f_before = 0.0f, f_after = 0.0f;
+	double relocked_at = -1.0;
+#else
 	presenter_tracker pt;
 	x70v2_state v2;
+#endif
 	v2.session_dir = dir;
 	x70v2_settings set;
 	v2.apply(set, (uint32_t)W, (uint32_t)H);
+#ifdef X70_VIA_BRAIN
+	pt.set_cam_shift([&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); });
+#else
 	pt.cam_shift = [&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); };
+#endif
 
 	struct picture
 	{
@@ -351,6 +373,23 @@ int main(int argc, char **argv)
 		}
 		if (t >= next_tick) { // an OBS tick
 			next_tick += frame_dt;
+#ifdef X70_VIA_BRAIN
+			if (swap_lib && !swapped && t >= SWAP_AT) { // "Update tracking now"
+				swapped = true;
+				build_before = pt.brain()->build;
+				f_before = v2.set.f_per_width;
+				std::string msg;
+				const bool ok = x70brain::load_library(swap_lib, msg);
+				printf("    %.1f s: %s\n", t, msg.c_str());
+				(void)ok;
+			}
+			if (pt.maybe_swap(t)) // as the manager's tick does
+				build_after = pt.brain()->build;
+			if (swapped && relocked_at < 0.0 && build_after > 0 && pt.state() == 1)
+				relocked_at = t;
+			if (swapped && f_after == 0.0f && build_after > 0 && t >= SWAP_AT + 2.0)
+				f_after = v2.set.f_per_width;
+#endif
 			if (t >= 100.0 && t < 100.0 + 0.5 * frame_dt)
 				v2.want_calibration = true; // the Calibrate button
 			bool save = false;
@@ -359,7 +398,11 @@ int main(int argc, char **argv)
 			(void)drove;
 			if (save)
 				saves++;
+#ifdef X70_VIA_BRAIN
+			while (v2.solving())
+#else
 			while (v2.solving && !v2.solved)
+#endif
 				usleep(1000); // the solver's thread (in OBS it runs while the ticks go on)
 			if (cal_at < 0.0 && v2.calibrated())
 				cal_at = t;
@@ -386,7 +429,7 @@ int main(int argc, char **argv)
 			}
 			if (t >= 20.0 && t < 80.0) {
 				m_n++;
-				const presenter_tracker::state_e ps = pt.state();
+				const presenter_tracker::state_e ps = (presenter_tracker::state_e)pt.state();
 				m_locked += ps == presenter_tracker::st_locked || ps == presenter_tracker::st_coast;
 				m_unsure += ps == presenter_tracker::st_coast || ps == presenter_tracker::st_lost;
 				x70::status sst;
@@ -598,35 +641,54 @@ int main(int argc, char **argv)
 		check(id_of(a) == x70::st_off, "filter switched off: grey", id_of(a), "50");
 	}
 
+#ifdef X70_VIA_BRAIN
+	if (swap_lib) {
+		printf(" switching the tracking to another build while it runs (\"Update tracking now\")\n");
+		check(build_after > build_before, "the newer build is in use", build_after, "> the plugin's own");
+		check(relocked_at > 0.0 && relocked_at - SWAP_AT < 1.0, "locked on him again (s after the switch)",
+		      relocked_at > 0.0 ? relocked_at - SWAP_AT : 99.0, "< 1");
+		check(f_after > 0.0f && std::fabs(f_after / f_before - 1.0f) < 0.001f, "the calibration was kept",
+		      f_before > 0.0f ? f_after / f_before : 0.0f, "1");
+		std::string msg;
+		check(!x70brain::load_library(swap_lib, msg), "the same build again is refused", 0, "0");
+		check(!x70brain::load_library("/does/not/exist.so", msg), "a missing file is refused", 0, "0");
+	}
+#endif
 	printf(" session log\n");
 	{
 		int rows = 0, cols = 0;
 		std::string name;
+		std::vector<std::string> names; // one per tracking build in use (a switch starts a new one)
 		if (DIR *d = opendir(dir.c_str())) {
 			while (struct dirent *e = readdir(d))
 				if (strncmp(e->d_name, "session ", 8) == 0)
-					name = e->d_name;
+					names.push_back(e->d_name);
 			closedir(d);
 		}
-		v2.set.session_log = false;
-		v2.apply(v2.set, (uint32_t)W, (uint32_t)H); // closes it
-		if (!name.empty()) {
-			FILE *f = fopen((dir + "/" + name).c_str(), "r");
+		if (!names.empty())
+			name = names.back();
+		x70v2_settings off = v2.set;
+		off.session_log = false;
+		v2.apply(off, (uint32_t)W, (uint32_t)H); // closes it
+		for (const auto &nm : names) {
+			int file_cols = 0;
+			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
 			char line[2048];
 			while (f && fgets(line, sizeof line, f)) {
 				if (line[0] == '#')
 					continue;
-				if (cols == 0) {
-					cols = 1;
+				if (file_cols == 0) {
+					file_cols = 1;
 					for (char *c = line; *c; c++)
-						cols += *c == ',';
+						file_cols += *c == ',';
+					cols = file_cols;
 					continue;
 				}
 				rows++;
 			}
 			if (f)
 				fclose(f);
-			printf("    %s/%s\n", dir.c_str(), name.c_str());
+			printf("    %s/%s\n", dir.c_str(), nm.c_str());
 		}
 		check(!name.empty(), "session log written", !name.empty(), "1");
 		check(cols == 35, "columns", cols, "35");

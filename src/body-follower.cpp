@@ -1,11 +1,16 @@
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX // Windows headers (pulled in by ncnn) must not turn std::min and std::max into macros
-#endif
-#endif
 // NanoTrack follower; see body-follower.hpp. Tracking maths ported from the ncnn version of NanoTrack by
 // HonglinChu (https://github.com/HonglinChu/NanoTrack), Apache License 2.0.
+// ncnn has to come before the OBS and dlib headers on Windows: it needs the complete Windows threading API, which a
+// later include would otherwise narrow down (as in face-detector-person.cpp).
+#ifdef _WIN32
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #include "body-follower.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>

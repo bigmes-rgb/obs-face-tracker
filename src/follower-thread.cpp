@@ -1,15 +1,20 @@
+// ncnn has to come before the OBS and dlib headers on Windows: it needs the complete Windows threading API, which a
+// later include would otherwise narrow down (as in face-detector-person.cpp).
 #ifdef _WIN32
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
 #ifndef NOMINMAX
-#define NOMINMAX // Windows headers (pulled in by ncnn) must not turn std::min and std::max into macros
+#define NOMINMAX
 #endif
 #endif
+#include "body-follower.hpp"
+
 #include <obs-module.h>
 #include <util/platform.h>
 #include <dlib/matrix.h>
 #include <dlib/pixel.h>
 #include "plugin-macros.generated.h"
 #include "follower-thread.hpp"
-#include "body-follower.hpp"
 #include "texture-object.h"
 #ifdef _WIN32
 #include <windows.h>

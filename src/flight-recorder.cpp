@@ -12,7 +12,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO
-#include "third_party/stb_image_write.h"
+#include "../third_party/stb_image_write.h"
 
 #define REC_W 640 // pictures are stored this wide: enough to run the detector on again
 #define REC_FPS 8 // nominal; the real time of every picture is in the csv files

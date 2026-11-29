@@ -1685,8 +1685,8 @@ static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *dat
 	for (auto &c : header)
 		if (c == '\n' || c == '\r')
 			c = ' ';
-			// In the Videos folder; if that is not where Windows expects it (moved to a cloud drive, say), Documents, or
-			// the user's own folder.
+			// Saved in Videos; failing that (folder moved to a cloud drive, say) in Documents,
+			// or in the user's own folder.
 #ifdef _WIN32
 	const char *home = getenv("USERPROFILE");
 	const std::string h = home ? home : "C:";

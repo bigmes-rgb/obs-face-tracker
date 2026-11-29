@@ -1,7 +1,8 @@
 name: X70 tracking tests
 # The operator law, the stage estimator, the motion profile and the camera calibration in closed loop against the
-# 28 Nov 2026 service footage and standard moves (docs/AUDIT.md pass conditions), and the camera link against a
-# pretend X70 head. Fast (about a minute); runs on every push and pull request.
+# 28 Nov 2026 service footage and standard moves (docs/AUDIT.md pass conditions), the camera link against a pretend
+# X70 head, and the plugin's X70 glue end to end with a simulated head, picture and presenter. Fast (about a minute);
+# runs on every push and pull request.
 on:
   push:
   pull_request:
@@ -41,3 +42,10 @@ jobs:
             kill $HP || true
             [ $rc -eq 0 ] || exit $rc
           done
+      - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry)
+        run: |
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          ./test-x70-v2 sessions
+          ./test-x70-v2 sessions-detector detector-only
+          python3 tools/score_recording.py sessions/*.csv

@@ -26,7 +26,14 @@ struct calib_result
 	float rms_px = 0.0f;        // fit residual, pixels
 	float r2 = 0.0f;            // share of the picture movement the fit explains
 	float low_texture = 0.0f;   // share of pictures where the background could not be matched
-	std::string message;        // plain-language result or reason for failure
+	// Could each value be told apart from the others in this movement? The delay needs a start or a stop (at a
+	// steady speed a delay looks like an offset); the gears' play needs a turn-round on that axis. The scripted
+	// moves always have both; ordinary movement (automatic calibration) often has neither, and then the value found
+	// means nothing and the one in use is kept.
+	bool delay_measured = false;
+	bool backlash_pan_measured = false;
+	bool backlash_tilt_measured = false;
+	std::string message; // plain-language result or reason for failure
 };
 
 class camera_calibrator {

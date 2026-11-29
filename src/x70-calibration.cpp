@@ -91,7 +91,7 @@ struct fit_s
 
 static fit_s fit_axis(const std::vector<double> &ht, const std::vector<float> &ha, const std::vector<double> &pt,
 		      const std::vector<float> &px, const std::vector<char> &use, double d_lo, double d_hi,
-		      double d_step, double b_max)
+		      double d_step, double b_max, double b_min = 0.0)
 {
 	fit_s best;
 	const size_t n = pt.size();
@@ -99,7 +99,7 @@ static fit_s fit_axis(const std::vector<double> &ht, const std::vector<float> &h
 	for (double d = d_lo; d <= d_hi + 1e-9; d += d_step) {
 		for (size_t i = 0; i < n; i++)
 			interp(ht, ha, pt[i] - d, th[i]);
-		for (double b = 0.0; b <= b_max + 1e-9; b += 0.01) {
+		for (double b = b_min; b <= std::max(b_min, b_max) + 1e-9; b += 0.01) {
 			// the gears' contact at the start is not known: try resting on either side, and in the middle
 			for (int start = -1; start <= 1; start++) {
 				double e = th[0] + start * 0.5 * b;
@@ -119,8 +119,9 @@ static fit_s fit_axis(const std::vector<double> &ht, const std::vector<float> &h
 					sxy += e * px[i];
 					syy += (double)px[i] * px[i];
 				}
+				// the head must have moved on this axis (spread of at least 0.01 degree), or k means nothing
 				const double den = s1 * sxx - sx * sx;
-				if (s1 < 10 || den <= 1e-12)
+				if (s1 < 10 || den <= 1e-4 * s1 * s1)
 					continue;
 				const double k = (s1 * sxy - sx * sy) / den;
 				const double c = (sy - k * sx) / s1;
@@ -141,6 +142,64 @@ static fit_s fit_axis(const std::vector<double> &ht, const std::vector<float> &h
 		}
 	}
 	return best;
+}
+
+// Is the fit's value clear? Moving it by 'step' either way (within lo..hi) must make the fit worse by far more than
+// the noise (25 times the residual per picture, a 5-sigma change) even when the other value is fitted again: a late
+// start of the picture can be explained by more delay or by more play, so with a single start neither is known.
+// The delay is re-fitted over d_lo..d_hi (the tilt keeps the pan's), the play over 0..b_max.
+static bool clear_minimum(const fit_s &f, double lo, double hi, double step, bool is_delay, double d_lo, double d_hi,
+			  double b_max, const std::vector<double> &ht, const std::vector<float> &ha,
+			  const std::vector<double> &pt, const std::vector<float> &px, const std::vector<char> &use)
+{
+	if (f.n < 10 || !(f.rss < 1e299))
+		return false;
+	const double noise = std::max(f.rss / f.n, 0.25); // at least half a pixel
+	bool any = false;
+	for (int side = -1; side <= 1; side += 2) {
+		const double v = (is_delay ? f.d : f.b) + side * step;
+		if (v < lo - 1e-9 || v > hi + 1e-9)
+			continue;
+		any = true;
+		const fit_s g = is_delay ? fit_axis(ht, ha, pt, px, use, v, v, 1.0, b_max)
+					 : fit_axis(ht, ha, pt, px, use, d_lo, d_hi, 0.002, v, v);
+		if (!g.n || g.rss - f.rss < 25.0 * noise)
+			return false;
+	}
+	return any;
+}
+
+// Did the head turn round on this axis: move one way (0.1 degree or more), then back by at least 'need'? Without
+// that, one-way movement shows only how much of the play was left to take up at the start (the lens may have rested
+// anywhere in it), never the play itself.
+static bool turned_round(const std::vector<float> &a, double need)
+{
+	if (a.empty())
+		return false;
+	int dir = 0;
+	float lo = a[0], hi = a[0], ext = a[0];
+	for (const float v : a) {
+		if (dir == 0) {
+			lo = std::min(lo, v);
+			hi = std::max(hi, v);
+			if (v - lo >= 0.1f) {
+				dir = 1;
+				ext = v;
+			} else if (hi - v >= 0.1f) {
+				dir = -1;
+				ext = v;
+			}
+		} else if (dir > 0) {
+			ext = std::max(ext, v);
+			if (ext - v >= need)
+				return true;
+		} else {
+			ext = std::min(ext, v);
+			if (v - ext >= need)
+				return true;
+		}
+	}
+	return false;
 }
 
 calib_result camera_calibrator::solve() const
@@ -177,6 +236,11 @@ calib_result camera_calibrator::solve() const
 		Y.push_back((float)cy);
 		use.push_back(good ? 1 : 0);
 	}
+	// Only pictures taken while the head's angle is known for every delay tried (0-0.4 s): outside it the angle
+	// would be held at the first or last report, which fakes a start or a stop. They still add to the sum.
+	for (size_t i = 0; i < pics.size(); i++)
+		if (pt[i] - 0.40 < ht.front() || pt[i] > ht.back())
+			use[i] = 0;
 	r.low_texture = (float)bad / (float)pics.size();
 	if (r.low_texture > 0.25f) {
 		snprintf(
@@ -199,6 +263,11 @@ calib_result camera_calibrator::solve() const
 	r.backlash_tilt = (float)ftl.b;
 	r.rms_px = fp.n ? (float)std::sqrt(std::max(0.0, fp.rss) / fp.n) : 0.0f;
 	r.r2 = fp.tss > 0 ? (float)(1.0 - fp.rss / fp.tss) : 0.0f;
+	r.delay_measured = clear_minimum(fp, 0.0, 0.40, 0.03, true, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
+	r.backlash_pan_measured = turned_round(hp, fp.b + 0.1) &&
+				  clear_minimum(fp, 0.0, 1.5, 0.15, false, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
+	r.backlash_tilt_measured = ftl.n > 0 && turned_round(htl, ftl.b + 0.1) &&
+				   clear_minimum(ftl, 0.0, 1.5, 0.15, false, fp.d, fp.d, 1.5, ht, htl, pt, Y, use);
 	const float moved = (float)std::sqrt(std::max(0.0, fp.tss / std::max(1, fp.n)));
 	if (r.f_px <= 0.0f || moved < 10.0f) {
 		r.message =

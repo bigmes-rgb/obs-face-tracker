@@ -44,6 +44,11 @@ class libvisca_thread : public ptz_backend {
 	std::deque<std::pair<double, double>> clock_offsets;
 	volatile long v2_set_ns_ms; // when the protocol-2 path last set speeds, ms (it drives while this is recent)
 	bool v2_exchange(bool with_speeds); // speeds out (or not), angle report back
+	// telemetry since the last take_link_stats() (under rep_mutex)
+	int st_exchanges = 0, st_failures = 0, st_reconnects = 0;
+	bool connected_once = false;     // the link thread's: the first connection is not a reconnect
+	unsigned st_rtt_hist[256] = {0}; // round trip, 2 ms bins
+	float st_rtt_max = 0.0f;
 	bool v2_send_profile();
 	int ask_protocol();
 
@@ -96,6 +101,37 @@ public:
 		out.swap(reports);
 		reports.clear();
 		pthread_mutex_unlock(&rep_mutex);
+	}
+	bool take_link_stats(link_stats &out) override
+	{
+		pthread_mutex_lock(&rep_mutex);
+		out = link_stats();
+		out.exchanges = st_exchanges;
+		out.failures = st_failures;
+		out.reconnects = st_reconnects;
+		out.rtt_max_ms = st_rtt_max;
+		unsigned n = 0;
+		for (unsigned c : st_rtt_hist)
+			n += c;
+		unsigned acc = 0;
+		bool med = false;
+		for (int i = 0; i < 256 && n > 0; i++) {
+			acc += st_rtt_hist[i];
+			if (!med && acc * 2 >= n) {
+				out.rtt_median_ms = (std::min)(2.0f * i + 1.0f, st_rtt_max); // 2 ms bins: the middle
+				med = true;
+			}
+			if (acc * 100 >= n * 95) {
+				out.rtt_p95_ms = (std::min)(2.0f * i + 1.0f, st_rtt_max);
+				break;
+			}
+		}
+		st_exchanges = st_failures = st_reconnects = 0;
+		for (unsigned &c : st_rtt_hist)
+			c = 0;
+		st_rtt_max = 0.0f;
+		pthread_mutex_unlock(&rep_mutex);
+		return true;
 	}
 	int head_state(int axis) override
 	{

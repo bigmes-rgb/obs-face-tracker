@@ -1,6 +1,13 @@
 # X70 tracking: what was built after the audit
 
-30 Nov 2026. This implements the design in `docs/AUDIT.md` (Sections 7 and 8) across both repositories. Everything below was tested offline: the operator law and estimator in closed loop against the 28 Nov footage, the calibration on rendered pictures with known answers, and the camera link against a pretend head. **None of it has run on the church PC or the real head yet**, so the first service with it is still a test.
+29 Nov 2026. This implements the design in `docs/AUDIT.md` (Sections 7 and 8) across both repositories. Everything below was tested offline:
+
+- the operator law and estimator in closed loop against the 28 Nov footage;
+- the calibration on rendered pictures with known answers;
+- the camera link against a pretend head;
+- the plugin's whole X70 path end to end, with a simulated head, picture and presenter.
+
+**None of it has run on the church PC or the real head yet**, so the first service with it is still a test.
 
 ## In one paragraph
 
@@ -9,8 +16,10 @@ The camera now works the way broadcast trackers do:
 - **Stage angles.** The plugin knows where the preacher is in the head's own angles (the head reports its angle 40 times a second, timestamped), so the camera's own movement no longer pollutes his speed.
 - **Explicit states.** A small operator decides what to do: stay still, follow, stop, or reframe slowly.
 - **One profile.** The head runs one smooth speed-up/slow-down profile, the same code the plugin uses to predict it.
-- **One-button calibration.** About 10 seconds measures the camera's degrees per pixel, the video delay and the gear backlash.
-- **Fallback.** Until you calibrate, or with an older head or plugin, everything works exactly as before.
+- **It calibrates itself.** From any ordinary movement (the joystick before the service, presets, its own tracking) it measures the camera's degrees per pixel, the video delay and the gear play, and keeps refining them. The button is still there for an immediate measurement.
+- **Few settings.** Everything technical is measured or worked out. What is left is taste: feel, tilt, headroom, tolerance box, lead room, seats, who to follow.
+- **Telemetry everywhere.** Every decision and every calibration is in the OBS log, with a statistics line each minute. A session log records 10 rows a second whenever OBS runs, ready for scoring.
+- **Fallback.** With an older head or plugin, everything works exactly as before.
 
 ## Results (simulation driven by his real movements on the 28 Nov footage)
 
@@ -43,37 +52,102 @@ The camera now works the way broadcast trackers do:
 
 **Stress cases** (all run in CI): video delay 60 or 160 ms; delay calibration wrong by ±30 ms; focal length wrong by ±10 %; detector only, without the follower; Wi-Fi stalls of 200 ms every 5 s; OBS at 60 fps. None shows back-and-forth above 1 per minute.
 
+### End to end (the plugin's whole X70 path, `tests/test-x70-v2.cpp`)
+
+A simulated head (protocol 2, its S-curve, 0.3° of gear play, reports 40 a second), a picture with 120 ms of video delay, and a presenter seen by the detector and the per-frame follower. Two minutes:
+
+| Part | What happened | Result |
+| --- | --- | --- |
+| Joystick before the service | Calibrated itself 4.5 s after the first move; the delay and gear play were measured once the joystick had turned round | picture width within 0.6 %, delay 138 ms (true 120), gear play 0.28° (true 0.30) |
+| One minute of him | Stood, walked right, stood, walked left, stood, one step out of the box | 87 % of the camera's travel while he moved; still while he swayed; at rest 1 s after each walk; the single step not chased, eased back to 3 % within 7 s; no back-and-forth; worst off-centre 14 % |
+| Another camera on air while he walked | Held after 0.8° of turning | head travel 3.2° in 12 s (it was 15° before this check was rewritten) |
+| Calibrate button | Scripted moves | width within 0.7 %, delay 130 ms, play 0.28° |
+| Telemetry | Decision lines, X70-STATS2, session log | all present; session log 10 rows a second, 35 columns |
+
+With the follower switched off (detector only) the safety checks pass (holds off air, no back-and-forth, keeps him), and the framing is looser by design: worst off-centre 29 %.
+
 ## What changed, by stage
 
 | Stage | Done | Evidence |
 | --- | --- | --- |
 | 0. Settings | Head: automatic update off by default, and never while OBS is connected. Tracking "soft start" note recommends 0.2 s with the old plugin. | Code review; compiles |
-| 1. Measurement | `tools/score_recording.py` scores a flight recording with the stream numbers. Recorder has new columns (head angle, presenter on the stage, operator state). `X70-STATS2` line each minute in the OBS log with the same numbers. CI runs the law, calibration and link tests on every push. | Tests in `tests/`; workflow `.github/workflows/x70-tests.yml` |
-| 2. Stage coordinates and physical units | Head protocol 2: speeds in degrees per second, angle report with the head's clock, combined "speeds + report" exchange 40 a second, profile limits set by the plugin, 0.6 s deadman. Plugin: stage estimator in degrees; clock alignment; no Kp in dB, no OBS-fps dependence, no gain learning on this path. Camera calibration button (also on the phone page). Zoom changes measured while panning and corrected. | Link test against the pretend head: 40 reports/s, timestamps never in the future and at most 24 ms old with 2-12 ms random delays, head moved within 0.015° of the plugin's own model. Calibration on rendered pictures: focal length within 1.7 %, delay within 6 ms, backlash within 0.03°; refuses a plain wall and another camera's picture. |
+| 1. Measurement | `tools/score_recording.py` scores a flight recording or a session log with the stream numbers. Recorder has new columns (head angle, presenter on the stage, operator state). `X70-STATS2` line each minute in the OBS log with the same numbers. CI runs the law, calibration, link and end-to-end tests on every push. | Tests in `tests/`; workflow `.github/workflows/x70-tests.yml` |
+| 2. Stage coordinates and physical units | Head protocol 2: speeds in degrees per second, angle report with the head's clock, combined "speeds + report" exchange 40 a second, profile limits set by the plugin, 0.6 s deadman. Plugin: stage estimator in degrees; clock alignment; no Kp in dB, no OBS-fps dependence, no gain learning on this path. **Self-calibration** from ordinary movement, plus the button. **Gear play compensated**: the lens angle is the motor's angle through the measured play. Zoom changes measured while panning and corrected. | Link test against the pretend head: 40 reports/s, timestamps never in the future and at most 24 ms old with 2-12 ms random delays, head moved within 0.015° of the plugin's own model. Calibration on rendered pictures: focal length within 1.7 %, delay within 6 ms, backlash within 0.03°; refuses a plain wall and another camera's picture. Ordinary movement: see below. |
 | 3. Operator law, one profile | `src/x70-framing-law.cpp`: REST / FOLLOW / HOLD / REFRAME / PURSUE; follows only when he travels out of the comfort box; brakes on a quick speed estimate; never swings back while following; catch-up capped by the head's braking distance. One jerk-limited S-curve, identical code on the head (`x70_motion_profile.h`) and in the plugin. Feels Calm / Normal / Lively. | `tests/test-x70-law.cpp`: 96 checks, all pass |
-| 4. Tilt and headroom | Tilt aims at the middle of the face (from the pose) at the chosen headroom; rests inside a band; averaged decisions (nods and bows ignored); moves at once only when the head would leave the picture. "Locked" option. | Nod test: no tilt movement; step-up test: head back in the picture within 1.2 s |
+| 4. Tilt and headroom | Tilt aims at the middle of the face (from the pose) at the chosen headroom; rests inside a band; averaged decisions (nods and bows ignored); moves at once only when the head would leave the picture. Options: Calm, Locked, Off. | Nod test: no tilt movement; step-up test: head back in the picture within 1.2 s |
 | 5. Identity | A lost presenter is taken back only by someone 70-140 % of his size in the picture. Presets now save the framing settings. | Follower replay unchanged on footage |
 | 6. Dedicated X70 feed | Setting "The tracker sees: the X70 itself" turns off the "picture does not follow the head" hold. The feed itself needs the V-8HD AUX output and a second capture device. | — |
 | 7. CPU | The 1080p frame is now only copied in OBS's video thread; scaling, conversion and the background measurement run on their own thread. Detector and follower timestamped by arrival. | Compiles against OBS headers; not yet measured on the church PC |
-| 8. Hardware | Not started: the calibration now measures backlash, so whether an encoder is needed will be known after the first calibration. | — |
+| 8. Hardware | Not started. The gear play is now measured all the time and compensated; the session log shows it, so whether an encoder is needed will be known after the first service. | — |
+
+### How the self-calibration decides
+
+Every 4 s until everything is known, then every 30 s, the plugin looks at the last 12 s. If the head turned 2° or more and the background could be matched, it fits the picture's movement to the head's. It is careful about what such a window can and cannot show:
+
+- **Picture width** is known from any turn of 2° or more.
+- **Video delay** needs a start or a stop. At a steady speed, a delay looks the same as an offset.
+- **Gear play** needs the head to turn round by more than the play. One-way movement only shows how much play was left at the start: the lens may have rested anywhere within it.
+
+A value the movement cannot show is reported as "not measurable" and the one in use is kept. The fit must explain 99 % of the picture's movement, so nothing is taken when:
+
+- another camera is on air;
+- someone walks through the picture;
+- the background is plain.
+
+Windows that overlap the button's scripted moves, or a time the picture did not follow the head, are skipped. A different picture width (a zoom, a moved camera) is taken only after two answers in a row agree; small refinements use the median of the last five. Each try is one line in the OBS log.
+
+Tests on rendered pictures (`tests/test-x70-calibration.cpp`, 70 checks):
+
+- **Joystick back and forth:** width within 1.2 %, delay within 6 ms, play within 0.01°.
+- **Tracking one way with stops:** width and delay right; play correctly "not measurable".
+- **A steady pan already under way:** width right; delay and play correctly "not measurable".
+
+Three bugs found by these tests were fixed. Before the fixes, a window with no tilt movement "measured" a 1.4° tilt play, pictures at the window's edges faked a delay, and a window with a single start claimed a wrong delay. The end-to-end test then found more:
+
+- the self-calibration was being blocked by its own unmodelled play;
+- the zoom correction read calibration errors as a zoom;
+- another camera's picture let the head run away to 10°/s before the hold (now it holds within 0.8°, also for slow drifts);
+- the link's first connection counted as a reconnect;
+- the session log wrote 9 rows a second instead of 10.
 
 **Not done, and why:**
 
 - **A re-identification network** (OSNet class). It needs a trained model converted to ncnn, and the public weights come from research datasets with non-commercial licences. The size gate and the manual lock cover the main risk for now.
 - **Live tuning.** That needs your recordings.
 
+## Settings: what you choose, and what it works out
+
+With the updated head and plugin, the filter's window and the phone page show only choices of taste. They hide the ones the tracker now works out itself:
+
+| Hidden (worked out) | Replaced by |
+| --- | --- |
+| Speed (Gentle / Normal / Firm), When the person walks | Feel (Calm / Normal / Lively) |
+| The camera may: turn and tilt / turn only | Tilt: Calm / Locked / Off (an earlier "turn only" becomes Off) |
+| If the person walks out of the picture | Fixed: keeps turning that way for 2 s |
+| Reverse pan / tilt, the control loop, the old framing units | The head knows its directions; speeds are in degrees per second |
+| Kp, OBS frame rate, the head's speed scale and soft start | The calibration (degrees per pixel, delay, gear play) |
+
+The phone page shows the old knobs again with an older plugin. The filter shows the X70 choices only while an X70 head with protocol 2 answers.
+
+## Telemetry
+
+| Where | What |
+| --- | --- |
+| OBS log, each decision | `X70: camera follows (he moves right at 0.42 body heights/s, 12% off the framing point)`, `camera stops`, `camera reframes slowly`, `camera turns after him`, tilt moves, `holding: joystick in hand` (or blocked, motors off, preset, not on air, paused), `the head is free again` |
+| OBS log, each calibration | `automatic calibration try: accepted/not used, fit, picture width, delay (measured or not measurable), gear play pan / tilt (measured or not measurable)`; the button's result; zoom corrections; "the picture does not follow the head" with how far the lens turned |
+| OBS log, each minute | `X70-STATS2`: the stream numbers over the tracker's own time (`tracker_secs`; time the joystick or a preset had the head is left out), time in each state, why the head was held, the link (exchanges/s, round trip median/p95/max, failures, reconnects), reports and measurements per second, look age, detector time, follower time, people in view, frame worker time, OBS lagged frames and CPU, and the calibration in use |
+| Session log | `Videos/X70 tracking recordings/sessions/session <date time>.csv`, 10 rows a second while OBS runs with the X70 head, newest 40 kept, flushed every second. 35 columns: head (lens and motor) angles and speeds, his stage angle and speeds, framing errors, commands, operator states, held reason, calibration in use, zoom, presenter state, people, look age, detector time, background shift. `tools/score_recording.py` scores it. |
+| Head, `/diag` | New line: protocol 2 driving or not, speed commands, angle reports, stops for 0.6 s of silence, the longest gap between commands, and the profile in use |
+| Head, Recent events | A protocol-2 deadman stop |
+
 ## Install and first use
 
 1. **Head and joystick box.** Merge the `x70-head` pull request into `main`. GitHub builds and publishes the release. On the head's page, open System and tap Update both now.
 2. **Plugin.** Merge the `obs-face-tracker` pull request into `low-cpu`. Pull request #1 then builds the Windows installer, "Face Tracker for the X70 head (build N)". Install it.
 3. **OBS.** Set OBS to 30 fps (Settings, Video). The new path does not depend on the frame rate.
-4. **Calibrate.** Put the X70 on air with the stage behind the speaker in view and nobody walking through. Then either open the filter and press Calibrate the camera, or use the button on the phone page. The camera moves a few degrees and comes back in about 10 seconds, and the result appears under the button and in the OBS log. Calibrate again after moving the camera or zooming a lot; a small zoom is corrected automatically.
-5. **Choose.**
-   - Feel: Normal.
-   - Tolerance box: Medium, or Large if he takes many small steps.
-   - Tilt: Calm.
-   - The tracker sees: the switcher program (until there is a dedicated X70 feed).
-6. **Record.** During a service, press "Record 5 minutes for analysis". Then run `python tools/score_recording.py "<the .csv>"`, or send me the `.csv` and the OBS log. The `X70-STATS2` lines in the log give the same numbers each minute.
+4. **Let it calibrate itself.** Put the X70 on air with the stage behind the speaker in view. Move the camera with the joystick a few degrees one way, stop, then back the other way, slowly. The filter's status line then reads "tracking in degrees" with the picture width, delay and gear play. Or press Calibrate now (filter window or phone page): the camera moves a few degrees and comes back in about 10 seconds.
+5. **Choose** (see the settings list in the pull request or the summary).
+6. **Score.** After the service, run `python tools/score_recording.py "<the session .csv>"`, or send the session `.csv` and the OBS log.
 
 **If anything looks wrong**, the joystick still wins at any time. To go back to the previous behaviour, install plugin build 40; the new head firmware still understands it.
 
@@ -85,11 +159,11 @@ The camera now works the way broadcast trackers do:
 | `src/x70-framing-law.*` | The operator (pan and tilt states, feels) |
 | `src/x70-motion-profile.hpp` | The S-curve; the head runs a copy |
 | `src/x70-global-motion.*` | How far the background slid between two pictures |
-| `src/x70-calibration.*` | The calibration script and fit |
-| `src/x70-v2.*` | Glue: head reports → estimator → law → head; calibration flow; on-air and zoom checks; statistics |
+| `src/x70-calibration.*` | The calibration script and fit, and what a window can measure |
+| `src/x70-v2.*` | Glue: head reports → lens angle → estimator → law → head; self-calibration; on-air and zoom checks; decision lines, statistics, session log |
 | `src/frame-worker.*` | Frame scaling off OBS's video thread |
-| `src/libvisca-thread.*` | Camera link, protocol 2 |
-| `tests/` | Closed-loop simulator and law tests, calibration tests, link test, pretend head, footage fixture |
-| `tools/score_recording.py` | Stream numbers from a flight recording |
-| x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety |
-| x70-head `x70_head/pages.h` | Calibration, feel, tilt and feed on the phone page; password warning |
+| `src/libvisca-thread.*` | Camera link, protocol 2, link telemetry |
+| `tests/` | Closed-loop law tests, calibration tests (scripted and ordinary movement), link test with a pretend head, end-to-end test of the glue, footage fixture |
+| `tools/score_recording.py` | Stream numbers from a flight recording or session log |
+| x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |
+| x70-head `x70_head/pages.h` | Feel, tilt, feed and calibration on the phone page; old knobs hidden with the new plugin; password warning |

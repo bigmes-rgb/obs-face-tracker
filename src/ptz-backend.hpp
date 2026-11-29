@@ -60,6 +60,17 @@ public:
 	};
 	// Angle reports received since the last call, oldest first.
 	virtual void take_reports(std::vector<head_report> &out) { out.clear(); }
+	// The link's health since the last call (telemetry): exchanges, failed ones, reconnects, round trip times.
+	struct link_stats
+	{
+		int exchanges = 0, failures = 0, reconnects = 0;
+		float rtt_median_ms = 0.0f, rtt_p95_ms = 0.0f, rtt_max_ms = 0.0f;
+	};
+	virtual bool take_link_stats(link_stats &out)
+	{
+		out = link_stats();
+		return false;
+	}
 
 	virtual void set_pantiltzoom_speed(float pan, float tilt, float zoom)
 	{

@@ -18,7 +18,10 @@ static void check(bool ok, const char *what, double v, const char *cond)
 	if (!ok)
 		failures++;
 }
-static double now_s() { return (double)os_gettime_ns() * 1e-9; }
+static double now_s()
+{
+	return (double)os_gettime_ns() * 1e-9;
+}
 
 int main(int argc, char **argv)
 {
@@ -35,7 +38,8 @@ int main(int argc, char **argv)
 		os_sleep_ms(20);
 	printf("== camera link against the pretend head (%s)\n", mode);
 	if (strcmp(mode, "legacy") == 0) {
-		check(link->protocol() == 1, "an older X70 head: protocol 1 (exact-speed command)", link->protocol(), "1");
+		check(link->protocol() == 1, "an older X70 head: protocol 1 (exact-speed command)", link->protocol(),
+		      "1");
 		link->release();
 		os_sleep_ms(200);
 		return failures;
@@ -43,7 +47,11 @@ int main(int argc, char **argv)
 	check(link->protocol() == 2, "protocol 2 detected", link->protocol(), "2");
 	link->set_profile(10.0f, 16.0f, 70.0f);
 	// script: still 0.5 s, pan +4 deg/s 1.5 s, still 1.2 s, tilt -2 deg/s 1.0 s, still 1.2 s
-	struct seg { double t1; float p, t; } script[] = {{0.5, 0, 0}, {2.0, 4, 0}, {3.2, 0, 0}, {4.2, 0, -2}, {5.4, 0, 0}};
+	struct seg
+	{
+		double t1;
+		float p, t;
+	} script[] = {{0.5, 0, 0}, {2.0, 4, 0}, {3.2, 0, 0}, {4.2, 0, -2}, {5.4, 0, 0}};
 	std::vector<ptz_backend::head_report> all;
 	const double t0 = now_s();
 	double worst_future = 0, worst_age = 0;
@@ -89,9 +97,22 @@ int main(int argc, char **argv)
 		model += ps.v * 0.001f;
 	}
 	check(std::fabs(peak - 4.0f) < 0.05f, "pan speed reached (deg/s), commanded 4", peak, "4 +/- 0.05");
-	check(std::fabs(pan_end - model) < 0.25f, "pan travelled (deg) against the profile model", pan_end - model, "+/- 0.25");
-	check(std::fabs(tilt_end + 2.0f) < 0.25f, "tilt travelled (deg), commanded -2 deg/s for 1 s", tilt_end, "-2 +/- 0.25");
-	check(link->head_state(0) == 0 && link->head_state(1) == 0, "head says it obeys (pan, tilt)", link->head_state(0), "0");
+	check(std::fabs(pan_end - model) < 0.25f, "pan travelled (deg) against the profile model", pan_end - model,
+	      "+/- 0.25");
+	check(std::fabs(tilt_end + 2.0f) < 0.25f, "tilt travelled (deg), commanded -2 deg/s for 1 s", tilt_end,
+	      "-2 +/- 0.25");
+	check(link->head_state(0) == 0 && link->head_state(1) == 0, "head says it obeys (pan, tilt)",
+	      link->head_state(0), "0");
+	// the link's own telemetry (the X70-STATS2 line's link_per_s, rtt_ms, rtt_p95_ms, link_fail, reconnects)
+	ptz_backend::link_stats ls;
+	const bool have_ls = link->take_link_stats(ls);
+	check(have_ls && ls.exchanges / dur >= 30.0, "link telemetry: exchanges per second", ls.exchanges / dur,
+	      ">= 30");
+	check(ls.rtt_median_ms > 0.0f && ls.rtt_median_ms <= 40.0f, "link telemetry: round trip, median (ms)",
+	      ls.rtt_median_ms, "0 - 40");
+	check(ls.rtt_p95_ms >= ls.rtt_median_ms && ls.rtt_max_ms >= ls.rtt_p95_ms,
+	      "link telemetry: p95 and max in order", ls.rtt_p95_ms, ">= median, <= max");
+	check(ls.failures == 0 && ls.reconnects == 0, "link telemetry: no failures or reconnects", ls.failures, "0");
 	if (strcmp(mode, "blocked") == 0) {
 		// (in this mode the pretend head refuses to move and says so)
 	}

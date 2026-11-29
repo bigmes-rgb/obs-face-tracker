@@ -10,6 +10,11 @@
   worst off-centre        99th percentile of his distance from the framing point, share of the picture width
   tilt moves per minute
 
+Session logs ("X70 tracking recordings/sessions", written all the time) and flight recordings both work. Only the
+time the head was the tracker's counts: rows where it was calibrating, or held (joystick in hand, a preset, tracking
+blocked, the X70 off air, paused) are left out. The lag here is measured from the plugin's own estimate of his
+movement, so it leaves out the video delay and the detection (about 0.2-0.3 s more in reality).
+
 Recordings from plugin builds with the X70 protocol 2 (Dec 2026 on) and a calibrated camera carry the head's own angles (columns cam_*, subj_*):
 they are scored in degrees. Older recordings are scored from the pixel columns (person_v_x, camera_v_x, err_x), which
 are rougher (the camera's speed there is only measured at the detector's looks).
@@ -43,7 +48,10 @@ def score(t, vs, vc, off, vct, bh):
     n = len(t)
     if n < 10:
         return None
+    # time steps; a gap (rows left out: held, calibrating) counts as one ordinary step, not as tracking time
     dt = [t[i + 1] - t[i] for i in range(n - 1)] + [t[-1] - t[-2]]
+    step0 = sorted(dt)[len(dt) // 2]
+    dt = [d if d <= 3 * step0 else step0 for d in dt]
     tw = tt = 0.0
     still = still_mv = 0
     rev = 0
@@ -65,7 +73,7 @@ def score(t, vs, vc, off, vct, bh):
         tm = abs(vct[i]) > 0.02 * bh[i]
         tilt_moves += tm and not tilt_was
         tilt_was = tm
-    minutes = (t[-1] - t[0]) / 60.0
+    minutes = sum(dt) / 60.0
     offs = sorted(o for o in off if not math.isnan(o))
     p99 = offs[int(0.99 * (len(offs) - 1))] if offs else float('nan')
     # lag: resample to 30 Hz, correlate his speed with the camera's at 0-4 s
@@ -98,8 +106,10 @@ def score(t, vs, vc, off, vct, bh):
 
 def main(fn):
     rows = load(fn)
-    v2 = [r for r in rows if fnum(r, 'v2', 0) == 1 and fnum(r, 'v2_calibrating', 0) == 0]
-    if len(v2) > 0.5 * len(rows) and v2:
+    # only the time the head was the tracker's: not calibrating, not held (joystick, preset, blocked, off air, paused)
+    v2 = [r for r in rows if fnum(r, 'v2', 0) == 1 and fnum(r, 'v2_calibrating', 0) == 0 and fnum(r, 'held', 0) == 0]
+    v2_rows = sum(1 for r in rows if fnum(r, 'v2', 0) == 1)
+    if v2_rows > 0.5 * len(rows) and len(v2) >= 10:
         t = [fnum(r, 't') for r in v2]
         vs = [fnum(r, 'subj_vpan', 0) if fnum(r, 'v2_found', 0) else 0.0 for r in v2]
         vc = [fnum(r, 'cam_vpan', 0) for r in v2]
@@ -111,7 +121,8 @@ def main(fn):
         wdeg = [2 * math.degrees(math.atan(0.5 * w[i] / f[i])) if f[i] > 0 else float('nan') for i in range(len(v2))]
         off = [abs(fnum(r, 'err_pan', float('nan'))) / wdeg[i] if fnum(r, 'v2_found', 0) else float('nan')
                for i, r in enumerate(v2)]
-        kind = 'protocol 2 (degrees, from the head)'
+        kind = 'protocol 2 (degrees, from the head), the tracker\'s time out of %.1f minutes' % (
+            (fnum(rows[-1], 't') - fnum(rows[0], 't')) / 60.0)
     else:
         t = [fnum(r, 't') for r in rows]
         vs = [fnum(r, 'person_v_x', 0) if fnum(r, 'found', 0) else 0.0 for r in rows]

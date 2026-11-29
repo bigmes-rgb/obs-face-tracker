@@ -20,6 +20,9 @@
 #include "dummy-backend.hpp"
 #include "frame-worker.hpp"
 #include "x70-v2.hpp"
+#ifdef WITH_NCNN
+#include "face-detector-person.h"
+#endif
 
 #define PTZ_MAX_X 0x18
 #define PTZ_MAX_Y 0x14
@@ -305,10 +308,15 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		v.frame_x = (float)obs_data_get_double(settings, "head_left_pct") * 0.01f;
 		v.head_y = (float)choice_value(settings, "headroom", ch_headroom, "head_top_pct") * 0.01f;
 		v.lead = s->lead_frac;
-		v.pan_only = s->pan_only;
+		// One place for tilt: "The camera may: turn only" of the older law becomes Tilt: Off the first time.
+		if (!obs_data_has_user_value(settings, "x70_tilt") && s->pan_only)
+			obs_data_set_string(settings, "x70_tilt", "off");
+		v.pan_only = strcmp(obs_data_get_string(settings, "x70_tilt"), "off") == 0;
 		v.tilt_locked = strcmp(obs_data_get_string(settings, "x70_tilt"), "locked") == 0;
+		v.session_log = obs_data_get_bool(settings, "x70_session_log");
+		v.cal_source = obs_data_get_string(settings, "x70_cal_source");
 		v.program_feed = strcmp(obs_data_get_string(settings, "x70_feed"), "x70") != 0;
-		v.pursuit = s->pursuit_s;
+		v.pursuit = 2.0f; // keeps turning 2 s after he walks out of the picture (the older setting is hidden)
 		v.f_per_width = (float)obs_data_get_double(settings, "x70_cal_f_per_w");
 		v.delay = (float)obs_data_get_double(settings, "x70_cal_delay");
 		v.back_pan = (float)obs_data_get_double(settings, "x70_cal_back_pan");
@@ -390,6 +398,23 @@ static void cb_set_state(void *data, calldata_t *cd);
 static const char *ftptz_signals[] = {"void state_changed()", NULL};
 static void emit_state_changed(struct face_tracker_ptz *);
 
+// Where recordings and session logs go: Videos, else Documents, else the user's folder ("X70 tracking recordings").
+static std::string x70_recordings_dir()
+{
+#ifdef _WIN32
+	const char *home = getenv("USERPROFILE");
+	const std::string h = home ? home : "C:";
+	const std::string places[] = {h + "\\Videos", h + "\\Documents", h};
+#else
+	const char *home = getenv("HOME");
+	const std::string places[] = {std::string(home ? home : "/tmp")};
+#endif
+	for (const auto &place : places)
+		if (os_file_exists(place.c_str()))
+			return place + "/X70 tracking recordings";
+	return places[0] + "/X70 tracking recordings";
+}
+
 static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 {
 	auto *s = (struct face_tracker_ptz *)bzalloc(sizeof(struct face_tracker_ptz));
@@ -404,6 +429,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->lock_request_seen = -1;
 	s->cal_request_seen = -1;
 	s->v2 = new x70v2_state();
+	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 
 	obs_source_update(context, settings);
 
@@ -622,6 +648,26 @@ static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, ob
 		if (p)
 			obs_property_set_visible(p, show);
 	}
+	// With an X70 head on protocol 2 these are worked out by the head and the tracker (or replaced by the choices in
+	// group 0), so they are not shown at all: one place per setting, nothing to tune by hand.
+	auto *s = (struct face_tracker_ptz *)obs_properties_get_param(props);
+	const bool x70v2 = s && s->ftm && s->ftm->dev && s->ftm->dev->protocol() >= 2;
+	static const char *x70_hides[] = {"zone_strength", "zone_anticipation", "pursuit_s", "scope", "invert_x",
+					  "invert_y",      "invert_z",          "ctrl",      "track", NULL};
+	if (x70v2) {
+		for (int i = 0; x70_hides[i]; i++) {
+			obs_property_t *p = obs_properties_get(props, x70_hides[i]);
+			if (p)
+				obs_property_set_visible(p, false);
+		}
+	}
+	// and the other way round: the X70 choices do nothing without it (the status line says why)
+	static const char *x70_only[] = {"x70_calibrate", "x70_cal_msg", "x70_feel", "x70_tilt", "x70_feed", NULL};
+	for (int i = 0; x70_only[i]; i++) {
+		obs_property_t *p = obs_properties_get(props, x70_only[i]);
+		if (p)
+			obs_property_set_visible(p, x70v2);
+	}
 	if (show) {
 		obs_property_t *p = obs_properties_get(props, "tracking_th_dB");
 		if (p)
@@ -644,20 +690,23 @@ static obs_properties_t *ftptz_properties(void *data)
 	auto *s = (struct face_tracker_ptz *)data;
 	obs_properties_t *props;
 	props = obs_properties_create();
+	obs_properties_set_param(props, s, NULL);
 
 	obs_properties_add_button(props, "ftptz_lock_person",
 				  obs_module_text("LOCK on the person nearest the yellow cross"), ftptz_lock_person);
 	obs_properties_add_button(props, "ftptz_reset_tracking", obs_module_text("Release: stop following"),
 				  ftptz_reset_tracking);
 
-	// ---- 0. X70 head with protocol 2 (head firmware of Dec 2026 on): calibration and the operator's feel
+	// ---- 0. X70 head with protocol 2: what it is doing, calibration, and the few choices that are a matter of taste.
+	// Everything technical (speeds, gains, delays, the camera's degrees per pixel) is measured or worked out.
 	{
 		obs_properties_t *pp = obs_properties_create();
 		obs_property_t *p;
-		obs_properties_add_button(
-			pp, "x70_calibrate",
-			obs_module_text("Calibrate the camera (moves a few degrees and back, about 10 s)"),
-			ftptz_calibrate_clicked);
+		const std::string status = s->v2 ? s->v2->status_text() : std::string();
+		p = obs_properties_add_text(pp, "x70_status", status.c_str(), OBS_TEXT_INFO);
+		obs_properties_add_button(pp, "x70_calibrate",
+					  obs_module_text("Calibrate now (moves a few degrees and back, about 10 s)"),
+					  ftptz_calibrate_clicked);
 		p = obs_properties_add_text(pp, "x70_cal_msg", obs_module_text("Last calibration"), OBS_TEXT_INFO);
 		p = obs_properties_add_list(pp, "x70_feel", obs_module_text("Feel"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_STRING);
@@ -670,14 +719,13 @@ static obs_properties_t *ftptz_properties(void *data)
 					     "calm");
 		obs_property_list_add_string(p, obs_module_text("Locked: moves only to keep the head in the picture"),
 					     "locked");
+		obs_property_list_add_string(p, obs_module_text("Off: stays where the joystick left it"), "off");
 		p = obs_properties_add_list(pp, "x70_feed", obs_module_text("The tracker sees"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(
 			p, obs_module_text("The switcher's program (holds while the X70 is off air)"), "program");
 		obs_property_list_add_string(p, obs_module_text("The X70 itself (its own capture)"), "x70");
-		obs_properties_add_group(props, "g_x70",
-					 obs_module_text("0. X70 head: calibration and feel (update the head first)"),
-					 OBS_GROUP_NORMAL, pp);
+		obs_properties_add_group(props, "g_x70", obs_module_text("0. X70 head"), OBS_GROUP_NORMAL, pp);
 	}
 
 	// ---- 1. Who to follow
@@ -1000,6 +1048,13 @@ static obs_properties_t *ftptz_properties(void *data)
 					"tables with every number behind each move. A red frame around this preview "
 					"shows that it is recording. Send the three files to have the tracking "
 					"studied on your own footage."));
+		obs_property_t *psl = obs_properties_add_bool(
+			pp, "x70_session_log",
+			obs_module_text("Keep a session log (every tick, for scoring a whole service)"));
+		obs_property_set_long_description(
+			psl, obs_module_text("Ten rows a second while OBS runs with the X70 head, in \"X70 tracking "
+					     "recordings\\sessions\". The newest 40 are kept. tools/score_recording.py "
+					     "gives the tracking numbers for a whole service from it."));
 		obs_properties_add_bool(pp, "debug_always_show",
 					"Show them on the main OBS preview too (they are never recorded or streamed)");
 #ifdef ENABLE_DEBUG_DATA
@@ -1078,11 +1133,12 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "lock_request", 0);
 	obs_data_set_default_string(settings, "x70_feel", "normal");
 	obs_data_set_default_string(settings, "x70_tilt", "calm");
+	obs_data_set_default_bool(settings, "x70_session_log", true);
 	obs_data_set_default_string(settings, "x70_feed", "program");
 	obs_data_set_default_int(settings, "calibrate_request", 0);
 	obs_data_set_default_string(
 		settings, "x70_cal_msg",
-		"Not calibrated yet. Update the head (System, Update both), then press Calibrate with the X70 on air.");
+		"Not calibrated yet: it calibrates itself when the camera moves with the X70 on air (or press Calibrate now).");
 	if (face_tracker_manager::person_engine_available()) {
 		obs_data_set_default_int(settings, "detector_engine", (int)face_tracker_manager::engine_person);
 		obs_data_set_default_double(settings, "scale", 2.0); // a whole person is big: half size is plenty
@@ -1923,7 +1979,8 @@ static void x70v2_store_calibration(struct face_tracker_ptz *s)
 	obs_data_set_double(settings, "x70_cal_delay", v.delay);
 	obs_data_set_double(settings, "x70_cal_back_pan", v.back_pan);
 	obs_data_set_double(settings, "x70_cal_back_tilt", v.back_tilt);
-	obs_data_set_string(settings, "x70_cal_msg", s->v2->result.message.c_str());
+	obs_data_set_string(settings, "x70_cal_source", v.cal_source.c_str());
+	obs_data_set_string(settings, "x70_cal_msg", s->v2->calibration_text().c_str());
 	obs_data_release(settings);
 }
 
@@ -1993,8 +2050,21 @@ static void ftptz_tick(void *data, float second)
 		if (s->known_width &&
 		    (s->v2->geom.width != (float)s->known_width || s->v2->geom.height != (float)s->known_height))
 			s->v2->apply(s->v2->set, s->known_width, s->known_height);
+		x70v2_extra extra;
+		extra.look_age_ms = 1000.0f * s->ftm->look_latency;
+#ifdef WITH_NCNN
+		if (auto *d = dynamic_cast<face_detector_person *>(s->ftm->detect)) {
+			extra.det_ms = d->last_ms();
+			extra.pose_ms = d->last_pose_ms();
+		}
+		extra.people = s->ftm->presenter.people();
+		extra.follow_starts = s->ftm->presenter.follow_starts();
+#endif
+		extra.follow_results = s->ftm->follow_results;
+		extra.follow_ms_sum = s->ftm->follow_ms_sum;
+		extra.frame_worker_ms = s->fw ? s->fw->last_ms() : 0.0f;
 		v2_drove = s->v2->tick((double)os_gettime_ns() * 1e-9, second, s->ftm->dev, s->ftm->presenter,
-				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused, save);
+				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused, extra, save);
 		if (save)
 			x70v2_store_calibration(s);
 		if (v2_drove && s->v2->calibrated()) {

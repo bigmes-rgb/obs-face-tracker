@@ -164,6 +164,12 @@ void libvisca_thread::thread_connect()
 	os_atomic_set_long(&proto, pr);
 	os_atomic_set_bool(&prof_changed, true);
 	clock_offsets.clear();
+	if (connected_once) {
+		pthread_mutex_lock(&rep_mutex);
+		st_reconnects++;
+		pthread_mutex_unlock(&rep_mutex);
+	}
+	connected_once = true;
 	blog(LOG_INFO, "camera link: %s%s",
 	     pr >= 2   ? "X70 head, protocol 2 (degrees per second, angle reports)"
 	     : fine_ok ? "X70 head, fine speed control"
@@ -357,9 +363,21 @@ bool libvisca_thread::v2_exchange(bool with_speeds)
 		_VISCA_append_byte(&packet, 0x02);
 	}
 	const double t_tx = (double)os_gettime_ns() * 1e-9;
-	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS)
+	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS) {
+		pthread_mutex_lock(&rep_mutex);
+		st_failures++;
+		pthread_mutex_unlock(&rep_mutex);
 		return false;
+	}
 	const double t_rx = (double)os_gettime_ns() * 1e-9;
+	{
+		const float rtt = (float)((t_rx - t_tx) * 1000.0);
+		pthread_mutex_lock(&rep_mutex);
+		st_exchanges++;
+		st_rtt_hist[(std::min)(255, (int)(rtt / 2.0f))]++;
+		st_rtt_max = (std::max)(st_rtt_max, rtt);
+		pthread_mutex_unlock(&rep_mutex);
+	}
 	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 38)
 		return true; // answered, but not a report (should not happen with protocol 2)
 	const unsigned char *b = iface->ibuf + 2;

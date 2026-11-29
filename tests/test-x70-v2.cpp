@@ -1,0 +1,468 @@
+// End-to-end test of the plugin's X70 glue (src/x70-v2.cpp) without OBS: a simulated X70 head (protocol 2, its
+// S-curve, the gears' play, angle reports 40 a second), the picture's background shift (with the video delay) and a
+// presenter on the stage, seen by the detector 7.5 times a second.
+//   1. Not calibrated. An operator moves the camera with the joystick before the service: the plugin must calibrate
+//      itself from that movement, with no button, and get the picture width, video delay and gear play right.
+//   2. The presenter stands, walks, stands: the plugin drives the head and keeps him framed (the audit's pass
+//      conditions); the automatic refinement while tracking keeps the values right; telemetry is written (decision
+//      lines, the X70-STATS2 line each minute, the session log).
+//   3. Another camera goes on air (the tracker sees the switcher's program): tracking must hold.
+//   4. The Calibrate button: the scripted moves, and its result replaces the automatic one.
+// Exit code = number of failed checks.
+//   test-x70-v2 <folder for the session log>
+#include "../src/x70-v2.hpp"
+#include "../src/x70-motion-profile.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <dirent.h>
+#include <random>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+extern std::vector<std::string> g_log;
+
+static int failures = 0;
+static void check(bool ok, const char *what, double v, const char *cond)
+{
+	printf("  [%s] %-62s %9.4f   (pass: %s)\n", ok ? " ok " : "FAIL", what, v, cond);
+	if (!ok)
+		failures++;
+}
+
+// With the follower off (detector only) the law is deliberately looser (noisier looks, wider tolerance): framing
+// numbers are reported there, not checked; the safety checks (holds off air, no back-and-forth, keeps him) still are.
+static bool strict = true;
+static void framing(bool ok, const char *what, double v, const char *cond)
+{
+	if (strict)
+		check(ok, what, v, cond);
+	else
+		printf("  [info] %-62s %9.4f   (with the follower: %s)\n", what, v, cond);
+}
+
+static bool logged(const char *text, size_t from = 0)
+{
+	for (size_t i = from; i < g_log.size(); i++)
+		if (g_log[i].find(text) != std::string::npos)
+			return true;
+	return false;
+}
+
+static const float RAD = 3.14159265f / 180.0f;
+static const float W = 1920.0f, H = 1080.0f;
+static const float HFOV = 13.0f, DELAY = 0.12f, BACK_PAN = 0.30f, BACK_TILT = 0.20f;
+static const float F_TRUE = 960.0f / std::tan(0.5f * HFOV * RAD);
+
+// The X70 head as the plugin sees it through the camera link.
+class sim_head : public ptz_backend {
+public:
+	x70::profile_limits lim{8.0f, 14.0f, 60.0f};
+	x70::profile_state sp, st;
+	float motor_p = 0, motor_t = 0; // the angle the head reports (motor side)
+	float cam_p = 0, cam_t = 0;     // where the lens points, after the gears' play
+	float want_p = 0, want_t = 0;
+	double cmd_t = -10, now = 0, next_report = 0;
+	bool joystick = false;
+	float joy_p = 0, joy_t = 0;
+	std::vector<head_report> pending;
+
+	void set_config(struct obs_data *) override {}
+	void set_pantilt_speed(int, int) override {}
+	void set_zoom_speed(int) override {}
+	void recall_preset(int) override {}
+	float get_zoom() override { return 1.0f; }
+	int protocol() override { return 2; }
+	int head_state(int) override { return joystick ? 2 : 0; }
+	void set_speed_deg(float p, float t) override
+	{
+		want_p = p;
+		want_t = t;
+		cmd_t = now;
+	}
+	void set_profile(float a, float d, float j) override { lim = {a, d, j}; }
+	void take_reports(std::vector<head_report> &out) override
+	{
+		out.swap(pending);
+		pending.clear();
+	}
+	static void play(float motor, float &cam, float b)
+	{
+		if (motor - cam > 0.5f * b)
+			cam = motor - 0.5f * b;
+		else if (motor - cam < -0.5f * b)
+			cam = motor + 0.5f * b;
+	}
+	void step(double t, double dt)
+	{
+		now = t;
+		float wp = 0, wt = 0;
+		x70::profile_limits l = lim;
+		if (joystick) {
+			wp = joy_p;
+			wt = joy_t;
+			l = {10.0f, 15.0f, 60.0f};
+		} else if (t - cmd_t < 0.6) { // the head's deadman
+			wp = want_p;
+			wt = want_t;
+		}
+		x70::profile_step(sp, wp, l, (float)dt);
+		x70::profile_step(st, wt, l, (float)dt);
+		motor_p += sp.v * (float)dt;
+		motor_t += st.v * (float)dt;
+		play(motor_p, cam_p, BACK_PAN);
+		play(motor_t, cam_t, BACK_TILT);
+		if (t >= next_report) {
+			next_report += 0.025;
+			head_report r;
+			r.t = t -
+			      0.004; // measured a little before the plugin has it (the link puts it on the plugin's clock)
+			r.pan = motor_p;
+			r.tilt = motor_t;
+			r.vpan = sp.v;
+			r.vtilt = st.v;
+			r.st_pan = r.st_tilt = joystick ? 2 : 0;
+			r.flags = 15;
+			pending.push_back(r);
+		}
+	}
+};
+
+// Where the presenter stands on the stage (degrees of pan from the head's zero), by time.
+static float presenter_at(double t, float &v)
+{
+	struct seg
+	{
+		double t0, t1;
+		float v;
+	};
+	static const seg segs[] = {
+		{26.0, 30.0, 1.6f},  // walks right 6.4 degrees
+		{45.0, 50.0, -1.2f}, // walks left 6 degrees
+		{62.0, 63.0, 0.6f},  // a single step
+		{80.0, 86.0, 1.0f},  // walks right while another camera is on air
+	};
+	// He speeds up and slows down over half a second (a person does not start or stop dead): speed
+	// v * r(t) with r a half-cosine ramp at each end; the distance of each walk is v * (t1 - t0).
+	float s = 4.0f; // where the operator left the camera with the joystick before handing over
+	v = 0.0f;
+	const double R = 0.5;
+	auto ramp = [R](double u) { return u <= 0 ? 0.0 : u >= R ? 1.0 : 0.5 - 0.5 * std::cos(3.14159265 * u / R); };
+	// integral of the ramp from 0 to u
+	auto ramp_int = [R](double u) {
+		return u <= 0   ? 0.0
+		       : u >= R ? u - 0.5 * R
+				: 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
+	};
+	for (const auto &g : segs) {
+		const double a = g.t0 - 0.5 * R, b = g.t1 - 0.5 * R; // ramps centred on t0 and t1
+		auto dist = [&](double x) { return ramp_int(x - a) - ramp_int(x - b); };
+		s += g.v * (float)dist(t);
+		v += g.v * (float)(ramp(t - a) - ramp(t - b));
+	}
+	// a slight sway while he stands
+	return s + 0.05f * std::sin((float)t * 3.0f);
+}
+
+static void joystick_at(double t, bool &on, float &vp, float &vt)
+{
+	struct seg
+	{
+		double t0, t1;
+		float vp, vt;
+	};
+	static const seg segs[] = {
+		{3.0, 5.5, 1.5f, 0.0f}, {7.0, 9.0, -1.0f, 0.0f}, {10.0, 11.5, 2.0f, 0.3f}, {12.2, 13.0, -0.8f, -0.4f}};
+	on = t >= 2.5 && t < 14.0;
+	vp = vt = 0.0f;
+	for (const auto &g : segs)
+		if (t >= g.t0 && t < g.t1) {
+			vp = g.vp;
+			vt = g.vt;
+		}
+}
+
+int main(int argc, char **argv)
+{
+	const std::string dir = argc > 1 ? argv[1] : "x70-v2-test-sessions";
+	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
+	strict = follower;
+	std::mt19937 rng(5);
+	std::normal_distribution<float> nd(0.0f, 1.0f);
+
+	sim_head head;
+	presenter_tracker pt;
+	x70v2_state v2;
+	v2.session_dir = dir;
+	x70v2_settings set;
+	v2.apply(set, (uint32_t)W, (uint32_t)H);
+	pt.cam_shift = [&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); };
+
+	struct picture
+	{
+		double arrive;
+		float dx, dy;
+		bool person;
+		float px;
+		bool look;
+	};
+	std::deque<picture> queue;
+	const double dt = 0.001, frame_dt = 1.0 / 30.0;
+	double next_frame = 0.0, next_tick = 0.0;
+	int frame_no = 0, saves = 0;
+	float prev_cam_p = 0, prev_cam_t = 0, other_x = 0;
+	bool have_prev = false;
+	x70v2_extra extra;
+	extra.people = 1;
+	extra.look_age_ms = 120.0f;
+
+	// measures while the plugin frames him (phase 2)
+	std::vector<double> m_t;
+	std::vector<float> m_vs, m_vc, m_off;
+	int m_locked = 0, m_n = 0;
+	double cal_at = -1.0;
+	float f_auto = 0, d_auto = 0, bp_auto = 0, f_before_offair = 0;
+	std::string src_auto;
+	bool held_offair = false;
+	float travel_offair = 0.0f, last_motor_offair = 0.0f;
+	size_t log_offair = 0;
+
+	printf("== X70 glue, end to end: self-calibration, following, off air, the Calibrate button (%s)\n",
+	       follower ? "detector and per-frame follower" : "detector only");
+	for (double t = 0.0; t < 118.0; t += dt) {
+		bool joy;
+		joystick_at(t, joy, head.joy_p, head.joy_t);
+		head.joystick = joy;
+		head.step(t, dt);
+		float vsubj;
+		const float subj = presenter_at(t, vsubj);
+		const bool live = !(t >= 80.0 && t < 92.0);
+
+		if (t >= next_frame) { // a picture is taken
+			next_frame += frame_dt;
+			picture pc;
+			pc.arrive = t + DELAY;
+			pc.dx = pc.dy = 0.0f;
+			if (live && have_prev) {
+				pc.dx = -F_TRUE * std::tan((head.cam_p - prev_cam_p) * RAD) + 0.3f * nd(rng);
+				pc.dy = F_TRUE * std::tan((head.cam_t - prev_cam_t) * RAD) + 0.3f * nd(rng);
+			}
+			prev_cam_p = head.cam_p;
+			prev_cam_t = head.cam_t;
+			have_prev = true;
+			if (live) {
+				pc.px = 0.5f * W + F_TRUE * std::tan((subj - head.cam_p) * RAD);
+				other_x = pc.px;
+			} else {
+				// another camera, wider and still: he walks across its picture
+				other_x += vsubj * F_TRUE * RAD / 3.0f * (float)frame_dt;
+				pc.px = other_x;
+			}
+			pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
+			pc.look = frame_no % 4 == 0;
+			frame_no++;
+			queue.push_back(pc);
+		}
+		while (!queue.empty() && queue.front().arrive <= t) { // it reaches the plugin
+			const picture pc = queue.front();
+			queue.pop_front();
+			v2.frame(pc.arrive, true, pc.dx, pc.dy, 0.9f);
+			if (pc.look) {
+				std::vector<pt_det> dets;
+				if (pc.person) {
+					pt_det d;
+					memset(&d, 0, sizeof d);
+					const float sx = 2.0f * nd(rng), sy = 2.0f * nd(rng);
+					d.x0 = pc.px - 120.0f + sx;
+					d.x1 = pc.px + 120.0f + sx;
+					d.y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD) + sy;
+					d.y1 = d.y0 + 600.0f;
+					d.score = 0.9f;
+					dets.push_back(d);
+				}
+				pt.update(dets, pc.arrive);
+			} else if (follower && pc.person) { // the per-frame follower (NanoTrack in the plugin)
+				const float sx = 1.5f * nd(rng);
+				const float y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD);
+				pt.follow_update(pc.arrive, pc.px - 120.0f + sx, y0, pc.px + 120.0f + sx, y0 + 600.0f,
+						 0.8f);
+			}
+		}
+		if (t >= next_tick) { // an OBS tick
+			next_tick += frame_dt;
+			if (t >= 100.0 && t < 100.0 + 0.5 * frame_dt)
+				v2.want_calibration = true; // the Calibrate button
+			bool save = false;
+			const bool drove = v2.tick(t, (float)frame_dt, &head, pt, false, follower, false, extra, save);
+			(void)drove;
+			if (save)
+				saves++;
+			while (v2.solving && !v2.solved)
+				usleep(1000); // the solver's thread (in OBS it runs while the ticks go on)
+			if (cal_at < 0.0 && v2.calibrated())
+				cal_at = t;
+			if (t >= 19.9 && t < 19.9 + frame_dt) {
+				f_auto = v2.set.f_per_width * W;
+				d_auto = v2.set.delay;
+				bp_auto = v2.set.back_pan;
+				src_auto = v2.set.cal_source;
+			}
+			if (t >= 20.0 && t < 80.0) {
+				m_n++;
+				const presenter_tracker::state_e ps = pt.state();
+				m_locked += ps == presenter_tracker::st_locked || ps == presenter_tracker::st_coast;
+				m_t.push_back(t);
+				m_vs.push_back(vsubj);
+				m_vc.push_back(head.sp.v);
+				m_off.push_back(std::fabs(subj - head.cam_p) / HFOV);
+			}
+			if (t >= 80.0 && t < 92.0) {
+				if (log_offair == 0)
+					log_offair = g_log.size();
+				held_offair = held_offair || (v2.out.held && v2.out.held_reason == 6);
+				travel_offair += std::fabs(head.motor_p - last_motor_offair);
+			}
+			last_motor_offair = head.motor_p;
+			if (t >= 79.9 && t < 79.9 + frame_dt)
+				f_before_offair = v2.set.f_per_width * W;
+			if (t >= 91.9 && t < 91.9 + frame_dt) {
+				check(std::fabs(v2.set.f_per_width * W / f_before_offair - 1.0f) < 0.001f,
+				      "off air: the calibration is left alone",
+				      v2.set.f_per_width * W / f_before_offair, "unchanged");
+			}
+		}
+	}
+
+	printf(" 1. self-calibration from the joystick\n");
+	check(cal_at > 0.0 && cal_at < 20.0, "calibrated itself before the service (s from the start)", cal_at, "< 20");
+	check(src_auto == "automatic", "source: automatic", src_auto == "automatic", "1");
+	check(std::fabs(f_auto / F_TRUE - 1.0f) < 0.03f, "focal length / true", f_auto / F_TRUE, "1 +/- 0.03");
+	check(std::fabs(d_auto - DELAY) < 0.02f, "video delay (s), true 0.120", d_auto, "+/- 0.02");
+	check(std::fabs(bp_auto - BACK_PAN) < 0.10f, "pan gear play (deg), true 0.30", bp_auto, "+/- 0.10");
+	check(logged("calibrated itself from the camera's movement"), "the OBS log says so", 1, "1");
+
+	printf(" 2. following him (60 s: stands, walks, stands, walks back, a single step)\n");
+	{
+		const float bh = 600.0f / F_TRUE / RAD; // body height in degrees
+		double tw = 0, tt = 0;
+		int still = 0, still_mv = 0, rev = 0, last_sign = 0, last_i = -1000;
+		for (size_t i = 0; i < m_vs.size(); i++) {
+			const float a = std::fabs(m_vs[i]), c = std::fabs(m_vc[i]);
+			tt += c;
+			if (a > 0.15f * bh)
+				tw += c;
+			if (a < 0.08f * bh) {
+				still++;
+				still_mv += c > 0.02f * bh;
+				if (getenv("X70_V2_DEBUG") && c > 0.02f * bh)
+					printf("    moving while he stands at %.2f s: camera %.2f deg/s\n",
+					       20.0 + i * frame_dt, m_vc[i]);
+			}
+			const int sg = m_vc[i] > 0.02f * bh ? 1 : (m_vc[i] < -0.02f * bh ? -1 : 0);
+			if (sg) {
+				if (last_sign && sg != last_sign && (int)i - last_i < 60)
+					rev++;
+				last_sign = sg;
+				last_i = (int)i;
+			}
+		}
+		std::vector<float> offs = m_off;
+		std::sort(offs.begin(), offs.end());
+		const float p99 = offs[(size_t)(0.99 * (offs.size() - 1))];
+		check((float)m_locked / m_n > 0.97f, "presenter kept (locked or coasting)", (float)m_locked / m_n,
+		      "> 0.97");
+		framing(tt > 0 && tw / tt >= 0.50, "share of the camera's travel while he moves", tt > 0 ? tw / tt : 0,
+			">= 0.50");
+		// what an operator does in each part of this minute
+		auto moving_in = [&](double a, double b) {
+			int n = 0, mv = 0;
+			for (size_t i = 0; i < m_t.size(); i++)
+				if (m_t[i] >= a && m_t[i] < b) {
+					n++;
+					mv += std::fabs(m_vc[i]) > 0.02f * bh;
+				}
+			return n ? (float)mv / n : 1.0f;
+		};
+		auto at = [&](double t0, std::vector<float> &v) {
+			for (size_t i = 0; i < m_t.size(); i++)
+				if (m_t[i] >= t0)
+					return v[i];
+			return 99.0f;
+		};
+		framing(moving_in(33.0, 44.5) + moving_in(52.0, 61.5) == 0.0f,
+			"still while he stands and sways inside the box (2 x 10 s)",
+			moving_in(33.0, 44.5) + moving_in(52.0, 61.5), "0");
+		framing(std::fabs(at(31.25, m_vc)) < 0.02f * bh && std::fabs(at(51.25, m_vc)) < 0.02f * bh,
+			"at rest 1 s after each walk ends (deg/s)",
+			std::max(std::fabs(at(31.25, m_vc)), std::fabs(at(51.25, m_vc))), "< 0.08");
+		framing(moving_in(62.0, 64.0) == 0.0f, "a single step out of the box: not chased",
+			moving_in(62.0, 64.0), "0");
+		framing(at(70.0, m_off) < 0.05f, "...then eased back within 7 s (off-centre, share of the width)",
+			at(70.0, m_off), "< 0.05");
+		printf("    (camera moving while he stands, all of this minute, slow reframe included: %.1f %%; the audit's "
+		       "6 %% is an average over a service)\n",
+		       100.0f * still_mv / still);
+		check(rev <= 2, "reversals in the minute", rev, "<= 2");
+		framing(p99 <= 0.20f, "worst off-centre (99th percentile, share of the width)", p99, "<= 0.20");
+		check(std::fabs(v2.set.f_per_width * W / F_TRUE - 1.0f) < 0.03f,
+		      "after a minute of tracking: focal length / true", v2.set.f_per_width * W / F_TRUE, "1 +/- 0.03");
+		check(logged("X70: camera follows"), "decision lines in the log (camera follows)", 1, "1");
+		check(logged("X70: camera stops"), "decision lines in the log (camera stops)", 1, "1");
+		check(logged("X70-STATS2 "), "X70-STATS2 line in the log", 1, "1");
+		check(logged("calibration=automatic"), "X70-STATS2 names the calibration", 1, "1");
+	}
+
+	printf(" 3. another camera on air while he walks\n");
+	check(held_offair, "tracking holds: the X70 is not on air", held_offair, "1");
+	check(logged("the picture does not follow the head", log_offair), "the OBS log says why", 1, "1");
+	check(travel_offair < 4.0f, "head travel while off air (deg)", travel_offair, "< 4");
+
+	printf(" 4. the Calibrate button\n");
+	check(v2.set.cal_source == "button", "source: button", v2.set.cal_source == "button", "1");
+	check(std::fabs(v2.set.f_per_width * W / F_TRUE - 1.0f) < 0.02f, "focal length / true",
+	      v2.set.f_per_width * W / F_TRUE, "1 +/- 0.02");
+	check(std::fabs(v2.set.delay - DELAY) < 0.012f, "video delay (s), true 0.120", v2.set.delay, "+/- 0.012");
+	check(std::fabs(v2.set.back_pan - BACK_PAN) < 0.06f, "pan gear play (deg), true 0.30", v2.set.back_pan,
+	      "+/- 0.06");
+	check(saves >= 2, "calibrations handed to the filter to store", saves, ">= 2");
+
+	printf(" session log\n");
+	{
+		int rows = 0, cols = 0;
+		std::string name;
+		if (DIR *d = opendir(dir.c_str())) {
+			while (struct dirent *e = readdir(d))
+				if (strncmp(e->d_name, "session ", 8) == 0)
+					name = e->d_name;
+			closedir(d);
+		}
+		v2.set.session_log = false;
+		v2.apply(v2.set, (uint32_t)W, (uint32_t)H); // closes it
+		if (!name.empty()) {
+			FILE *f = fopen((dir + "/" + name).c_str(), "r");
+			char line[2048];
+			while (f && fgets(line, sizeof line, f)) {
+				if (line[0] == '#')
+					continue;
+				if (cols == 0) {
+					cols = 1;
+					for (char *c = line; *c; c++)
+						cols += *c == ',';
+					continue;
+				}
+				rows++;
+			}
+			if (f)
+				fclose(f);
+			printf("    %s/%s\n", dir.c_str(), name.c_str());
+		}
+		check(!name.empty(), "session log written", !name.empty(), "1");
+		check(cols == 35, "columns", cols, "35");
+		check(rows > 1100 && rows < 1200, "rows (10 a second for 118 s)", rows, "1100 - 1200");
+	}
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}

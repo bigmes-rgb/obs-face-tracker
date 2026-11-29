@@ -312,6 +312,11 @@ int main(int argc, char **argv)
 					dets.push_back(d);
 				}
 				pt.update(dets, pc.arrive);
+				// as the plugin does (face-tracker-manager.cpp): the follower starts (again) on the presenter
+				// found in this look's picture; without this, follow_update() ignores every follower result
+				float fx0, fy0, fx1, fy1;
+				if (follower && pt.follow_wanted(fx0, fy0, fx1, fy1))
+					pt.follow_started();
 			} else if (follower && pc.person) { // the per-frame follower (NanoTrack in the plugin)
 				const float sx = 1.5f * nd(rng);
 				const float y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD);

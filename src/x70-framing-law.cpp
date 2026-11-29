@@ -67,6 +67,14 @@ void framing_law::reset()
 	on_t = off_t = out_t = 0.0f;
 	dir = 0;
 	rev_t = 0.0f;
+	walk_t = 9.0f;
+	drift_t = 0.0f;
+	catching = false;
+	pan_f_ok = false;
+	tilt_episode = false;
+	tilt_hold_t = 0.0f;
+	tilt_together_t = 0.0f;
+	tilt_pinned = false;
 	out_conf = 0.0f;
 	lead_now = 0.0f;
 	pursue_left = pursue_v = 0.0f;
@@ -102,6 +110,11 @@ law_output framing_law::step(const law_input &in, float dt)
 	const float e = (in.subj_pan + in.subj_vpan * look) - (in.cam_pan + in.cam_vpan * look) - in.frame_x_deg;
 	const float v = in.subj_vpan;
 	o.err_pan = e;
+	// where he was measured (not moved forward), averaged over half a second on the stage
+	const float pan_meas = in.subj_pan - in.subj_vpan * in.subj_age;
+	pan_f = pan_f_ok ? pan_f + (pan_meas - pan_f) * std::min(1.0f, dt / 0.5f) : pan_meas;
+	pan_f_ok = in.found;
+	const float e_stand = pan_f - in.cam_pan - in.frame_x_deg;
 
 	if (!in.found) {
 		// Just lost while following him toward the edge of the picture: keep turning his way for a moment, he is most
@@ -164,6 +177,9 @@ law_output framing_law::step(const law_input &in, float dt)
 	} else if (on_t == 0.0f) {
 		dir = 0;
 	}
+	// how long since he last travelled the way the camera follows: the "never swing back" rule covers his walk and
+	// the wobble at its end, not a slow turn-round afterwards (the camera froze 44 % off on the real head)
+	walk_t = (fast && dir != 0 && sgn(vdec) == dir) ? 0.0f : walk_t + dt;
 	const float vstop = std::min(std::fabs(v), std::fabs(in.subj_vpan_quick));
 	off_t = vstop < set.v_off * bh ? off_t + dt : 0.0f;
 
@@ -186,7 +202,13 @@ law_output framing_law::step(const law_input &in, float dt)
 	const bool moved = std::fabs(in.subj_pan - anchor) > set.disp * bh;
 	// the way out must hold for a moment (a noise spike in the estimate lasts a frame or two)
 	out_conf = heading_out ? out_conf + dt : 0.0f;
-	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px;
+	// a slow, steady drift away from the framing point, outside the comfort box (too slow for "travelling", too
+	// steady for a sway): go with him instead of waiting until he is far off
+	const float v_drift = set.v_off * bh * (in.precise ? 1.0f : 1.6f);
+	const bool drifting = std::fabs(e_dec) > C && std::fabs(vdec) > v_drift && sgn(vdec) == sgn(e_dec);
+	drift_t = drifting ? drift_t + dt : std::max(0.0f, drift_t - 2.0f * dt);
+	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px ||
+			   (drift_t >= set.drift_after && moved);
 #ifdef X70_LAW_DEBUG
 	if (start && pm != pan_mode::follow)
 		fprintf(stderr,
@@ -201,10 +223,13 @@ law_output framing_law::step(const law_input &in, float dt)
 		if (start) {
 			pm = pan_mode::follow;
 			out_t = 0.0f;
+			// far off: the camera catches up with him, and finishes the move (near the framing point, as a reframe)
+			// even if he stands
+			catching = std::fabs(e) > far_px;
 		}
 		break;
 	case pan_mode::follow:
-		if (off_t >= set.t_off && std::fabs(e) < far_px)
+		if (off_t >= set.t_off && std::fabs(e) < (catching ? 0.3f * C : far_px))
 			pm = pan_mode::hold;
 		break;
 	default:
@@ -218,7 +243,10 @@ law_output framing_law::step(const law_input &in, float dt)
 		// where he stands, slowly updated, so a sway never adds up to "moved"
 		if (on_t == 0.0f)
 			anchor += (in.subj_pan - anchor) * std::min(1.0f, dt / 1.5f);
-		out_t = (std::fabs(e) > C && !fast) ? out_t + dt : std::max(0.0f, out_t - 2.0f * dt);
+		// (whether he stands outside the comfort box is judged on where he was measured, averaged over half a
+		// second, not moved forward with a speed that is mostly noise while he stands: a step that ends just outside
+		// the box flickered in and out of it, and the reframe came 5 s late)
+		out_t = (std::fabs(e_stand) > C && !fast) ? out_t + dt : std::max(0.0f, out_t - 2.0f * dt);
 		if (out_t >= set.reframe_after)
 			pm = pan_mode::reframe;
 	}
@@ -246,9 +274,17 @@ law_output framing_law::step(const law_input &in, float dt)
 		if (std::fabs(trim) > trim_cap)
 			trim = (float)sgn(trim) * trim_cap;
 		o.vpan = vff + trim;
-		// An operator following a walk never swings back: at most the camera stops.
-		if (dir != 0 && o.vpan * (float)dir < 0.0f)
-			o.vpan = 0.0f;
+		// An operator following a walk never swings back: at most the camera stops (and a slow reframe follows if
+		// he is left outside the comfort box). But once he is no longer walking that way and is far off on the
+		// other side, the camera chased a wrong measurement (or he turned round): it goes back to him. (It froze
+		// 44 % off for 4 s on the real head.)
+		if (dir != 0 && o.vpan * (float)dir < 0.0f) {
+			if (walk_t >= set.walk_grace && e * (float)dir < 0.0f && std::fabs(e) > far_px) {
+				dir = sgn(o.vpan);
+				catching = true;
+			} else
+				o.vpan = 0.0f;
+		}
 		break;
 	}
 	case pan_mode::reframe:
@@ -284,9 +320,22 @@ law_output framing_law::step(const law_input &in, float dt)
 		const float et_dec = head_meas - in.cam_tilt - in.head_y_deg;
 		const float et_f = head_f - in.cam_tilt - in.head_y_deg;
 		// The head must stay in the picture: cut at the top (or far too high in the picture), move now.
-		// (the room between the head's place and the top edge is 0.5 H - head_y_deg)
-		const bool must = in.head_cut || et_dec > 0.75f * (0.5f * H - in.head_y_deg) ||
-				  et_dec < -0.35f * H; // far too low as well (after a zoom, say)
+		// (the room between the head's place and the top edge is 0.5 H - head_y_deg; left again only well inside,
+		// so it does not flicker on the edge)
+		const float room = 0.5f * H - in.head_y_deg;
+		const bool must_enter = in.head_cut || et_dec > 0.75f * room ||
+					et_dec < -0.35f * H; // far too low: a zoom
+		const bool must_stay = in.head_cut || et_dec > 0.5f * room || et_dec < -0.25f * H;
+		if (tilt_hold_t > 0.0f)
+			tilt_hold_t = std::max(0.0f, tilt_hold_t - dt);
+		// (held because the head point stayed pinned at the top edge while tilt went up: held until it is
+		// believable again, back inside the picture, or for at most 8 s; then one more try)
+		if (tilt_pinned && (!must_stay || tilt_hold_t <= 0.0f)) {
+			tilt_pinned = false;
+			tilt_hold_t = 0.0f;
+		}
+		// (holding after a head point that moved with the camera: no tilt until the detector shows him again)
+		const bool must = tilt_hold_t <= 0.0f && (tm == tilt_mode::must ? must_stay : must_enter);
 		const bool vfast = std::fabs(in.subj_vtilt) > 0.25f * bh * (in.precise ? 1.0f : 1.6f);
 		tilt_on_t = vfast ? tilt_on_t + dt : std::max(0.0f, tilt_on_t - 2.0f * dt);
 		const float tilt_on_need = in.precise ? 0.3f : 0.6f;
@@ -314,6 +363,46 @@ law_output framing_law::step(const law_input &in, float dt)
 			}
 		} else if (tm != tilt_mode::must) {
 			tm = tilt_mode::rest;
+		}
+		if (tilt_hold_t > 0.0f)
+			tm = tilt_mode::rest;
+		// While tilt brings his head back (must, reframe), the head point must come back with it. If it keeps
+		// moving with the camera instead, it is not his head (the follower's box stuck at the edge of the picture,
+		// say): moving on would run away (it climbed 6 degrees in 4 s on the real head). Then tilt stops and waits
+		// 3 s for the detector to show where he is.
+		//  - must: his head "rising" exactly as fast as the camera tilts, for 0.7 s (a real step up lasts under a
+		//    second and the camera trails it), or half a picture height of tilt in one go without getting him back;
+		//  - reframe (slow, he stands): the head point moved with the camera for a tenth of the picture height.
+		bool unsure = false;
+		if (tm == tilt_mode::must || tm == tilt_mode::reframe) {
+			if (!tilt_episode) {
+				tilt_episode = true;
+				tilt_cam0 = in.cam_tilt;
+				tilt_head0 = head_meas;
+				tilt_together_t = 0.0f;
+			}
+			const float dc = in.cam_tilt - tilt_cam0, dh = head_meas - tilt_head0;
+			if (tm == tilt_mode::must) {
+				const bool together =
+					std::fabs(in.cam_vtilt) > 0.03f * H && in.subj_vtilt * in.cam_vtilt > 0.0f &&
+					std::fabs(in.subj_vtilt - in.cam_vtilt) < 0.3f * std::fabs(in.cam_vtilt);
+				tilt_together_t = together ? tilt_together_t + dt
+							   : std::max(0.0f, tilt_together_t - 2.0f * dt);
+				unsure = tilt_together_t >= 0.7f || std::fabs(dc) >= 0.5f * H;
+			} else {
+				unsure = std::fabs(dc) >= 0.10f * H && dh * dc > 0.0f &&
+					 std::fabs(dh) > 0.6f * std::fabs(dc);
+			}
+		} else {
+			tilt_episode = false;
+		}
+		if (unsure) {
+			tilt_pinned = tm == tilt_mode::must;
+			tm = tilt_mode::rest;
+			tilt_hold_t = tilt_pinned ? 8.0f : 3.0f;
+			tilt_episode = false;
+			tilt_out_t = 0.0f;
+			o.tilt_unsure = true;
 		}
 		switch (tm) {
 		case tilt_mode::must:

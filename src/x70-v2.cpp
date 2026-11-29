@@ -728,6 +728,20 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 			blog(LOG_INFO, "X70: tilt follows (he moves up or down)");
 		last_tmode = tm;
 	}
+	if (out.law.tilt_unsure) {
+		blog(LOG_INFO, "X70: tilt stops: the head point moved with the camera (not his head: the box stuck at "
+			       "the edge of the picture?); waiting for the detector to show him");
+		minute_tilt_unsure++;
+	}
+	if (est.restarts() != last_est_restarts) {
+		if (last_est_restarts >= 0) {
+			blog(LOG_INFO,
+			     "X70: his position jumped (a box moved onto someone else, or took in two people?); "
+			     "not read as a walk, started again where he is now");
+			minute_jumps += est.restarts() - last_est_restarts;
+		}
+		last_est_restarts = est.restarts();
+	}
 }
 
 // One line a minute in the OBS log ("X70-STATS2"): the stream numbers of docs/AUDIT.md (how much of the camera's
@@ -855,7 +869,8 @@ void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_
 	     "rtt_max_ms=%.0f link_fail=%d reconnects=%d reports_per_s=%.0f | meas_per_s=%.0f look_age_ms=%.0f "
 	     "det_ms_max=%d follower_ms=%.1f follower_restarts=%d people_max=%d frame_worker_ms=%.1f | "
 	     "obs_lagged=%.1f%% obs_cpu=%.0f%% | picture_deg=%.1f zoom=%.2f delay_ms=%.0f backlash_pan=%.2f "
-	     "backlash_tilt=%.2f calibration=%s auto_ok=%d auto_rejected=%d | feel=%s box=%.0f%% tilt=%s",
+	     "backlash_tilt=%.2f calibration=%s auto_ok=%d auto_rejected=%d | feel=%s box=%.0f%% tilt=%s | "
+	     "position_jumps=%d tilt_unsure=%d",
 	     m, minute_ours_t, tt > 0 ? 100.0 * tw / tt : 100.0, still ? 100.0 * still_mv / still : 0.0, lag,
 	     minute_ours_t > 1.0f ? rev * 60.0f / minute_ours_t : 0.0f, 100.0f * off99, tilt_moves,
 	     100.0f * minute_seen_t / m, minute_follow_starts, 100.0f * minute_mode_t[0] / m,
@@ -869,7 +884,9 @@ void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_
 	     n ? (float)(minute_fw_ms / n) : 0.0f, total ? 100.0 * lagged / total : 0.0, cpu, geom.width_deg(),
 	     zoom_factor, 1000.0f * geom.video_delay, set.back_pan, set.back_tilt,
 	     set.cal_source.empty() ? "none" : set.cal_source.c_str(), auto_accepted, auto_rejected, set.feel.c_str(),
-	     200.0f * set.comfort, set.pan_only ? "off" : (set.tilt_locked ? "locked" : "calm"));
+	     200.0f * set.comfort, set.pan_only ? "off" : (set.tilt_locked ? "locked" : "calm"), minute_jumps,
+	     minute_tilt_unsure);
+	minute_jumps = minute_tilt_unsure = 0;
 	minute.clear();
 	minute_t = minute_seen_t = minute_ours_t = 0.0f;
 	minute_reports = minute_meas = minute_notlive = minute_follow_starts = 0;

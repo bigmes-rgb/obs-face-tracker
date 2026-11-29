@@ -654,10 +654,13 @@ presenter_tracker::state_e presenter_tracker::state() const
 	const track_s *pr = presenter();
 	if (!pr)
 		return st_search;
+	// Locked while a detector look has confirmed him lately (looks come every 0.25-0.5 s, and the follower or the
+	// prediction carries him in between); coasting when the looks have missed him for a while; lost after
+	// coast_time. (It said "coasting" nearly all the time on the real head: every moment between two looks.)
 	const double since = pr->t_state - pr->t_seen;
 	if (since > coast_time)
 		return st_lost;
-	return since > 0.0 ? st_coast : st_locked;
+	return since > 0.6 * coast_time ? st_coast : st_locked;
 }
 
 int presenter_tracker::people() const

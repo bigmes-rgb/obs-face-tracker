@@ -74,12 +74,13 @@ static stage_path walk(float dist, float t0, float t1, float T, float ramp = 0.6
 	return p;
 }
 
-struct scen_result {
-	float start = -1;      // s after he starts, first camera motion
-	float rest_s = 0;      // s after he stops until the camera first stands still (for at least half a second)
+struct scen_result
+{
+	float start = -1;       // s after he starts, first camera motion
+	float rest_s = 0;       // s after he stops until the camera first stands still (for at least half a second)
 	float reframe_gap = 99; // s between that rest and the next camera move (a reframe), 99 = none
-	float after_s = 0;     // s the camera moves after he stops
-	float after_share = 0; // camera travel after he stops, share of his move
+	float after_s = 0;      // s the camera moves after he stops
+	float after_share = 0;  // camera travel after he stops, share of his move
 	int reversals_after = 0;
 	float total_travel = 0; // share of the width
 	float final_off = 0;    // share of the width
@@ -174,11 +175,13 @@ static void dump(const char *name, const trace &tr)
 	FILE *f = fopen(fn.c_str(), "w");
 	if (!f)
 		return;
-	fprintf(f, "t,subj,cam,vsubj,vcam,cmd,err,mode,subj_tilt,cam_tilt,vcam_tilt,tmode,est_p,est_v,est_vq,err_tilt\n");
+	fprintf(f,
+		"t,subj,cam,vsubj,vcam,cmd,err,mode,subj_tilt,cam_tilt,vcam_tilt,tmode,est_p,est_v,est_vq,err_tilt\n");
 	for (size_t i = 0; i < tr.t.size(); i += 6)
-		fprintf(f, "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%.4f\n", tr.t[i], tr.subj[i], tr.cam[i],
-			tr.vsubj[i], tr.vcam[i], tr.cmd[i], tr.err[i], tr.mode[i], tr.subj_tilt[i], tr.cam_tilt[i],
-			tr.vcam_tilt[i], tr.tmode[i], tr.est_p[i], tr.est_v[i], tr.est_vq[i], tr.err_tilt[i]);
+		fprintf(f, "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%d,%.4f,%.4f,%.4f,%.4f\n", tr.t[i],
+			tr.subj[i], tr.cam[i], tr.vsubj[i], tr.vcam[i], tr.cmd[i], tr.err[i], tr.mode[i],
+			tr.subj_tilt[i], tr.cam_tilt[i], tr.vcam_tilt[i], tr.tmode[i], tr.est_p[i], tr.est_v[i],
+			tr.est_vq[i], tr.err_tilt[i]);
 	fclose(f);
 }
 
@@ -213,10 +216,12 @@ static void scenarios(const config &c, const char *label, bool strict)
 		printf(" walk across 1.2 widths in 5 s: start %.2f s, at rest %.2f s after his stop, travel after %.0f%% of his walk, "
 		       "reversals after %d, final %.1f%%, worst %.1f%%\n",
 		       r.start, r.rest_s, 100 * r.after_share, r.reversals_after, 100 * r.final_off, 100 * r.worst_off);
-		check(r.rest_s <= (strict ? 0.8f : 1.2f), "walk: camera at rest after he stops (s)", r.rest_s, strict ? "<= 0.8" : "<= 1.2");
-		check(r.start >= 0 && r.start <= (strict ? 0.8f : 1.0f), "walk: camera starts within (s)", r.start, strict ? "<= 0.8" : "<= 1.0");
-		check(r.after_share <= (strict ? 0.10f : 0.20f), "walk: travel after he stops, share of his walk", r.after_share,
-		      strict ? "<= 0.10" : "<= 0.20");
+		check(r.rest_s <= (strict ? 0.8f : 1.2f), "walk: camera at rest after he stops (s)", r.rest_s,
+		      strict ? "<= 0.8" : "<= 1.2");
+		check(r.start >= 0 && r.start <= (strict ? 0.8f : 1.0f), "walk: camera starts within (s)", r.start,
+		      strict ? "<= 0.8" : "<= 1.0");
+		check(r.after_share <= (strict ? 0.10f : 0.20f), "walk: travel after he stops, share of his walk",
+		      r.after_share, strict ? "<= 0.10" : "<= 0.20");
 		check(r.reversals_after == 0, "walk: back-and-forth after the stop", r.reversals_after, "0");
 		check(r.worst_off <= 0.30f, "walk: worst off-centre (share of width)", r.worst_off, "<= 0.30");
 	}
@@ -230,10 +235,12 @@ static void scenarios(const config &c, const char *label, bool strict)
 		       "final %.1f%%, next move after %.1f s\n",
 		       r.start, r.rest_s, 100 * r.after_share, r.reversals_after, 100 * r.final_off, r.reframe_gap);
 		check(r.reversals_after == 0, "brisk step: back-and-forth after the stop", r.reversals_after, "0");
-		check(r.final_off <= set.comfort + 0.01f, "brisk step: ends inside the comfort box", r.final_off, "<= comfort");
+		check(r.final_off <= set.comfort + 0.01f, "brisk step: ends inside the comfort box", r.final_off,
+		      "<= comfort");
 		check(r.rest_s <= (strict ? 1.0f : 1.5f), "brisk step: camera at rest after he stops (s)", r.rest_s,
 		      strict ? "<= 1.0" : "<= 1.5");
-		check(r.reframe_gap >= 2.0f, "brisk step: any reframe waits (s after the rest)", r.reframe_gap, ">= 2.0");
+		check(r.reframe_gap >= 2.0f, "brisk step: any reframe waits (s after the rest)", r.reframe_gap,
+		      ">= 2.0");
 	}
 	{
 		// one step that keeps him inside the comfort box (to 70 % of its edge): the camera should not move. The
@@ -253,9 +260,10 @@ static void scenarios(const config &c, const char *label, bool strict)
 		}
 		// in the stress cases (badly calibrated, or no follower) a step to 70 % of the box edge may move the camera
 		// a little; it must still never become a large move
-		check(moved <= (strict ? 1 : 10), "small step inside the box: camera moved in (of 10 noise draws)", moved,
-		      strict ? "<= 1" : "any");
-		check(worst <= (strict ? 0.05f : 0.10f), "small step inside the box: worst camera travel (share of width)", worst,
+		check(moved <= (strict ? 1 : 10), "small step inside the box: camera moved in (of 10 noise draws)",
+		      moved, strict ? "<= 1" : "any");
+		check(worst <= (strict ? 0.05f : 0.10f),
+		      "small step inside the box: worst camera travel (share of width)", worst,
 		      strict ? "<= 0.05" : "<= 0.10");
 	}
 	{
@@ -274,21 +282,24 @@ static void scenarios(const config &c, const char *label, bool strict)
 		trace tr = run(p, c, set);
 		dump("sway", tr);
 		scen_result r = scen_measure(p, tr, 2.0f, 2.0f);
-		check(r.total_travel <= (strict ? 0.002f : 0.01f), "sway and gestures: camera travel (share of width)", r.total_travel,
-		      strict ? "<= 0.002" : "<= 0.01");
+		check(r.total_travel <= (strict ? 0.002f : 0.01f), "sway and gestures: camera travel (share of width)",
+		      r.total_travel, strict ? "<= 0.002" : "<= 0.01");
 		float tilt_travel = 0;
 		for (size_t i = 0; i < tr.t.size(); i++)
 			tilt_travel += std::fabs(tr.vcam_tilt[i]) * (float)tr.dt;
-		check(tilt_travel / tr.height_deg <= (strict ? 0.002f : 0.01f), "nodding: tilt travel (share of height)",
-		      tilt_travel / tr.height_deg, strict ? "<= 0.002" : "<= 0.01");
+		check(tilt_travel / tr.height_deg <= (strict ? 0.002f : 0.01f),
+		      "nodding: tilt travel (share of height)", tilt_travel / tr.height_deg,
+		      strict ? "<= 0.002" : "<= 0.01");
 	}
 	{
 		// he stands 15 % off-centre (outside a Medium box): one slow reframe, no overshoot
 		stage_path p = move(0.15f, 1.0f, 1.6f, 14.0f);
 		trace tr = run(p, c, set);
 		scen_result r = scen_measure(p, tr, 1.0f, 1.6f);
-		check(r.reversals_after == 0, "standing off-centre: reframe without back-and-forth", r.reversals_after, "0");
-		check(r.final_off <= 0.06f, "standing off-centre: brought back near the framing point", r.final_off, "<= 0.06");
+		check(r.reversals_after == 0, "standing off-centre: reframe without back-and-forth", r.reversals_after,
+		      "0");
+		check(r.final_off <= 0.06f, "standing off-centre: brought back near the framing point", r.final_off,
+		      "<= 0.06");
 	}
 	{
 		// head about to leave the picture at the top (he steps up onto a platform): tilt must act
@@ -303,7 +314,112 @@ static void scenarios(const config &c, const char *label, bool strict)
 			if (tr.t[i] > 4.0)
 				worst = std::max(worst, -top_from_edge);
 		}
-		check(worst <= 0.0f, "step up: head inside the picture 2 s later (degrees past the top)", worst, "<= 0");
+		check(worst <= 0.0f, "step up: head inside the picture 2 s later (degrees past the top)", worst,
+		      "<= 0");
+	}
+}
+
+// The faults of the first test on the real head (29 Nov 2026), reproduced: each must not come back.
+static void real_test_scenarios(const config &c0)
+{
+	printf("\n== Faults seen on the real head (29 Nov 2026 test)\n");
+	const x70::law_settings set = normal_settings();
+	const float W = HFOV;
+	auto off_at = [](const trace &tr, double t) {
+		for (size_t i = 0; i < tr.t.size(); i++)
+			if (tr.t[i] >= t)
+				return std::fabs(tr.err[i]) / tr.true_width_deg;
+		return 1.0f;
+	};
+	{
+		// the per-frame follower slides onto someone else 4 degrees away for 1.2 s while he stands (the detector's
+		// looks still see him): the camera must not chase the wrong box, nor get stuck afterwards
+		config c = c0;
+		c.looks_too = true;
+		c.look = 0.3f;
+		c.look_proc = 0.3f;
+		c.slide_t0 = 3.0f;
+		c.slide_len = 1.2f;
+		c.slide_deg = 4.0f;
+		stage_path p = move(0.0f, 1.0f, 1.5f, 10.0f);
+		trace tr = run(p, c, set);
+		dump("slide", tr);
+		float travel = 0;
+		for (size_t i = 0; i < tr.t.size(); i++)
+			if (tr.t[i] >= 3.0 && tr.t[i] < 6.0)
+				travel += std::fabs(tr.vcam[i]) * (float)tr.dt;
+		check(travel / W <= 0.08f, "follower slides onto someone else: camera travel (share of width)",
+		      travel / W, "<= 0.08");
+		check(off_at(tr, 9.5) <= 0.10f, "...and he is framed afterwards (share of width off)", off_at(tr, 9.5),
+		      "<= 0.10");
+	}
+	{
+		// what happened at 12:11:51 on the real head: the follower's box moved onto a detector box that took in two
+		// people, 2 degrees to the left in one step, then the measurements stopped for a second. The estimate read
+		// the step as a walk at 6.6 degrees a second and the camera ran after it. Here: a step of 2.1 degrees for
+		// 1.2 s, no detector looks. The camera must not chase it at walking speed.
+		config c = c0;
+		c.slide_t0 = 3.0f;
+		c.slide_len = 1.2f;
+		c.slide_deg = -2.1f;
+		stage_path p = move(0.0f, 1.0f, 1.5f, 12.0f);
+		trace tr = run(p, c, set);
+		dump("jump", tr);
+		float travel = 0;
+		for (size_t i = 0; i < tr.t.size(); i++)
+			if (tr.t[i] >= 3.0 && tr.t[i] < 5.0)
+				travel += std::fabs(tr.vcam[i]) * (float)tr.dt;
+		check(travel / W <= 0.10f, "a box that jumps 2 degrees: camera travel (share of width)", travel / W,
+		      "<= 0.10");
+		check(off_at(tr, 11.5) <= 0.10f, "...and he is framed afterwards (share of width off)",
+		      off_at(tr, 11.5), "<= 0.10");
+	}
+	{
+		// then the camera, following left, ended 44 % off on the other side when the box came back to him, and
+		// froze there for 4 s ("never swing back while following"). Here: the box slides left at 6.6 degrees a
+		// second to 5.5 degrees away (the camera follows it, as it must: that looks like a walk), stays 0.5 s, then
+		// snaps back to him. The camera must come back to him.
+		config c = c0;
+		c.slide_t0 = 3.0f;
+		c.slide_len = 1.33f;
+		c.slide_deg = -5.5f;
+		c.slide_v = 6.6f;
+		stage_path p = move(0.0f, 1.0f, 1.5f, 14.0f);
+		trace tr = run(p, c, set);
+		dump("chase", tr);
+		const double back = 3.0 + 1.33;
+		check(off_at(tr, back + 4.0) <= 0.15f,
+		      "box snaps back after the camera chased it: off 4 s later (share)", off_at(tr, back + 4.0),
+		      "<= 0.15");
+		check(off_at(tr, 13.5) <= 0.10f, "...and framed in the end (share of width off)", off_at(tr, 13.5),
+		      "<= 0.10");
+	}
+	{
+		// a slow, steady drift (0.13 body heights a second for 8 s): the camera must go with him, not wait until he
+		// is 30 % off (it let him get 35 % off on the real head)
+		stage_path p = walk(0.40f, 2.0f, 10.0f, 16.0f, 1.0f);
+		trace tr = run(p, c0, set);
+		dump("drift", tr);
+		scen_result r = scen_measure(p, tr, 2.0f, 10.0f);
+		check(r.worst_off <= 0.22f, "slow steady drift: worst off-centre (share of width)", r.worst_off,
+		      "<= 0.22");
+		check(r.final_off <= 0.10f, "...framed after he stops (share of width off)", r.final_off, "<= 0.10");
+	}
+	{
+		// from 3 s the head measurement stays at the top edge of the picture while he stands (the follower's box
+		// stuck there): the tilt must not run away (it climbed 6 degrees in 4 s on the real head)
+		config c = c0;
+		c.stuck_t0 = 3.0f;
+		stage_path p = move(0.0f, 1.0f, 1.5f, 10.0f);
+		trace tr = run(p, c, set);
+		dump("stuck", tr);
+		float tilt = 0;
+		for (size_t i = 0; i < tr.t.size(); i++)
+			if (tr.t[i] >= 3.0)
+				tilt += std::fabs(tr.vcam_tilt[i]) * (float)tr.dt;
+		check(tilt / tr.true_height_deg <= 0.30f,
+		      "head measurement stuck at the top edge: tilt travel (share of height)",
+		      tilt / tr.true_height_deg, "<= 0.30");
 	}
 }
 
@@ -315,7 +431,11 @@ static bool load_footage(const char *fn, std::vector<stage_path> &shots)
 	std::string line;
 	const float px_per_deg = 640.0f / HFOV;
 	int cur = -1;
-	struct row { double t; float x, top, h; };
+	struct row
+	{
+		double t;
+		float x, top, h;
+	};
 	std::vector<row> rows;
 	auto flush = [&]() {
 		if (rows.size() < 600) {
@@ -421,9 +541,11 @@ static void footage(const std::vector<stage_path> &shots, const config &c, const
 	printf("\n== Footage 28 Nov (%.1f min of his real movement): %s\n", minutes, label);
 	printf("   travel while he moves %.0f%%, camera moving while he stands %.1f%%, lag %.2f s, reversals %.1f/min, "
 	       "worst off-centre %.1f%%, tilt moves %.1f/min\n",
-	       100 * m.travel_while_moving, 100 * m.calm, m.lag, m.reversals_per_min, 100 * m.off_p99, m.tilt_moves_per_min);
+	       100 * m.travel_while_moving, 100 * m.calm, m.lag, m.reversals_per_min, 100 * m.off_p99,
+	       m.tilt_moves_per_min);
 	if (strict) {
-		check(m.travel_while_moving >= 0.50f, "travel while he moves (share)", m.travel_while_moving, ">= 0.50");
+		check(m.travel_while_moving >= 0.50f, "travel while he moves (share)", m.travel_while_moving,
+		      ">= 0.50");
 		check(m.calm <= 0.06f, "camera moving while he stands (share)", m.calm, "<= 0.06");
 		check(m.lag <= 0.85f, "lag his movement -> camera (s)", m.lag, "<= 0.85");
 		check(m.reversals_per_min <= 2.0f, "reversals per minute", m.reversals_per_min, "<= 2");
@@ -461,8 +583,8 @@ static void profile_tests()
 		x70::profile_step(s, 0.0f, lim, 0.005f);
 		peak_d = std::max(peak_d, std::fabs(s.a));
 	}
-	check(s.v == 0.0f && peak_d > 2.5f && peak_d <= 4.0001f, "brakes harder than it speeds up, then stands still", peak_d,
-	      "2.5 .. 4, v = 0");
+	check(s.v == 0.0f && peak_d > 2.5f && peak_d <= 4.0001f, "brakes harder than it speeds up, then stands still",
+	      peak_d, "2.5 .. 4, v = 0");
 	// reversal: +3 to -3 passes through zero without a step
 	s = x70::profile_state();
 	for (int i = 0; i < 2000; i++)
@@ -482,6 +604,7 @@ int main(int argc, char **argv)
 	profile_tests();
 	config c;
 	scenarios(c, "Normal feel, Medium box, video path 100 ms, follower", true);
+	real_test_scenarios(c);
 	{
 		config c2 = c;
 		c2.video_delay = 0.16f;

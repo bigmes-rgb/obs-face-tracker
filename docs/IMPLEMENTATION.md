@@ -7,7 +7,49 @@
 - the camera link against a pretend head;
 - the plugin's whole X70 path end to end, with a simulated head, picture and presenter.
 
-**None of it has run on the church PC or the real head yet**, so the first service with it is still a test.
+It first ran on the church PC and the real head on 29 Nov (12:04 to 12:15). What that showed, and what was changed, is in the next section.
+
+## First test on the real head (29 Nov 2026)
+
+From the head's diagnostics, the session log and the OBS log of that test.
+
+**Worked as designed:**
+
+- protocol 2: 13,014 commands, no safety stops;
+- the link: 7 ms median round trip;
+- the status messages to the phone pages: 462 received;
+- the Calibrate button: 99.94 % fit;
+- following during walks: within about 1 degree.
+
+Scored from the session log (`tools/score_recording.py`, which now reads session logs too), the 1.7 minutes the head was the tracker's:
+
+| | Result | Pass |
+| --- | --- | --- |
+| Share of the camera's travel while he moves | 85 % | ≥ 50 % |
+| Camera moving while he stands | 4.1 % | ≤ 6 % |
+| Lag | 0.50 s | ≤ 0.85 s |
+| Reversals per minute | 2.3 | ≤ 2 |
+| Worst off-centre (99th percentile) | 45 % | ≤ 20 % |
+| Tilt moves per minute | 6.9 | ≤ 1 |
+
+The three misses come from these faults (now fixed; each has a test that reproduces it and failed before the fix):
+
+| What happened | Why | Fix | Test |
+| --- | --- | --- | --- |
+| At 12:11:51 the camera ran 6 degrees left after nothing ("he moves left at 1.73 body heights/s"), then froze with him 44 % off for 4 s | The detector merged two people into one box (760 px wide instead of 300). The follower moved onto it, and the position estimate took the 2-degree step as a walk at 6.6 degrees a second. When the box came back to him he was far off on the other side, and "never swing back while following" held the camera still. | The estimate now rejects a step he cannot have made (beyond four times its own uncertainty, at least a quarter of his height). The step must hold for 0.3 s before the estimate starts again there, standing still, so it is never read as a speed. While following, the camera still never swings back on a wobble. Once he is no longer walking that way and is far off on the other side, it goes back and finishes the move near the framing point. | "a box that jumps 2 degrees", "box snaps back after the camera chased it" |
+| He drifted slowly sideways and got 35 % off before the camera moved | Too slow to count as walking, so only the "far off" rule caught it | A slow, steady drift outside the comfort box for 0.8 s is followed | "slow steady drift" |
+| Tilt climbed 6 degrees in 4 s (12:12:53) | The follower's box stuck at the top edge of the picture, so "his head" rose exactly as fast as the camera tilted up. Tilt also flickered between "at once" and "slowly" on the edge. | When the head point keeps moving with the camera for 0.7 s, tilt stops and waits until the head point is believable again, for at most 8 s. Entering and leaving "at once" now have a gap between them. | "head measurement stuck at the top edge", "step up" |
+| The status said "Lost sight of him for a moment" 97 % of the time while following | Every moment between two detector looks counted as "coasting" | Coasting only after 0.6 s without a look | end to end |
+| LOCK was pressed six times in three minutes (12:11 to 12:13), several times on the same person | LOCK did not change "Choosing the person": in Automatic the tracker may hand a lost lock to someone else after the wait | LOCK now switches "Choosing the person" to Manual and saves it, so a lock stays a lock | |
+| A step that ended just outside the comfort box was eased back 5 s late | The "he stands outside the box" check used a position pushed forward by a speed that is mostly noise while he stands | That check now uses where he was measured, averaged over half a second | end to end (once the follower was really used in it) |
+
+New in the OBS log:
+
+- "X70: his position jumped ..." when the estimate starts again after a jump;
+- "X70: tilt stops: ..." when the tilt guard acts;
+- `position_jumps=` and `tilt_unsure=` at the end of X70-STATS2.
+
+**OBS CPU was about 50 %, and one detection took 160 to 480 ms.** The hidden X70 capture ("Video Capture Device 2") runs at 1920x1080, 50 fps MJPEG. Setting it to 1280x720 at 30 fps should roughly halve the decoding and detection work without hurting the tracking.
 
 ## In one paragraph
 
@@ -59,7 +101,7 @@ A simulated head (protocol 2, its S-curve, 0.3° of gear play, reports 40 a seco
 | Part | What happened | Result |
 | --- | --- | --- |
 | Joystick before the service | Calibrated itself 4.5 s after the first move; the delay and gear play were measured once the joystick had turned round | picture width within 0.6 %, delay 138 ms (true 120), gear play 0.28° (true 0.30) |
-| One minute of him | Stood, walked right, stood, walked left, stood, one step out of the box | 87 % of the camera's travel while he moved; still while he swayed; at rest 1 s after each walk; the single step not chased, eased back to 3 % within 7 s; no back-and-forth; worst off-centre 14 % |
+| One minute of him | Stood, walked right, stood, walked left, stood, one step out of the box | 89 % of the camera's travel while he moved; still while he swayed; at rest 1 s after each walk; the single step not chased, eased back to 4 % within 7 s; no back-and-forth; worst off-centre 12 % |
 | Another camera on air while he walked | Held after 0.8° of turning | head travel 3.2° in 12 s (it was 15° before this check was rewritten) |
 | Calibrate button | Scripted moves | width within 0.7 %, delay 130 ms, play 0.28° |
 | Telemetry | Decision lines, X70-STATS2, session log | all present; session log 10 rows a second, 35 columns |
@@ -73,7 +115,7 @@ With the follower switched off (detector only) the safety checks pass (holds off
 | 0. Settings | Head: automatic update off by default, and never while OBS is connected. Tracking "soft start" note recommends 0.2 s with the old plugin. | Code review; compiles |
 | 1. Measurement | `tools/score_recording.py` scores a flight recording or a session log with the stream numbers. Recorder has new columns (head angle, presenter on the stage, operator state). `X70-STATS2` line each minute in the OBS log with the same numbers. CI runs the law, calibration, link and end-to-end tests on every push. | Tests in `tests/`; workflow `.github/workflows/x70-tests.yml` |
 | 2. Stage coordinates and physical units | Head protocol 2: speeds in degrees per second, angle report with the head's clock, combined "speeds + report" exchange 40 a second, profile limits set by the plugin, 0.6 s deadman. Plugin: stage estimator in degrees; clock alignment; no Kp in dB, no OBS-fps dependence, no gain learning on this path. **Self-calibration** from ordinary movement, plus the button. **Gear play compensated**: the lens angle is the motor's angle through the measured play. Zoom changes measured while panning and corrected. | Link test against the pretend head: 40 reports/s, timestamps never in the future and at most 24 ms old with 2-12 ms random delays, head moved within 0.015° of the plugin's own model. Calibration on rendered pictures: focal length within 1.7 %, delay within 6 ms, backlash within 0.03°; refuses a plain wall and another camera's picture. Ordinary movement: see below. |
-| 3. Operator law, one profile | `src/x70-framing-law.cpp`: REST / FOLLOW / HOLD / REFRAME / PURSUE; follows only when he travels out of the comfort box; brakes on a quick speed estimate; never swings back while following; catch-up capped by the head's braking distance. One jerk-limited S-curve, identical code on the head (`x70_motion_profile.h`) and in the plugin. Feels Calm / Normal / Lively. | `tests/test-x70-law.cpp`: 96 checks, all pass |
+| 3. Operator law, one profile | `src/x70-framing-law.cpp`: REST / FOLLOW / HOLD / REFRAME / PURSUE; follows only when he travels out of the comfort box; brakes on a quick speed estimate; never swings back on a wobble while following (but goes back when a wrong measurement left him far off); follows a slow steady drift; catch-up capped by the head's braking distance. One jerk-limited S-curve, identical code on the head (`x70_motion_profile.h`) and in the plugin. Feels Calm / Normal / Lively. | `tests/test-x70-law.cpp`: 105 checks, all pass |
 | 4. Tilt and headroom | Tilt aims at the middle of the face (from the pose) at the chosen headroom; rests inside a band; averaged decisions (nods and bows ignored); moves at once only when the head would leave the picture. Options: Calm, Locked, Off. | Nod test: no tilt movement; step-up test: head back in the picture within 1.2 s |
 | 5. Identity | A lost presenter is taken back only by someone 70-140 % of his size in the picture. Presets now save the framing settings. | Follower replay unchanged on footage |
 | 6. Dedicated X70 feed | Automatic, no setting. When the filter sits on a source that is not on air in OBS (the X70's own feed, hidden, as at the church), it tracks the whole time, whatever the switcher shows, so the shot is ready when the director cuts to it. Only the joystick's block button, the joystick in hand, motors off, a preset or Pause hold it. Only on a source that is on air (the switcher's program) does it hold while the picture does not follow the head. | End-to-end test, "own feed": with another camera on air it never holds, keeps following, and he is 5 % off centre when the director cuts back |

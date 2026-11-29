@@ -37,19 +37,21 @@ struct law_settings
 	float v_on = 0.22f;                            // body heights / s: travelling
 	float t_on = 0.12f;                            // s of travelling, same direction, before following
 	float disp = 0.10f;                            // body heights he must have moved from where he stood
-	float horizon = 0.3f;              // s: following starts if where he is heading leaves the comfort box
-	float start_frac = 0.6f;           // ... and he is already this far toward its edge (a single step stops short)
-	float confirm = 0.1f;              // s the way out must hold before following starts
-	float heading_far = 1.5f;          // ... and heading this far beyond it (in comfort box half-widths); otherwise
-					   //     following starts when he reaches the edge of the box
-	float v_off = 0.10f;               // body heights / s: stopped
-	float t_off = 0.15f;               // s below that before the camera stops
-	float far_off = 0.30f;             // share of the width off the framing point: follow at once
-	float reframe_after = 2.5f;        // s outside the comfort box, standing, before a reframe
-	float reframe_speed = 0.04f;       // widths / s, the speed of a reframe
-	float v_max = 0.9f;                // widths / s, never faster than this
-	float pursuit = 2.0f;              // s to keep turning when he walks out of the picture while followed
-	float lookahead = 0.10f;           // s: the head needs about this long to act on a command
+	float horizon = 0.3f;     // s: following starts if where he is heading leaves the comfort box
+	float start_frac = 0.6f;  // ... and he is already this far toward its edge (a single step stops short)
+	float confirm = 0.1f;     // s the way out must hold before following starts
+	float heading_far = 1.5f; // ... and heading this far beyond it (in comfort box half-widths); otherwise
+		//     following starts when he reaches the edge of the box
+	float v_off = 0.10f;         // body heights / s: stopped
+	float t_off = 0.15f;         // s below that before the camera stops
+	float far_off = 0.30f;       // share of the width off the framing point: follow at once
+	float reframe_after = 2.5f;  // s outside the comfort box, standing, before a reframe
+	float drift_after = 0.8f;    // s of a slow, steady drift away outside the comfort box before following it
+	float walk_grace = 0.6f;     // s after his walk the camera still never swings back (the wobble at its end)
+	float reframe_speed = 0.04f; // widths / s, the speed of a reframe
+	float v_max = 0.9f;          // widths / s, never faster than this
+	float pursuit = 2.0f;        // s to keep turning when he walks out of the picture while followed
+	float lookahead = 0.10f;     // s: the head needs about this long to act on a command
 	float tilt_reframe_speed = 0.025f; // heights / s
 	float tilt_reframe_after = 2.0f;   // s outside the band before a tilt reframe
 };
@@ -87,6 +89,7 @@ struct law_output
 	tilt_mode tmode = tilt_mode::rest;
 	float err_pan = 0.0f, err_tilt = 0.0f; // degrees off the framing point / headroom place (looked ahead)
 	profile_limits pan_lim, tilt_lim;      // the head's profile limits for these speeds, degrees
+	bool tilt_unsure = false; // this step: tilt stopped, the head point moved with the camera (not his head)
 };
 
 class framing_law {
@@ -114,6 +117,17 @@ private:
 	bool tilt_f_ok = false;
 	bool was_found = false;
 	float last_err = 0.0f;
+	float walk_t = 9.0f;   // s since he last travelled the way the camera follows
+	float drift_t = 0.0f;  // s of a slow drift away outside the comfort box
+	bool catching = false; // following because he was far off: brought back near the framing point
+	float pan_f = 0.0f;    // where he was measured, averaged, for "standing outside the comfort box"
+	bool pan_f_ok = false;
+	// tilt: the head point must move against the camera while tilt brings a still head back (see step())
+	bool tilt_episode = false;
+	float tilt_cam0 = 0.0f, tilt_head0 = 0.0f;
+	float tilt_hold_t = 0.0f;
+	float tilt_together_t = 0.0f;
+	bool tilt_pinned = false; // tilt held after the head point stayed pinned at the top while tilt moved up
 };
 
 } // namespace x70

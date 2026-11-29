@@ -1,0 +1,344 @@
+#include "x70-framing-law.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace x70 {
+
+static inline float clampf(float v, float lo, float hi)
+{
+	return v < lo ? lo : (v > hi ? hi : v);
+}
+static inline int sgn(float v)
+{
+	return v > 0.0f ? 1 : (v < 0.0f ? -1 : 0);
+}
+
+void feel_calm(law_settings &s)
+{
+	s.accel = 0.45f;
+	s.decel = 0.8f;
+	s.jerk = 2.5f;
+	s.kp = 1.0f;
+	s.t_on = 0.18f;
+	s.heading_far = 2.0f;
+	s.confirm = 0.15f;
+	s.reframe_after = 3.5f;
+	s.reframe_speed = 0.03f;
+	s.tilt_reframe_after = 3.0f;
+	s.tilt_reframe_speed = 0.02f;
+}
+
+void feel_normal(law_settings &s)
+{
+	s.accel = 0.7f;
+	s.decel = 1.2f;
+	s.jerk = 4.0f;
+	s.kp = 1.3f;
+	s.t_on = 0.12f;
+	s.heading_far = 1.5f;
+	s.confirm = 0.1f;
+	s.reframe_after = 2.5f;
+	s.reframe_speed = 0.04f;
+	s.tilt_reframe_after = 2.0f;
+	s.tilt_reframe_speed = 0.025f;
+}
+
+void feel_lively(law_settings &s)
+{
+	s.accel = 1.2f;
+	s.decel = 2.0f;
+	s.jerk = 8.0f;
+	s.kp = 1.8f;
+	s.t_on = 0.08f;
+	s.heading_far = 1.2f;
+	s.confirm = 0.07f;
+	s.reframe_after = 1.5f;
+	s.reframe_speed = 0.06f;
+	s.tilt_reframe_after = 1.5f;
+	s.tilt_reframe_speed = 0.035f;
+}
+
+void framing_law::reset()
+{
+	pm = pan_mode::rest;
+	tm = tilt_mode::rest;
+	anchor_ok = false;
+	on_t = off_t = out_t = 0.0f;
+	dir = 0;
+	rev_t = 0.0f;
+	out_conf = 0.0f;
+	lead_now = 0.0f;
+	pursue_left = pursue_v = 0.0f;
+	last_vpan = 0.0f;
+	tilt_out_t = tilt_on_t = 0.0f;
+	tilt_f_ok = false;
+	head_f = 0.0f;
+	was_found = false;
+	last_err = 0.0f;
+}
+
+law_output framing_law::step(const law_input &in, float dt)
+{
+	law_output o;
+	const float W = std::max(0.5f, in.width_deg), H = std::max(0.3f, in.height_deg);
+	o.pan_lim = profile_limits{set.accel * W, set.decel * W, set.jerk * W};
+	// tilt is the calm axis: gentler limits
+	o.tilt_lim = profile_limits{0.6f * set.accel * H, 0.8f * set.decel * H, 0.6f * set.jerk * H};
+
+	if (!in.obeyed) {
+		// The head is not ours (blocked, joystick in hand, motors off, preset): ask nothing, start from rest after.
+		reset();
+		o.pmode = pm;
+		o.tmode = tm;
+		return o;
+	}
+
+	// ---------------- pan ----------------
+	const float look = set.lookahead;
+	const float bh = std::max(0.05f, in.body_deg);
+	const float C = set.comfort * W;
+	const float far_px = set.far_off * W;
+	const float e = (in.subj_pan + in.subj_vpan * look) - (in.cam_pan + in.cam_vpan * look) - in.frame_x_deg;
+	const float v = in.subj_vpan;
+	o.err_pan = e;
+
+	if (!in.found) {
+		// Just lost while following him toward the edge of the picture: keep turning his way for a moment, he is most
+		// likely just beyond the edge. Otherwise hold still.
+		if (was_found && pm == pan_mode::follow && set.pursuit > 0.0f && std::fabs(last_err) > 0.25f * W &&
+		    sgn(last_err) == sgn(last_vpan) && std::fabs(last_vpan) > 0.05f * W) {
+			pm = pan_mode::pursue;
+			pursue_left = set.pursuit;
+			pursue_v = last_vpan;
+		}
+		if (pm == pan_mode::pursue) {
+			pursue_left -= dt;
+			o.vpan = pursue_left > 0.0f ? pursue_v : 0.0f;
+			if (pursue_left <= 0.0f)
+				pm = pan_mode::rest;
+		} else {
+			pm = pan_mode::rest;
+		}
+		anchor_ok = false;
+		on_t = off_t = out_t = 0.0f;
+		dir = 0;
+		lead_now = 0.0f;
+		was_found = false;
+		tm = tilt_mode::rest;
+		tilt_out_t = tilt_on_t = 0.0f;
+		tilt_f_ok = false;
+		o.pmode = pm;
+		o.tmode = tm;
+		last_vpan = o.vpan;
+		return o;
+	}
+	if (pm == pan_mode::pursue)
+		pm = pan_mode::follow; // seen again while pursuing: follow him from here
+
+	// His speed for decisions: the more cautious of the smooth and the quick estimate (the smooth one lags when he
+	// slows down, so a single step would look like the start of a walk).
+	const float vq_in = in.subj_vpan_quick;
+	const float vdec = sgn(vq_in) != sgn(v) ? 0.0f : (std::fabs(vq_in) < std::fabs(v) ? vq_in : v);
+	// detector looks only (no per-frame follower): the speed is noisier, so ask for more evidence
+	const float v_on = set.v_on * bh * (in.precise ? 1.0f : 1.6f);
+	const float t_on = set.t_on * (in.precise ? 1.0f : 2.0f);
+	// travelling: fast, and the same way for t_on
+	const bool fast = std::fabs(vdec) > v_on;
+	if (fast && (dir == 0 || sgn(vdec) == dir))
+		on_t += dt;
+	else if (fast)
+		on_t = dt;
+	else
+		on_t = std::max(0.0f, on_t - 2.0f * dt);
+	if (pm == pan_mode::follow) {
+		// While following, the direction is held (the camera never swings back on a wobble of the estimate), unless
+		// he really turns round and walks the other way.
+		rev_t = (fast && dir != 0 && sgn(vdec) == -dir) ? rev_t + dt : 0.0f;
+		if (rev_t >= 2.0f * t_on) {
+			dir = sgn(vdec);
+			rev_t = 0.0f;
+		}
+	} else if (fast) {
+		dir = sgn(vdec);
+	} else if (on_t == 0.0f) {
+		dir = 0;
+	}
+	const float vstop = std::min(std::fabs(v), std::fabs(in.subj_vpan_quick));
+	off_t = vstop < set.v_off * bh ? off_t + dt : 0.0f;
+
+	if (!anchor_ok) {
+		anchor = in.subj_pan;
+		anchor_ok = true;
+	}
+	// For deciding, his place is moved forward with the cautious speed as well (moving it forward with the smooth
+	// speed overshoots exactly when he is planting his foot at the end of a step).
+	const float e_dec = e - (v - vdec) * (in.subj_age + look);
+	const float heading = e_dec + vdec * set.horizon;
+	// heading out of the comfort box soon, and already well on the way (a single step that ends inside the box does
+	// not qualify: it slows down before it gets there)
+	// Two ways out: he has reached the edge of the comfort box while travelling, or he is well on the way and heading
+	// clearly beyond it. (Measured position and speed carry about 0.3 degrees and 0.4 degrees/s of uncertainty at
+	// the end of a step, so a step that stops inside the box must not count.)
+	const bool heading_out = fast && sgn(vdec) == sgn(heading) &&
+				 (std::fabs(e_dec) >= C ||
+				  (std::fabs(e_dec) > set.start_frac * C && std::fabs(heading) > set.heading_far * C));
+	const bool moved = std::fabs(in.subj_pan - anchor) > set.disp * bh;
+	// the way out must hold for a moment (a noise spike in the estimate lasts a frame or two)
+	out_conf = heading_out ? out_conf + dt : 0.0f;
+	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px;
+#ifdef X70_LAW_DEBUG
+	if (start && pm != pan_mode::follow)
+		fprintf(stderr,
+			"start t=%.3f e=%.3f e_dec=%.3f v=%.3f vq=%.3f vdec=%.3f heading=%.3f C=%.3f on=%.3f moved=%d\n",
+			in.t, e, e_dec, v, vq_in, vdec, heading, C, on_t, (int)moved);
+#endif
+
+	switch (pm) {
+	case pan_mode::rest:
+	case pan_mode::reframe:
+	case pan_mode::hold:
+		if (start) {
+			pm = pan_mode::follow;
+			out_t = 0.0f;
+		}
+		break;
+	case pan_mode::follow:
+		if (off_t >= set.t_off && std::fabs(e) < far_px)
+			pm = pan_mode::hold;
+		break;
+	default:
+		break;
+	}
+	if (pm == pan_mode::hold && std::fabs(in.cam_vpan) < 0.003f * W && off_t > 0.0f) {
+		pm = pan_mode::rest;
+		anchor = in.subj_pan;
+	}
+	if (pm == pan_mode::rest) {
+		// where he stands, slowly updated, so a sway never adds up to "moved"
+		if (on_t == 0.0f)
+			anchor += (in.subj_pan - anchor) * std::min(1.0f, dt / 1.5f);
+		out_t = (std::fabs(e) > C && !fast) ? out_t + dt : std::max(0.0f, out_t - 2.0f * dt);
+		if (out_t >= set.reframe_after)
+			pm = pan_mode::reframe;
+	}
+	if (pm == pan_mode::reframe && std::fabs(e) < 0.3f * C) {
+		pm = pan_mode::rest;
+		out_t = 0.0f;
+		anchor = in.subj_pan;
+	}
+
+	switch (pm) {
+	case pan_mode::follow: {
+		// Speed up on the smooth estimate of his speed, slow down on the quick one: when he slows, the camera slows
+		// with him instead of a quarter of a second later, and does not run past him.
+		const float vq = in.subj_vpan_quick;
+		const float vff = (sgn(vq) != sgn(v) || std::fabs(vq) < std::fabs(v)) ? (sgn(vq) == sgn(v) ? vq : 0.0f)
+										      : v;
+		const float want = set.lead * W * clampf(vff / (0.15f * W), -1.0f, 1.0f);
+		lead_now += (want - lead_now) * std::min(1.0f, dt / 0.6f);
+		// Catch up with him at most as fast as the head can still brake before the framing point: the trim never
+		// asks for a speed the camera cannot stop from in time (the braking curve the head uses at its limits).
+		const float gap = e + lead_now;
+		float trim = set.kp * gap;
+		const float brake = 0.7f * o.pan_lim.decel; // a margin for the jerk-limited start of the braking
+		const float trim_cap = std::sqrt(2.0f * brake * std::fabs(gap));
+		if (std::fabs(trim) > trim_cap)
+			trim = (float)sgn(trim) * trim_cap;
+		o.vpan = vff + trim;
+		// An operator following a walk never swings back: at most the camera stops.
+		if (dir != 0 && o.vpan * (float)dir < 0.0f)
+			o.vpan = 0.0f;
+		break;
+	}
+	case pan_mode::reframe:
+		lead_now = 0.0f;
+		o.vpan = (float)sgn(e) * std::min(set.reframe_speed * W, 1.0f * std::fabs(e));
+		break;
+	default:
+		lead_now = 0.0f;
+		o.vpan = 0.0f;
+		break;
+	}
+	o.vpan = clampf(o.vpan, -set.v_max * W, set.v_max * W);
+	last_err = e;
+	last_vpan = o.vpan;
+	was_found = true;
+
+	// ---------------- tilt ----------------
+	if (set.pan_only) {
+		tm = tilt_mode::rest;
+		o.vtilt = 0.0f;
+	} else {
+		const float et =
+			(in.subj_head + in.subj_vtilt * look) - (in.cam_tilt + in.cam_vtilt * look) - in.head_y_deg;
+		const float B = set.tilt_band * H;
+		o.err_tilt = et;
+		// Tilt decisions use his measured head height (not moved forward with a vertical speed, which is mostly noise)
+		// averaged over about half a second: nods, bows and the noise of the head point average out; only a real
+		// change of height stays.
+		// (averaged on the stage, so the camera's own tilting never lags behind in it)
+		const float head_meas = in.subj_head - in.subj_vtilt * in.subj_age;
+		head_f = tilt_f_ok ? head_f + (head_meas - head_f) * std::min(1.0f, dt / 0.5f) : head_meas;
+		tilt_f_ok = true;
+		const float et_dec = head_meas - in.cam_tilt - in.head_y_deg;
+		const float et_f = head_f - in.cam_tilt - in.head_y_deg;
+		// The head must stay in the picture: cut at the top (or far too high in the picture), move now.
+		// (the room between the head's place and the top edge is 0.5 H - head_y_deg)
+		const bool must = in.head_cut || et_dec > 0.75f * (0.5f * H - in.head_y_deg) ||
+				  et_dec < -0.35f * H; // far too low as well (after a zoom, say)
+		const bool vfast = std::fabs(in.subj_vtilt) > 0.25f * bh * (in.precise ? 1.0f : 1.6f);
+		tilt_on_t = vfast ? tilt_on_t + dt : std::max(0.0f, tilt_on_t - 2.0f * dt);
+		const float tilt_on_need = in.precise ? 0.3f : 0.6f;
+		if (must)
+			tm = tilt_mode::must;
+		else if (tm == tilt_mode::must)
+			tm = std::fabs(et_f) < 0.3f * B ? tilt_mode::rest : tilt_mode::reframe;
+		if (tm != tilt_mode::must && !set.tilt_locked) {
+			if (tm == tilt_mode::rest || tm == tilt_mode::reframe) {
+				// steps, a platform: he really moves up or down and is leaving the band
+				if (tilt_on_t > tilt_on_need && std::fabs(et_f) > B && sgn(in.subj_vtilt) == sgn(et_f))
+					tm = tilt_mode::follow;
+			} else if (tm == tilt_mode::follow) {
+				if (!vfast && tilt_on_t == 0.0f)
+					tm = std::fabs(et) > B ? tilt_mode::reframe : tilt_mode::rest;
+			}
+			if (tm == tilt_mode::rest) {
+				tilt_out_t = std::fabs(et_f) > B ? tilt_out_t + dt
+								 : std::max(0.0f, tilt_out_t - 2.0f * dt);
+				if (tilt_out_t >= set.tilt_reframe_after * (in.precise ? 1.0f : 1.5f))
+					tm = tilt_mode::reframe;
+			} else if (tm == tilt_mode::reframe && std::fabs(et_f) < 0.3f * B) {
+				tm = tilt_mode::rest;
+				tilt_out_t = 0.0f;
+			}
+		} else if (tm != tilt_mode::must) {
+			tm = tilt_mode::rest;
+		}
+		switch (tm) {
+		case tilt_mode::must:
+			o.vtilt = (float)sgn(et_dec) * std::max(0.06f * H, 1.5f * std::fabs(et_dec));
+			if (in.head_cut)
+				o.vtilt = std::max(
+					o.vtilt,
+					0.10f * H); // the head is cut off at the top: up, whatever the estimate says
+			break;
+		case tilt_mode::follow:
+			o.vtilt = in.subj_vtilt + 1.0f * et;
+			break;
+		case tilt_mode::reframe:
+			o.vtilt = (float)sgn(et_f) * std::min(set.tilt_reframe_speed * H, 1.0f * std::fabs(et_f));
+			break;
+		default:
+			o.vtilt = 0.0f;
+			break;
+		}
+		o.vtilt = clampf(o.vtilt, -0.5f * set.v_max * H, 0.5f * set.v_max * H);
+	}
+
+	o.pmode = pm;
+	o.tmode = tm;
+	return o;
+}
+
+} // namespace x70

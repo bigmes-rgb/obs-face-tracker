@@ -23,9 +23,33 @@ static const float FORGET = 1.5f;     // s. Other people are forgotten this long
 // more against their running average, other people 0.4 or less.
 static const float SIM_SAME = 0.6f;     // this similar: the same person (used to take a lost presenter back)
 static const float SIM_NEW_VIEW = 0.7f; // below this against every remembered view: remember this view as well
+// Taking a lost presenter back: only someone about his size in the picture (as Trackmind's lock gate, 70-140 %).
+static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
+
+void presenter_tracker::take_measurements(std::vector<measurement> &out)
+{
+	out.swap(meas_q);
+	meas_q.clear();
+}
+
+float presenter_tracker::head_size(const track_s &tr)
+{
+	return std::max(8.0f, std::min(tr.h / 7.0f, tr.w * 0.45f));
+}
+
+void presenter_tracker::shift_for_camera(track_s &tr, double t_from, double t_to)
+{
+	float dx = 0.0f, dy = 0.0f;
+	if (!cam_shift || t_to <= t_from || !cam_shift(t_from, t_to, dx, dy))
+		return;
+	tr.cx.p += dx;
+	tr.top.p += dy;
+	tr.core.p += dx;
+}
 
 void presenter_tracker::reset()
 {
+	meas_q.clear();
 	tracks.clear();
 	next_id = 1;
 	presenter_id = 0;
@@ -175,6 +199,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			// a track that has not been seen for a while stops where it is
 			if (t - tr.t_seen > coast_time)
 				tr.cx.v = tr.top.v = 0.0f;
+			shift_for_camera(tr, tr.t_state, t);
 			ax_predict(tr.cx, dt, ACC * tr.h);
 			ax_predict(tr.top, dt, ACC * tr.h);
 			if (tr.has_core) {
@@ -404,6 +429,43 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 
 		// Clothing: follow slow changes of the best-matching view, and remember a new view when the person has
 		// turned. Only while nobody else is close, so that somebody passing in front is never learned.
+		// the presenter's raw place in this picture, for the stage estimator (a look of an older picture than the
+		// follower's is not passed on: the follower's own results carry the place then)
+		if (tr.id == presenter_id && !by_follower) {
+			measurement m;
+			m.t = t;
+			m.x = dcx;
+			m.y_head = d.y0 + 0.5f * head_size(tr);
+			m.body_h = d.y1 - d.y0;
+			m.precise = false;
+			if (d.has_kp) {
+				const auto &k = d.kp;
+				if (k[5][2] >= 0.35f && k[6][2] >= 0.35f) {
+					const float sx = (k[5][0] + k[6][0]) * 0.5f;
+					if (k[11][2] >= 0.35f && k[12][2] >= 0.35f && k[11][1] < d.y1 &&
+					    k[12][1] < d.y1)
+						m.x = 0.5f * (sx + (k[11][0] + k[12][0]) * 0.5f);
+					else
+						m.x = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
+					if (m.x <= d.x0 || m.x >= d.x1)
+						m.x = dcx;
+				}
+				float sy = 0.0f;
+				int n = 0;
+				for (int q = 0; q < 5; q++)
+					if (k[q][2] >= 0.35f && k[q][1] > d.y0 - 0.1f * (d.y1 - d.y0) &&
+					    k[q][1] < d.y0 + 0.5f * (d.y1 - d.y0)) {
+						sy += k[q][1];
+						n++;
+					}
+				if (n >= 3)
+					m.y_head = sy / (float)n;
+			}
+			meas_q.push_back(m);
+			if (meas_q.size() > 256)
+				meas_q.erase(meas_q.begin());
+		}
+
 		if (d.has_sig && p.iou > 0.5f) {
 			bool alone = true;
 			for (size_t j = 0; j < tracks.size() && alone; j++) {
@@ -444,6 +506,10 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		for (size_t di = 0; di < dets.size(); di++) {
 			if (det_used[di] || dets[di].score < conf_new || !dets[di].has_sig)
 				continue;
+			// about his size in the picture: someone much nearer or further away is someone else
+			const float ratio = (dets[di].y1 - dets[di].y0) / std::max(1.0f, pr->h);
+			if (ratio < SIZE_GATE_LO || ratio > SIZE_GATE_HI)
+				continue;
 			const float sim = track_similarity(*pr, dets[di]);
 			if (sim > back_sim) {
 				back_sim = sim;
@@ -476,6 +542,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		for (size_t i = 0; i < tracks.size(); i++) {
 			const track_s &o = tracks[i];
 			if (o.id == presenter_id || o.n_sig == 0 || t - o.t_seen > 0.3)
+				continue;
+			if (o.h / std::max(1.0f, pr->h) < SIZE_GATE_LO || o.h / std::max(1.0f, pr->h) > SIZE_GATE_HI)
 				continue;
 			float sim = 0.0f;
 			for (int a = 0; a < pr->n_sig; a++)
@@ -772,6 +840,7 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	float dt = (float)(t - pr->t_state);
 	if (dt > 0.5f)
 		dt = 0.5f;
+	shift_for_camera(*pr, pr->t_state, t);
 	axis_s cx = pr->cx;
 	ax_predict(cx, dt, ACC * pr->h);
 	if (fabsf(zc - cx.p) > FOL_JUMP * pr->h) {
@@ -794,6 +863,17 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	}
 	pr->t_state = t;
 	pr->t_fol = t;
+	{
+		measurement m;
+		m.t = t;
+		m.x = fcx + (pr->core_off_ok ? pr->off_core : pr->off_cx);
+		m.y_head = zt + (pr->has_head ? pr->head_y * pr->h : 0.5f * head_size(*pr));
+		m.body_h = pr->h;
+		m.precise = true;
+		meas_q.push_back(m);
+		if (meas_q.size() > 256)
+			meas_q.erase(meas_q.begin());
+	}
 	pr->fh.push_back({t, fcx, y0});
 	while (!pr->fh.empty() && t - pr->fh.front().t > FOL_HIST)
 		pr->fh.erase(pr->fh.begin());

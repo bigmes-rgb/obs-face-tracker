@@ -1,0 +1,136 @@
+// The plugin's camera link (src/libvisca-thread.cpp) against tests/pretend-head.py: protocol detection, the combined
+// "speeds and angle report" exchange, the head's clock, the profile message, head states, and the older-head fallback.
+// Run by tests/run-link-test.sh, which starts the pretend head. Exit code = number of failed checks.
+#include <obs-module.h>
+#include <util/platform.h>
+#include "../src/libvisca-thread.hpp"
+#include "../src/x70-motion-profile.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+static int failures = 0;
+static void check(bool ok, const char *what, double v, const char *cond)
+{
+	printf("  [%s] %-60s %10.4f   (pass: %s)\n", ok ? " ok " : "FAIL", what, v, cond);
+	if (!ok)
+		failures++;
+}
+static double now_s()
+{
+	return (double)os_gettime_ns() * 1e-9;
+}
+
+int main(int argc, char **argv)
+{
+	const int port = argc > 1 ? atoi(argv[1]) : 5678;
+	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "address", "127.0.0.1");
+	obs_data_set_int(d, "port", port);
+	auto *link = new libvisca_thread();
+	link->set_config(d);
+	obs_data_release(d);
+	const double t_start = now_s();
+	while (now_s() - t_start < 4.0 && link->protocol() == 0)
+		os_sleep_ms(20);
+	printf("== camera link against the pretend head (%s)\n", mode);
+	if (strcmp(mode, "legacy") == 0) {
+		check(link->protocol() == 1, "an older X70 head: protocol 1 (exact-speed command)", link->protocol(),
+		      "1");
+		link->release();
+		os_sleep_ms(200);
+		return failures;
+	}
+	check(link->protocol() == 2, "protocol 2 detected", link->protocol(), "2");
+	link->set_profile(10.0f, 16.0f, 70.0f);
+	{ // the status for the head's phone pages ("Following him ->", calibrated, 13.1 degrees, 120 ms, 0.30 degrees)
+		ptz_backend::tracker_status ts;
+		ts.id = 11;
+		ts.level = 1;
+		ts.dir = 2;
+		ts.flags = 1 | 2 | 4 | 8;
+		ts.people = 1;
+		ts.width10 = 131;
+		ts.delay_ms = 120;
+		ts.play100 = 30;
+		link->set_tracker_status(ts);
+	}
+	check(link->link_up(), "the camera answers (link up)", link->link_up(), "1");
+	// script: still 0.5 s, pan +4 deg/s 1.5 s, still 1.2 s, tilt -2 deg/s 1.0 s, still 1.2 s
+	struct seg
+	{
+		double t1;
+		float p, t;
+	} script[] = {{0.5, 0, 0}, {2.0, 4, 0}, {3.2, 0, 0}, {4.2, 0, -2}, {5.4, 0, 0}};
+	std::vector<ptz_backend::head_report> all;
+	const double t0 = now_s();
+	double worst_future = 0, worst_age = 0;
+	while (now_s() - t0 < 5.4) {
+		const double t = now_s() - t0;
+		float vp = 0, vt = 0;
+		for (auto &s : script)
+			if (t < s.t1) {
+				vp = s.p;
+				vt = s.t;
+				break;
+			}
+		link->set_speed_deg(vp, vt);
+		std::vector<ptz_backend::head_report> r;
+		link->take_reports(r);
+		const double tn = now_s();
+		for (auto &x : r) {
+			worst_future = std::max(worst_future, x.t - tn);
+			worst_age = std::max(worst_age, tn - x.t);
+			all.push_back(x);
+		}
+		os_sleep_ms(15);
+	}
+	link->set_speed_deg(0, 0);
+	const double dur = now_s() - t0;
+	check(all.size() / dur >= 30.0, "angle reports per second", all.size() / dur, ">= 30");
+	bool mono = true;
+	for (size_t i = 1; i < all.size(); i++)
+		mono &= all[i].t > all[i - 1].t;
+	check(mono, "report times keep increasing", mono, "1");
+	check(worst_future <= 0.002, "no report time in the future (s)", worst_future, "<= 0.002");
+	check(worst_age <= 0.08, "reports reach the plugin within (s)", worst_age, "<= 0.08");
+	// the head's motion, as the plugin's own model of the head predicts it (same profile, commands as sent)
+	float peak = 0, pan_end = all.empty() ? 0 : all.back().pan, tilt_end = all.empty() ? 0 : all.back().tilt;
+	for (auto &x : all)
+		peak = std::max(peak, x.vpan);
+	x70::profile_state ps;
+	x70::profile_limits lim{10, 16, 70};
+	float model = 0;
+	for (double t = 0; t < 5.4; t += 0.001) {
+		const float vt = (t >= 0.5 && t < 2.0) ? 4.0f : 0.0f;
+		x70::profile_step(ps, vt, lim, 0.001f);
+		model += ps.v * 0.001f;
+	}
+	check(std::fabs(peak - 4.0f) < 0.05f, "pan speed reached (deg/s), commanded 4", peak, "4 +/- 0.05");
+	check(std::fabs(pan_end - model) < 0.25f, "pan travelled (deg) against the profile model", pan_end - model,
+	      "+/- 0.25");
+	check(std::fabs(tilt_end + 2.0f) < 0.25f, "tilt travelled (deg), commanded -2 deg/s for 1 s", tilt_end,
+	      "-2 +/- 0.25");
+	check(link->head_state(0) == 0 && link->head_state(1) == 0, "head says it obeys (pan, tilt)",
+	      link->head_state(0), "0");
+	// the link's own telemetry (the X70-STATS2 line's link_per_s, rtt_ms, rtt_p95_ms, link_fail, reconnects)
+	ptz_backend::link_stats ls;
+	const bool have_ls = link->take_link_stats(ls);
+	check(have_ls && ls.exchanges / dur >= 30.0, "link telemetry: exchanges per second", ls.exchanges / dur,
+	      ">= 30");
+	check(ls.rtt_median_ms > 0.0f && ls.rtt_median_ms <= 40.0f, "link telemetry: round trip, median (ms)",
+	      ls.rtt_median_ms, "0 - 40");
+	check(ls.rtt_p95_ms >= ls.rtt_median_ms && ls.rtt_max_ms >= ls.rtt_p95_ms,
+	      "link telemetry: p95 and max in order", ls.rtt_p95_ms, ">= median, <= max");
+	check(ls.failures == 0 && ls.reconnects == 0, "link telemetry: no failures or reconnects", ls.failures, "0");
+	if (strcmp(mode, "blocked") == 0) {
+		// (in this mode the pretend head refuses to move and says so)
+	}
+	link->release();
+	os_sleep_ms(200);
+	printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}

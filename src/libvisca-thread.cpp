@@ -40,7 +40,18 @@ libvisca_thread::libvisca_thread()
 	head_st = -1;
 	head_st_ms = 0;
 	head_ask_ns = 0;
+	proto = 0;
+	v2_pan = 0;
+	v2_tilt = 0;
+	prof_a = 80;  // 8 deg/s^2 until the tracker says otherwise
+	prof_d = 140; // 14 deg/s^2
+	prof_j = 60;  // 60 deg/s^3
+	prof_changed = true;
+	v2_set_ns_ms = 0;
+	have_rep = false;
+	last_rep = head_report{0, 0, 0, 0, 0, -1, -1, 0};
 	pthread_mutex_init(&mutex, 0);
+	pthread_mutex_init(&rep_mutex, 0);
 
 	add_ref(); // release inside thread_main
 	pthread_t thread;
@@ -59,6 +70,7 @@ libvisca_thread::~libvisca_thread()
 	if (data)
 		obs_data_release(data);
 	pthread_mutex_destroy(&mutex);
+	pthread_mutex_destroy(&rep_mutex);
 }
 
 // libvisca waits for the camera's reply with a blocking recv() and no timeout. A single reply lost on
@@ -105,6 +117,7 @@ void libvisca_thread::thread_connect()
 	debug("libvisca_thread::thread_connect connected.");
 	pthread_mutex_unlock(&mutex);
 	if (!iface_new) {
+		os_atomic_set_long(&link_state, 0);
 		os_sleep_ms(500); // do not retry in a tight loop while the camera is unreachable
 		return;
 	}
@@ -119,6 +132,7 @@ void libvisca_thread::thread_connect()
 		camera = (VISCACamera_t *)bzalloc(sizeof(VISCACamera_t));
 	data_changed = false;
 
+	os_atomic_set_long(&link_state, 0);
 	debug("libvisca_thread::thread_connect sending VISCA_clear...");
 	camera->address = 1;
 	VISCA_clear(iface, camera);
@@ -140,8 +154,30 @@ void libvisca_thread::thread_connect()
 	} else {
 		fine_ok = x70_at == where;
 	}
+	os_atomic_set_long(&link_state, answered ? 1 : 0);
 	os_atomic_set_long(&head_st, -1);
-	blog(LOG_INFO, "camera link: %s%s", fine_ok ? "X70 head, fine speed control" : "standard speed steps",
+	// An X70 head with protocol 2 (firmware of Dec 2026 on) answers the protocol question with 2: degrees per second, its own S-curve, and angle
+	// reports. Older heads do not know the question and keep the exact-speed command.
+	long pr = 0;
+	if (fine_ok) {
+		int v = -1;
+		for (int i = 0; i < 3 && v < 0; i++)
+			v = ask_protocol();
+		pr = v >= 2 ? 2 : 1;
+	}
+	os_atomic_set_long(&proto, pr);
+	os_atomic_set_bool(&prof_changed, true);
+	clock_offsets.clear();
+	if (connected_once) {
+		pthread_mutex_lock(&rep_mutex);
+		st_reconnects++;
+		pthread_mutex_unlock(&rep_mutex);
+	}
+	connected_once = true;
+	blog(LOG_INFO, "camera link: %s%s",
+	     pr >= 2   ? "X70 head, protocol 2 (degrees per second, angle reports)"
+	     : fine_ok ? "X70 head, fine speed control"
+		       : "standard speed steps",
 	     answered ? "" : " (no answer to the version question; kept what this address was before)");
 	debug("libvisca_thread::thread_connect exiting successfully");
 }
@@ -270,6 +306,154 @@ void libvisca_thread::ask_head_state()
 	os_atomic_set_long(&head_st_ms, (long)(os_gettime_ns() / 1000000ULL));
 }
 
+// 8x 09 7E 00 FF -> 90 50 0v FF. -1 when the head does not answer it (an older head says "not supported").
+int libvisca_thread::ask_protocol()
+{
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x09);
+	_VISCA_append_byte(&packet, 0x7E);
+	_VISCA_append_byte(&packet, 0x00);
+	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS)
+		return -1;
+	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 4)
+		return 0; // answered, but does not know the question: an older head
+	return iface->ibuf[2] & 15;
+}
+
+static void append_nibbles(VISCAPacket_t *packet, uint32_t v, int halves)
+{
+	for (int sh = 4 * (halves - 1); sh >= 0; sh -= 4)
+		_VISCA_append_byte(packet, (unsigned char)((v >> sh) & 0x0F));
+}
+
+static uint32_t read_nibbles(const unsigned char *b, int halves)
+{
+	uint32_t v = 0;
+	for (int i = 0; i < halves; i++)
+		v = (v << 4) | (b[i] & 15);
+	return v;
+}
+
+// 8x 01 7E 03 aaaa dddd jjjj FF: the head's profile for tracking moves.
+bool libvisca_thread::v2_send_profile()
+{
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x01);
+	_VISCA_append_byte(&packet, 0x7E);
+	_VISCA_append_byte(&packet, 0x03);
+	append_nibbles(&packet, (uint32_t)os_atomic_load_long(&prof_a), 4);
+	append_nibbles(&packet, (uint32_t)os_atomic_load_long(&prof_d), 4);
+	append_nibbles(&packet, (uint32_t)os_atomic_load_long(&prof_j), 4);
+	return _VISCA_send_packet_with_reply(iface, camera, &packet) == VISCA_SUCCESS;
+}
+
+// 8x 01 7E 04 ii l d cc pp ff n www ddd bb FF: what the tracker is doing (x70-status.hpp), for the head's phone pages:
+// status id, colour level, direction (1 left, 2 right), countdown s (255 none), progress % (255 none), flags (1
+// calibrated, 2 delay known, 4 gear play known, 8 automatic, 16 tilt moving), people in view, picture width in tenths
+// of a degree, video delay in ms, pan gear play in hundredths of a degree; half-bytes. Sent when it changes and once
+// a second.
+void libvisca_thread::v2_send_status_if_due()
+{
+	const uint64_t now = os_gettime_ns();
+	pthread_mutex_lock(&rep_mutex);
+	const bool due = trk_changed || now - trk_sent_ns > 1000000000ULL;
+	const tracker_status st = trk_st;
+	trk_changed = false;
+	pthread_mutex_unlock(&rep_mutex);
+	if (!due)
+		return;
+	trk_sent_ns = now;
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x01);
+	_VISCA_append_byte(&packet, 0x7E);
+	_VISCA_append_byte(&packet, 0x04);
+	append_nibbles(&packet, st.id, 2);
+	append_nibbles(&packet, st.level, 1);
+	append_nibbles(&packet, st.dir, 1);
+	append_nibbles(&packet, st.countdown, 2);
+	append_nibbles(&packet, st.progress, 2);
+	append_nibbles(&packet, st.flags, 2);
+	append_nibbles(&packet, st.people, 1);
+	append_nibbles(&packet, st.width10, 3);
+	append_nibbles(&packet, st.delay_ms, 3);
+	append_nibbles(&packet, st.play100, 2);
+	_VISCA_send_packet_with_reply(iface, camera, &packet);
+}
+
+// 8x 09 7E 03 pppp tttt FF: the wanted speeds out, and in the same exchange the head's angle report (or, without
+// speeds, 8x 09 7E 02 FF: the report only, while the older law drives the head with its own command):
+// 90 50, pan, tilt (8 half-bytes, thousandths of a degree), pan and tilt speed (4 half-bytes, hundredths of a degree per
+// second), the two "do you obey" states, the head's millisecond clock (8 half-bytes), flags, FF.
+bool libvisca_thread::v2_exchange(bool with_speeds)
+{
+	VISCAPacket_t packet;
+	_VISCA_init_packet(&packet);
+	_VISCA_append_byte(&packet, 0x09);
+	_VISCA_append_byte(&packet, 0x7E);
+	if (with_speeds) {
+		_VISCA_append_byte(&packet, 0x03);
+		append_nibbles(&packet, (uint32_t)(uint16_t)(int16_t)os_atomic_load_long(&v2_pan), 4);
+		append_nibbles(&packet, (uint32_t)(uint16_t)(int16_t)os_atomic_load_long(&v2_tilt), 4);
+	} else {
+		_VISCA_append_byte(&packet, 0x02);
+	}
+	const double t_tx = (double)os_gettime_ns() * 1e-9;
+	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS) {
+		pthread_mutex_lock(&rep_mutex);
+		st_failures++;
+		pthread_mutex_unlock(&rep_mutex);
+		return false;
+	}
+	const double t_rx = (double)os_gettime_ns() * 1e-9;
+	{
+		const float rtt = (float)((t_rx - t_tx) * 1000.0);
+		pthread_mutex_lock(&rep_mutex);
+		st_exchanges++;
+		st_rtt_hist[(std::min)(255, (int)(rtt / 2.0f))]++;
+		st_rtt_max = (std::max)(st_rtt_max, rtt);
+		pthread_mutex_unlock(&rep_mutex);
+	}
+	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 38)
+		return true; // answered, but not a report (should not happen with protocol 2)
+	const unsigned char *b = iface->ibuf + 2;
+	head_report r;
+	r.pan = (float)(int32_t)read_nibbles(b, 8) * 0.001f;
+	r.tilt = (float)(int32_t)read_nibbles(b + 8, 8) * 0.001f;
+	r.vpan = (float)(int16_t)read_nibbles(b + 16, 4) * 0.01f;
+	r.vtilt = (float)(int16_t)read_nibbles(b + 20, 4) * 0.01f;
+	r.st_pan = b[24] & 15;
+	r.st_tilt = b[25] & 15;
+	const uint32_t head_ms = read_nibbles(b + 26, 8);
+	r.flags = b[34] & 15;
+	// Clock: the head measured the angle when it answered. Its clock plus the smallest offset seen over the last
+	// 10 s gives that moment in the plugin's clock to about a millisecond (more exact than half the round trip).
+	const double off = t_rx - head_ms * 0.001;
+	if (!clock_offsets.empty() && std::fabs(off - clock_offsets.back().second) > 5.0)
+		clock_offsets.clear(); // the head restarted (its clock began again)
+	clock_offsets.push_back({t_rx, off});
+	while (!clock_offsets.empty() && t_rx - clock_offsets.front().first > 10.0)
+		clock_offsets.pop_front();
+	double off_min = off;
+	for (const auto &o : clock_offsets)
+		off_min = (std::min)(off_min, o.second);
+	r.t = head_ms * 0.001 + off_min;
+	if (r.t > t_rx || r.t < t_tx - 0.5)
+		r.t = 0.5 * (t_tx + t_rx); // the offset is not settled yet
+	pthread_mutex_lock(&rep_mutex);
+	reports.push_back(r);
+	if (reports.size() > 400)
+		reports.erase(reports.begin());
+	last_rep = r;
+	have_rep = true;
+	pthread_mutex_unlock(&rep_mutex);
+	os_atomic_set_long(&head_st, (long)(r.st_pan | r.st_tilt << 4));
+	os_atomic_set_long(&head_st_ms, (long)(os_gettime_ns() / 1000000ULL));
+	return true;
+}
+
 void libvisca_thread::thread_loop()
 {
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
@@ -286,6 +470,34 @@ void libvisca_thread::thread_loop()
 		}
 		if (!iface) {
 			os_sleep_ms(50);
+			continue;
+		}
+		// Protocol 2 drives while the new path is setting speeds (it does so on every tick once the camera is
+		// calibrated); before that, the older law below drives with its own command and the head's angle is still read.
+		const long now_ms = (long)(os_gettime_ns() / 1000000ULL);
+		const bool v2_driving = os_atomic_load_long(&proto) >= 2 &&
+					(int32_t)((uint32_t)now_ms - (uint32_t)os_atomic_load_long(&v2_set_ns_ms)) <
+						500;
+		if (v2_driving) {
+			// Protocol 2: about 40 exchanges a second, each sending the wanted speeds and bringing back the angle. The
+			// head brakes to a stop by itself if these stop for 0.6 s.
+			const uint64_t cycle_start = os_gettime_ns();
+			bool ok = true;
+			if (os_atomic_set_bool(&prof_changed, false))
+				ok = v2_send_profile();
+			ok = ok && v2_exchange(true);
+			if (ok)
+				n_fail = 0;
+			else
+				n_fail++;
+			if (os_atomic_set_bool(&preset_changed, false)) {
+				VISCA_memory_recall(iface, camera, preset_rsvd);
+			}
+			if (ok)
+				v2_send_status_if_due();
+			const uint64_t spent = os_gettime_ns() - cycle_start;
+			if (spent < 25000000ULL)
+				os_sleep_ms((uint32_t)((25000000ULL - spent) / 1000000ULL));
 			continue;
 		}
 		int pan = os_atomic_load_long(&pan_rsvd);
@@ -341,7 +553,13 @@ void libvisca_thread::thread_loop()
 			}
 		}
 
-		if (fine_ok && os_gettime_ns() - head_ask_ns > 250000000ULL) {
+		if (os_atomic_load_long(&proto) >= 2 && os_gettime_ns() - head_ask_ns > 25000000ULL) {
+			// a protocol-2 head driven by the older law: its angle reports (the new path needs them to calibrate)
+			head_ask_ns = os_gettime_ns();
+			if (v2_exchange(false))
+				v2_send_status_if_due();
+			ptz_changed = true; // come round again soon for the next report
+		} else if (fine_ok && os_atomic_load_long(&proto) < 2 && os_gettime_ns() - head_ask_ns > 250000000ULL) {
 			head_ask_ns = os_gettime_ns();
 			ask_head_state();
 		}

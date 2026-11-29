@@ -13,6 +13,7 @@ on:
       - '**.md'
     branches:
       - main
+      - low-cpu
 
 env:
   artifactName: ${{ contains(github.ref_name, '/') && 'artifact' || github.ref_name }}
@@ -395,11 +396,15 @@ jobs:
 
           **Install:** close OBS, run `FaceTracker-X70-for-OBS-33.exe`, reopen OBS. Windows may warn about an unknown publisher (More info, then Run anyway).
 
-          **What it does**
-          - Follows the whole person, not the face, so the presenter is not lost when turning away
-          - Presenter lock: one target, motion prediction, clothing colours to tell people apart
-          - Zone framing: rests while the person is near the middle, travels with them when they walk
-          - Measures the camera's own movement from the background and adjusts itself to the head
+          **What it does** (with the X70 head on its Dec 2026 software: on the head's page, System, Update both now)
+          - Moves like a camera operator: still while the preacher stands, sways or gestures; travels with him when he walks; stops when he stops; never swings back and forth
+          - Calibrates itself from ordinary joystick movement (picture width, video delay, gear play); no numbers to set
+          - Says what it is doing in plain English: in the Face Tracker dock (Tools, New Face Tracker Dock) and on the head's phone page
+          - Keeps tracking while other cameras are on air when it watches the X70's own (hidden) feed, so the shot is ready when the director cuts to it
+          - Follows the whole person, locks on one presenter, and tells people apart by size and clothing colours
+          - Session log of every service (Videos, X70 tracking recordings, sessions) for scoring and tuning
+
+          Settings for a service: Feel Normal, Tilt Calm, Tolerance box Medium, Head room Normal, lead A little; LOCK on the preacher at the start.
 
           Based on norihiro/obs-face-tracker (GPL-2.0). Person detection: YOLOX (Apache-2.0) run by ncnn (BSD-3-Clause). Source: the `low-cpu` branch of this repository.
           NOTES

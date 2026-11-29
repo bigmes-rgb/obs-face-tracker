@@ -13,6 +13,7 @@
 // The presenter is chosen automatically (the biggest person) or by the operator (request_lock).
 // No dependency on OBS or on the detector, so it can be tested on its own.
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -95,6 +96,23 @@ public:
 	bool follow_stop_wanted();
 	int follow_starts() const { return n_follow_starts; }
 
+	// ---- Measurements for the stage estimator (X70 protocol 2): each time a picture gave the presenter's place, the
+	// raw numbers from that picture (not filtered here: the stage estimator filters them in the head's angles).
+	struct measurement
+	{
+		double t;     // when that picture arrived
+		float x;      // body core (middle of shoulders and hips), or the box middle when the pose is not known
+		float y_head; // middle of the face (from the pose), or a head's height below the box top
+		float body_h; // box height
+		bool precise; // from the per-frame follower
+	};
+	// Measurements since the last call, oldest first.
+	void take_measurements(std::vector<measurement> &out);
+	// Optional: how far the picture content moved because the camera turned between two times (pixels, + = right /
+	// down). With it, every track is moved along as the camera turns, so that following people across a pan matches
+	// detections to the right person (the tracks then hold stage positions in the newest picture's pixels).
+	std::function<bool(double t_from, double t_to, float &dx, float &dy)> cam_shift;
+
 	state_e state() const;
 	int people() const; // confirmed people in view
 	// One line for the log each time something worth knowing happened; empty otherwise.
@@ -156,6 +174,9 @@ private:
 	static float track_similarity(const track_s &tr, const pt_det &d);
 
 	std::vector<track_s> tracks;
+	std::vector<measurement> meas_q;
+	void shift_for_camera(track_s &tr, double t_from, double t_to);
+	static float head_size(const track_s &tr);
 	// the presenter as found in the last look's picture (to start the follower on)
 	bool look_found = false;
 	float look_box[4] = {0, 0, 0, 0};

@@ -74,6 +74,13 @@ set(PLUGIN_SOURCES
 	src/source_list.cc
 	src/face-tracker-preset.cpp
 	src/presenter-tracker.cpp
+	src/x70-stage-estimator.cpp
+	src/x70-framing-law.cpp
+	src/x70-global-motion.cpp
+	src/x70-calibration.cpp
+	src/x70-status.cpp
+	src/x70-v2.cpp
+	src/frame-worker.cpp
 	src/flight-recorder.cpp
 	src/face-tracker-manager.cpp
 	src/face-tracker-ptz.cpp
@@ -127,7 +134,9 @@ include_directories(
 	${plugin_additional_incs}
 )
 
+find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME}
+	Threads::Threads
 	OBS::libobs
 	OBS::obs-frontend-api
 	dlib

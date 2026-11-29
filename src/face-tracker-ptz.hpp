@@ -25,6 +25,8 @@ struct face_tracker_ptz
 	bool face_found, face_found_last;
 
 	class ft_manager_for_ftptz *ftm;
+	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
+	struct x70v2_state *v2; // X70 head protocol 2: stage estimator, operator law, calibration
 
 	float track_z, track_x, track_y;
 
@@ -79,6 +81,7 @@ struct face_tracker_ptz
 	obs_hotkey_id hotkey_reset;
 	obs_hotkey_id hotkey_lock;
 	long long lock_request_seen; // last value of the "lock_request" setting (changed by the phone page)
+	long long cal_request_seen;  // last value of the "calibrate_request" setting (changed by the phone page)
 	float zone_strength;         // how firmly the person is brought back to the middle (1 = normal)
 	float search_pct[4];         // search area: share of the picture ignored on the left, right, top, bottom (%)
 	float pursuit_s;             // keep turning this long after the person walks out of the picture

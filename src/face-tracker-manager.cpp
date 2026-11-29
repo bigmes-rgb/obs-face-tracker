@@ -409,7 +409,8 @@ inline void face_tracker_manager::stage_to_detector()
 				bfree(fp);
 				bfree(fb);
 			}
-			presenter_det_time = (double)os_gettime_ns() * 1e-9;
+			// when the picture arrived (not when it reached the detector), for the stage estimator's timing
+			presenter_det_time = cvtex->t > 0.0 ? cvtex->t : (double)os_gettime_ns() * 1e-9;
 			det_tex = cvtex;
 			det_tex_t = presenter_det_time;
 			if (auto *d = dynamic_cast<face_detector_person *>(detect)) {
@@ -589,7 +590,7 @@ void face_tracker_manager::stage_to_follower()
 	if (!follow_on || !follow->following())
 		return;
 	auto cvtex = get_cvtex();
-	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, now))
+	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, cvtex->t > 0.0 ? cvtex->t : now))
 		follow_offered = cvtex.get();
 #endif
 }

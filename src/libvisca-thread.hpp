@@ -2,8 +2,12 @@
 
 #include <util/threading.h>
 #include <util/platform.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <deque>
 #include <string>
+#include <vector>
 // #include "libvisca.h"
 #include "ptz-backend.hpp"
 
@@ -25,6 +29,23 @@ class libvisca_thread : public ptz_backend {
 	uint64_t head_ask_ns;
 	std::string x70_at; // address:port where an X70 head answered
 	void ask_head_state();
+
+	// ---- protocol 2 (X70 head firmware of Dec 2026 on): degrees per second, S-curve on the head, timestamped angle reports
+	volatile long proto;                  // 0 not an X70 head, 1 older X70 head, 2 protocol 2
+	volatile long v2_pan, v2_tilt;        // wanted speeds, hundredths of a degree per second
+	volatile long prof_a, prof_d, prof_j; // profile: tenths of deg/s^2 (accel, braking), deg/s^3 (jerk)
+	volatile bool prof_changed;
+	pthread_mutex_t rep_mutex;
+	std::vector<head_report> reports; // received, not yet taken (under rep_mutex)
+	head_report last_rep;             // newest (under rep_mutex)
+	bool have_rep;
+	// The head's millisecond clock against the plugin's: the smallest (arrival - head time) over the last seconds is
+	// the clock offset plus the shortest one-way trip, which is as close to the truth as can be measured.
+	std::deque<std::pair<double, double>> clock_offsets;
+	volatile long v2_set_ns_ms; // when the protocol-2 path last set speeds, ms (it drives while this is recent)
+	bool v2_exchange(bool with_speeds); // speeds out (or not), angle report back
+	bool v2_send_profile();
+	int ask_protocol();
 
 	static void *thread_main(void *);
 	void thread_connect();
@@ -49,8 +70,42 @@ public:
 		os_atomic_set_long(&fine_tilt, (long)(tilt < 0 ? tilt * 100.0f - 0.5f : tilt * 100.0f + 0.5f));
 	}
 	bool directions_fixed() override { return fine_ok; }
+	int protocol() override { return fine_ok ? (int)os_atomic_load_long(&proto) : 0; }
+	void set_speed_deg(float pan, float tilt) override
+	{
+		os_atomic_set_long(&v2_set_ns_ms, (long)(os_gettime_ns() / 1000000ULL));
+		os_atomic_set_long(&v2_pan, (long)lroundf((std::max)(-320.0f, (std::min)(320.0f, pan)) * 100.0f));
+		os_atomic_set_long(&v2_tilt, (long)lroundf((std::max)(-320.0f, (std::min)(320.0f, tilt)) * 100.0f));
+	}
+	void set_profile(float accel, float decel, float jerk) override
+	{
+		const long a = lroundf((std::max)(0.5f, (std::min)(200.0f, accel)) * 10.0f);
+		const long d = lroundf((std::max)(0.5f, (std::min)(300.0f, decel)) * 10.0f);
+		const long j = lroundf((std::max)(5.0f, (std::min)(3000.0f, jerk)));
+		if (a != os_atomic_load_long(&prof_a) || d != os_atomic_load_long(&prof_d) ||
+		    j != os_atomic_load_long(&prof_j)) {
+			os_atomic_set_long(&prof_a, a);
+			os_atomic_set_long(&prof_d, d);
+			os_atomic_set_long(&prof_j, j);
+			os_atomic_set_bool(&prof_changed, true);
+		}
+	}
+	void take_reports(std::vector<head_report> &out) override
+	{
+		pthread_mutex_lock(&rep_mutex);
+		out.swap(reports);
+		reports.clear();
+		pthread_mutex_unlock(&rep_mutex);
+	}
 	int head_state(int axis) override
 	{
+		if (protocol() >= 2) {
+			pthread_mutex_lock(&rep_mutex);
+			const bool ok = have_rep && os_gettime_ns() * 1e-9 - last_rep.t < 1.0;
+			const int st = ok ? (axis ? last_rep.st_tilt : last_rep.st_pan) : -1;
+			pthread_mutex_unlock(&rep_mutex);
+			return st;
+		}
 		const long v = os_atomic_load_long(&head_st);
 		const long t = os_atomic_load_long(&head_st_ms);
 		const long now = (long)(os_gettime_ns() / 1000000ULL);

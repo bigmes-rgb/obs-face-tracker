@@ -2,7 +2,17 @@
 
 29 Nov 2026. Covers `bigmes-rgb/obs-face-tracker` (branch `low-cpu`, plugin build 40) and `bigmes-rgb/x70-head` (branch `main`, head build 42), measured against the goal in `docs/HANDOFF.md`: an unattended camera that frames the preacher like a skilled operator. It should be calm when he is calm, move while he moves, stop when he stops, keep correct headroom and never switch people.
 
-No product code was changed. The measurement scripts used here are in `docs/audit/` so every number can be reproduced.
+The measurement scripts used here are in `docs/audit/` so every number can be reproduced.
+
+**Update, 30 Nov 2026: the plan below has been implemented and tested offline. See `docs/IMPLEMENTATION.md`.** On his real movements from the footage, the new design:
+
+- does 57 % of its travel while he moves;
+- moves during 4 % of his standing time;
+- makes 0.5 reversals a minute.
+
+One pass condition was revised with evidence: lag 0.85 s instead of 0.7 s, because staying calm on single steps inside the box costs about 0.15 s.
+
+None of it has run on the church PC yet.
 
 ---
 

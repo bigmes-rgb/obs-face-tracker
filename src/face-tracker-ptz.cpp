@@ -83,6 +83,7 @@ static const choice_s ch_sens_h[] = {{"high", 10.0}, {"medium", 14.0}, {"low", 2
 static const choice_s ch_seats[] = {{"none", 0.0}, {"low", 15.0}, {"medium", 28.0}, {"high", 40.0}, {NULL, 0}};
 
 static bool pairs_apply_names(obs_data_t *settings);
+static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *data);
 
 static double choice_value(obs_data_t *settings, const char *choice_key, const choice_s *table, const char *number_key)
 {
@@ -912,6 +913,16 @@ static obs_properties_t *ftptz_properties(void *data)
 					"the shot, and leaves a little room on the side the person is facing. Costs "
 					"about 10 ms per look. Turn off only if OBS reports overload."));
 		obs_properties_add_bool(pp, "debug_faces", "Show the coloured boxes in this window");
+		obs_property_t *pr = obs_properties_add_button(
+			pp, "ftptz_record", obs_module_text("Record 5 minutes for analysis (press again to stop)"),
+			ftptz_record_clicked);
+		obs_property_set_long_description(
+			pr,
+			obs_module_text("Saves what the tracker saw and did into your Videos folder, in \"X70 "
+					"tracking recordings\": a small video of the pictures it analysed, and two "
+					"tables with every number behind each move. A red frame around this preview "
+					"shows that it is recording. Send the three files to have the tracking "
+					"studied on your own footage."));
 		obs_properties_add_bool(pp, "debug_always_show",
 					"Show them on the main OBS preview too (they are never recorded or streamed)");
 #ifdef ENABLE_DEBUG_DATA
@@ -1611,6 +1622,92 @@ static bool send_ptz_cmd_recall_if_timeout(struct face_tracker_ptz *s)
 	return true;
 }
 
+// ---- Flight recorder -------------------------------------------------------------------------------------------
+// One line per video frame with everything the tracker knew and did (see flight_recorder::tick_columns()).
+static void record_tick(struct face_tracker_ptz *s, float second)
+{
+	flight_recorder &rec = s->ftm->rec;
+	const double now = (double)os_gettime_ns() * 1e-9;
+	if (rec.on()) {
+		rec.poll(now);
+		if (!rec.on())
+			blog(LOG_INFO, "flight recorder: finished. Files: %s.avi / .csv / .det.csv",
+			     rec.path().c_str());
+	}
+	if (!rec.on())
+		return;
+	const float w = (float)s->known_width, h = (float)s->known_height;
+	float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+	int state = -1, people = 0;
+#ifdef WITH_NCNN
+	if (s->ftm->detector_engine == face_tracker_manager::engine_person) {
+		s->ftm->presenter.predict(now, bx0, by0, bx1, by1);
+		state = (int)s->ftm->presenter.state();
+		people = s->ftm->presenter.people();
+	}
+#endif
+	rect_s hr = {0, 0, 0, 0, 0.0f};
+	if (!s->ftm->tracker_rects.empty())
+		hr = s->ftm->tracker_rects[0].rect;
+	const bool fine = s->ftm->dev && s->ftm->dev->directions_fixed();
+	char l[900];
+	snprintf(l, sizeof(l),
+		 "%.4f,%.4f,%d,%d,%d,%.3f,%.3f,%d,%d,%d,%d,"   // t .. manual
+		 "%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%.2f," // box, head, pose_known, head_off_top, facing
+		 "%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f," // cross .. walk_x
+		 "%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%.3f,%.3f,"         // speeds, want, cmd, gain
+		 "%.3f,%.3f,%d,%.2f",
+		 now, second, s->known_width, s->known_height, s->ftm->look_count, (float)(now - s->ftm->look_last_s),
+		 s->ftm->look_latency, (int)s->face_found, state, people, (int)s->ftm->follow_manual, bx0, by0, bx1,
+		 by1, hr.x0, hr.y0, hr.x1, hr.y1, (int)s->ftm->pose_known, (int)s->ftm->head_off_top,
+		 s->ftm->presenter_facing, w * (0.5f + (float)s->track_x), h * (0.5f - (float)s->track_y),
+		 s->detect_err.v[0], s->detect_err.v[1], s->zone_xf[0], s->zone_xf[1], s->zone_x * w, s->zone_y * h,
+		 (int)s->zone_moving[0], (int)s->zone_moving[1], s->zone_out[0], s->zone_out[1], s->zone_walk[0],
+		 s->zone_v[0], s->zone_v[1], s->ftm->camera_vx, s->ftm->camera_vy, (int)s->ftm->camera_speed_known,
+		 s->zone_u[0], s->zone_u[1], s->zone_cmd[0], s->zone_cmd[1], s->zone_gain[0], s->zone_gain[1],
+		 s->u_linear[0], s->u_linear[1], (int)fine, s->zone_pursuit_left);
+	rec.tick_line(l);
+}
+
+// Button: start a five-minute recording, or stop the one that is running.
+static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *data)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	flight_recorder &rec = s->ftm->rec;
+	if (rec.on()) {
+		rec.stop();
+		blog(LOG_INFO, "flight recorder: stopped. Files: %s.avi / .csv / .det.csv", rec.path().c_str());
+		return false;
+	}
+	obs_data_t *settings = obs_source_get_settings(s->context);
+	std::string header = std::string("plugin ") + PLUGIN_VERSION + " settings " + obs_data_get_json(settings);
+	obs_data_release(settings);
+	for (auto &c : header)
+		if (c == '\n' || c == '\r')
+			c = ' ';
+			// In the Videos folder; if that is not where Windows expects it (moved to a cloud drive, say), Documents, or
+			// the user's own folder.
+#ifdef _WIN32
+	const char *home = getenv("USERPROFILE");
+	const std::string h = home ? home : "C:";
+	const std::string places[] = {h + "\\Videos", h + "\\Documents", h};
+#else
+	const char *home = getenv("HOME");
+	const std::string places[] = {std::string(home ? home : "/tmp")};
+#endif
+	const double now = (double)os_gettime_ns() * 1e-9;
+	for (const auto &place : places) {
+		if (rec.start(place + "/X70 tracking recordings", header, now, 300.0)) {
+			blog(LOG_INFO, "flight recorder: recording 5 minutes to %s (.avi, .csv, .det.csv)",
+			     rec.path().c_str());
+			return false;
+		}
+	}
+	blog(LOG_ERROR,
+	     "flight recorder: could not create the recording files in Videos, Documents or the user folder");
+	return false;
+}
+
 static inline void send_ptz_cmd_immediate(struct face_tracker_ptz *s)
 {
 	if (s->is_paused)
@@ -1674,6 +1771,7 @@ static void ftptz_tick(void *data, float second)
 
 		tick_filter(s, second);
 		send_ptz_cmd_immediate(s);
+		record_tick(s, second);
 	}
 
 	if (s->ftm && s->ftm->dev) {
@@ -1935,6 +2033,12 @@ static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = fal
 			}
 		}
 #endif
+		if (s->ftm->rec.on()) { // recording: a red frame, three lines thick
+			gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), 0xFF0000FF);
+			const float W = (float)s->known_width, H = (float)s->known_height;
+			for (int k = 2; k < 14; k += 4)
+				draw_box((float)k, (float)k, W - (float)k, H - (float)k);
+		}
 		if (draw_ref) {
 			gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), 0xFFFFFF00); // amber
 			gs_render_start(false);

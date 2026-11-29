@@ -1,6 +1,7 @@
 #pragma once
 #include "face-detector-base.h"
 #include "presenter-tracker.hpp"
+class flight_recorder;
 
 // Finds people (whole bodies) with a small neural network (YOLOX, run by ncnn).
 // A body is many times larger in the picture than a face and looks the same from the front, the side and the back,
@@ -20,6 +21,8 @@ public:
 	// The body-pose model, and the box (full-size picture) of the person whose pose is wanted. on = false: no pose.
 	void set_pose(const char *param_file, const char *bin_file, bool on, float x0, float y0, float x1, float y1);
 	int last_pose_ms();
+	// While a recording runs, every analysed picture and its detections go to the recorder.
+	void set_recorder(flight_recorder *r);
 	void set_time(double t); // when the picture handed over with set_texture was taken, in seconds
 	// How fast the background slid across the picture between the last two analysed pictures (px/s). This is the
 	// camera's own movement. False when it could not be measured.

@@ -17,6 +17,7 @@
 #include <string>
 #include "plugin-macros.generated.h"
 #include "face-detector-person.h"
+#include "flight-recorder.hpp"
 #include "texture-object.h"
 
 #define MAX_ERROR 2
@@ -33,6 +34,7 @@ struct face_detector_person_private_s
 	std::string pose_param, pose_bin;
 	float hint[4] = {0, 0, 0, 0};
 	int last_pose_ms = 0;
+	flight_recorder *rec = NULL;
 	std::string param_file, bin_file;
 	int crop_l = 0, crop_r = 0, crop_t = 0, crop_b = 0;
 	int n_error = 0;
@@ -90,6 +92,11 @@ void face_detector_person::set_pose(const char *param_file, const char *bin_file
 int face_detector_person::last_pose_ms()
 {
 	return p->last_pose_ms;
+}
+
+void face_detector_person::set_recorder(flight_recorder *r)
+{
+	p->rec = r;
 }
 
 void face_detector_person::set_time(double t)
@@ -221,10 +228,33 @@ void face_detector_person::detect_main()
 			p->last_pose_ms = (int)((os_gettime_ns() - t_pose) / 1000000);
 		}
 	}
+	p->last_ms = (int)((os_gettime_ns() - t_start) / 1000000);
+	// Flight recorder: the picture as analysed, and everything found in it (positions in full-size pixels; the
+	// stored picture is smaller by "scale" and by the recorder's own shrinking).
+	if (p->rec && p->rec->on()) {
+		const int vf = p->rec->frame((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
+					     (int)img.nc() * 3, p->t_frame);
+		char line[1024];
+		if (keep.empty()) {
+			snprintf(line, sizeof(line), "%d,%.4f,%d,%d,0,-1,,,,,,0,scale=%.3f pic=%dx%d", vf, p->t_frame,
+				 p->last_ms, p->last_pose_ms, scale, (int)img.nc(), (int)img.nr());
+			p->rec->det_line(line);
+		}
+		for (size_t i = 0; i < keep.size(); i++) {
+			const pt_det &d = keep[i];
+			int n = snprintf(line, sizeof(line),
+					 "%d,%.4f,%d,%d,%d,%d,%.1f,%.1f,%.1f,%.1f,%.3f,%d,scale=%.3f pic=%dx%d", vf,
+					 p->t_frame, p->last_ms, p->last_pose_ms, (int)keep.size(), (int)i, d.x0, d.y0,
+					 d.x1, d.y1, d.score, (int)d.has_kp, scale, (int)img.nc(), (int)img.nr());
+			for (int k = 0; d.has_kp && k < PT_KP && n < (int)sizeof(line) - 32; k++)
+				n += snprintf(line + n, sizeof(line) - n, ",%.1f,%.1f,%.2f", d.kp[k][0], d.kp[k][1],
+					      d.kp[k][2]);
+			p->rec->det_line(line);
+		}
+	}
 	p->persons.swap(keep);
 	if (p->n_error)
 		p->n_error--;
-	p->last_ms = (int)((os_gettime_ns() - t_start) / 1000000);
 	p->tex.reset();
 }
 

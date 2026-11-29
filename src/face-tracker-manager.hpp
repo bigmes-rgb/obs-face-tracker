@@ -4,6 +4,7 @@
 #include <string>
 #include "face-tracker-base.h"
 #include "presenter-tracker.hpp"
+#include "flight-recorder.hpp"
 
 class face_tracker_manager {
 public:
@@ -62,6 +63,8 @@ public: // properties
 	presenter_tracker presenter;
 	double presenter_det_time = 0.0;                // when the picture now in the detector was taken
 	float presenter_vx = 0.0f, presenter_vy = 0.0f; // presenter's speed across the picture, px/s
+	flight_recorder rec;                            // writes down pictures and numbers while a recording is running
+	int look_count = 0;                             // looks taken since the plugin started
 	float look_latency = 0.0f; // how old the knowledge of where the person is, on average, s (0 = not measured)
 	double look_last_s = 0.0;
 	bool pose_on = true;       // find the presenter's head, shoulders and limbs

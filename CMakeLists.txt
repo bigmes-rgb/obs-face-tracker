@@ -74,6 +74,7 @@ set(PLUGIN_SOURCES
 	src/source_list.cc
 	src/face-tracker-preset.cpp
 	src/presenter-tracker.cpp
+	src/flight-recorder.cpp
 	src/face-tracker-manager.cpp
 	src/face-tracker-ptz.cpp
 	src/face-tracker-monitor.cpp

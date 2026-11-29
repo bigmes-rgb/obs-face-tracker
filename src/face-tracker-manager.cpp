@@ -327,6 +327,7 @@ inline void face_tracker_manager::stage_to_detector()
 				presenter.lock_hold = lock_hold;
 				presenter.manual = follow_manual;
 				presenter.update(persons, presenter_det_time);
+				look_count++;
 				// How old the tracker's knowledge is on average: the age of this look now, plus half the
 				// time until the next one. The camera's movement is tuned to this (a slow PC gets a
 				// slower, steadier camera instead of an overshooting one).
@@ -389,6 +390,7 @@ inline void face_tracker_manager::stage_to_detector()
 			presenter_det_time = (double)os_gettime_ns() * 1e-9;
 			if (auto *d = dynamic_cast<face_detector_person *>(detect)) {
 				d->set_time(presenter_det_time);
+				d->set_recorder(&rec);
 				// body pose of the presenter, where they are expected in this picture
 				float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
 				const bool have = presenter.predict(presenter_det_time, hx0, hy0, hx1, hy1);

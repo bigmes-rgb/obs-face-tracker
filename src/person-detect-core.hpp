@@ -6,7 +6,7 @@
 #include <net.h>
 #include <dlib/pixel.h>
 #include <dlib/matrix.h>
-#include "presenter-tracker.hpp"
+#include "pt-det.hpp"
 
 #define PD_INPUT_SIZE 416 // the network's input, pixels square
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits

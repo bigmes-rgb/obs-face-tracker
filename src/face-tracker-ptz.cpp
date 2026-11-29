@@ -19,7 +19,8 @@
 #endif
 #include "dummy-backend.hpp"
 #include "frame-worker.hpp"
-#include "x70-v2.hpp"
+#include "x70-brain-host.hpp"
+#include "x70-update.hpp"
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
 #endif
@@ -428,7 +429,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->hotkey_lock = OBS_INVALID_HOTKEY_ID;
 	s->lock_request_seen = -1;
 	s->cal_request_seen = -1;
-	s->v2 = new x70v2_state();
+	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 
 	obs_source_update(context, settings);
@@ -2094,12 +2095,12 @@ static void ftptz_tick(void *data, float second)
 		if (save)
 			x70v2_store_calibration(s);
 		if (v2_drove && s->v2->calibrated()) {
-			x70v2_state *v = s->v2;
-			s->ftm->presenter.cam_shift = [v](double a, double b, float &dx, float &dy) {
+			x70brain::v2_handle *v = s->v2;
+			s->ftm->presenter.set_cam_shift([v](double a, double b, float &dx, float &dy) {
 				return v->camera_shift(a, b, dx, dy);
-			};
+			});
 		} else {
-			s->ftm->presenter.cam_shift = nullptr;
+			s->ftm->presenter.set_cam_shift(nullptr);
 		}
 		x70v2_set_ignore(s);
 	}
@@ -2310,7 +2311,7 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 	x70::status st;
 	std::string h, d, c;
 	s->v2->get_status(st, h, d, c);
-	const x70v2_state::out_s &o = s->v2->out;
+	const auto &o = s->v2->out;
 	const x70v2_settings &set = s->v2->set;
 
 	// parts of the picture the tracker ignores (seats, sides): shaded

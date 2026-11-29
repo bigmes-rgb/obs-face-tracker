@@ -99,4 +99,8 @@ int os_unlink(const char *path)
 {
 	return unlink(path);
 }
+bool os_file_exists(const char *path)
+{
+	return access(path, F_OK) == 0;
+}
 }

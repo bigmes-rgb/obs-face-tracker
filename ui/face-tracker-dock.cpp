@@ -8,7 +8,10 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QTimer>
+#include <QLabel>
+#include <QHBoxLayout>
 #include "plugin-macros.generated.h"
+#include "x70-update.hpp"
 #include "face-tracker-dock.hpp"
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
@@ -210,6 +213,27 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	statusTimer = new QTimer(this);
 	connect(statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
 	statusTimer->start(250);
+
+	// ---- the tracking build in use, and the update without restarting OBS
+	{
+		auto *row = new QHBoxLayout();
+		updateLabel = new QLabel(this);
+		updateLabel->setWordWrap(true);
+		updateLabel->setStyleSheet("color: #9aa0ab; font-size: 11px;");
+		updateButton = new QPushButton(obs_module_text("Update tracking now"), this);
+		updateButton->setToolTip(obs_module_text(
+			"Fetches the newest tracking from GitHub and switches to it while OBS runs (the stream goes on). "
+			"Tracking pauses for a moment and picks the presenter up again."));
+		row->addWidget(updateLabel, 1);
+		row->addWidget(updateButton, 0);
+		mainLayout->addLayout(row);
+		connect(updateButton, &QPushButton::clicked, this, [this]() {
+			x70update::start();
+			updateStatus();
+		});
+		updateLabel->hide();
+		updateButton->hide();
+	}
 
 	targetSelector = new QComboBox(this);
 	init_target_selector(targetSelector);
@@ -437,6 +461,10 @@ void FTDock::updateStatus()
 	if (!ok || !head || !*head) {
 		calldata_free(&cd);
 		statusCard->hide();
+		if (updateLabel) {
+			updateLabel->hide();
+			updateButton->hide();
+		}
 		return;
 	}
 	const QString h = QString::fromUtf8(head);
@@ -449,6 +477,14 @@ void FTDock::updateStatus()
 
 	statusCard->show_status(h, detail, cal, level, progress, countdown);
 	statusCard->show();
+	if (updateLabel) {
+		updateLabel->setText(QString::fromStdString(x70update::status_line()));
+		updateButton->setEnabled(!x70update::busy());
+		updateButton->setText(x70update::busy() ? obs_module_text("Checking...")
+							: obs_module_text("Update tracking now"));
+		updateLabel->show();
+		updateButton->show();
+	}
 }
 
 void FTDock::updateWidget()

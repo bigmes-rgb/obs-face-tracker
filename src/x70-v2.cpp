@@ -5,6 +5,9 @@
 #include <cmath>
 #include <ctime>
 #include "plugin-macros.generated.h"
+#ifndef X70_BUILD
+#define X70_BUILD 0
+#endif
 
 static const float RADF = 3.14159265f / 180.0f;
 
@@ -959,8 +962,11 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		localtime_r(&tt, &lt);
 #endif
 		char fn[64];
-		strftime(fn, sizeof fn, "session %Y-%m-%d %H-%M-%S.csv", &lt);
-		const std::string path = session_dir + "/" + fn;
+		strftime(fn, sizeof fn, "session %Y-%m-%d %H-%M-%S", &lt);
+		// never over an earlier log (a tracking update switched to within the same second starts its own)
+		std::string path = session_dir + "/" + fn + ".csv";
+		for (int k = 2; os_file_exists(path.c_str()) && k < 100; k++)
+			path = session_dir + "/" + fn + " (" + std::to_string(k) + ").csv";
 		session = os_fopen(path.c_str(), "w");
 		if (!session) {
 			session_failed = true;
@@ -969,7 +975,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		}
 		blog(LOG_INFO, "X70: session log %s (10 rows a second; tools/score_recording.py scores it)",
 		     path.c_str());
-		fprintf(session, "# X70 session log, plugin %s\n", PLUGIN_VERSION);
+		fprintf(session, "# X70 session log, plugin %s, tracking build %d\n", PLUGIN_VERSION, (int)X70_BUILD);
 		fprintf(session,
 			"t,pic_w,pic_h,v2,v2_found,v2_calibrating,held,held_reason,cam_pan,cam_tilt,cam_vpan,"
 			"cam_vtilt,subj_pan,subj_vpan,subj_vq,subj_head,body_deg,err_pan,err_tilt,cmd_vpan,cmd_vtilt,"

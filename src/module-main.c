@@ -60,8 +60,11 @@ bool obs_module_load(void)
 	return true;
 }
 
+void x70_update_shutdown(void);
+
 void obs_module_unload()
 {
+	x70_update_shutdown();
 #ifdef WITH_DOCK
 	ft_docks_release();
 #endif // WITH_DOCK

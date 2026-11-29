@@ -54,6 +54,36 @@ jobs:
           ./test-x70-v2 sessions-own-feed own-feed
           ./test-x70-v2 sessions-slow-looks slow-looks
           python3 tools/score_recording.py sessions/*.csv
+      - name: Updating the tracking while it runs ("Update tracking now")
+        run: |
+          set -e
+          # the interface between the plugin and its tracking core must not change unnoticed
+          python3 tools/brain_abi.py
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp"
+          # the tracking core as the release ships it, in two builds
+          for b in 101 102; do
+            g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden -Wall -Wextra -Werror -DX70_BRAIN_LIBRARY -DX70_BUILD=$b $INC src/x70-brain-core.cpp $CORE -o x70-brain-$b.so
+          done
+          nm -D --defined-only x70-brain-102.so | grep -q " T x70_brain_module_v1"
+          # the checksum that guards a download agrees with sha256sum
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-sha256.cpp src/sha256.cpp -o test-sha256
+          [ "$(./test-sha256 x70-brain-102.so)" = "$(sha256sum x70-brain-102.so | cut -d' ' -f1)" ]
+          # the plugin's side with its own core (build 100), running the whole end-to-end test through its handles
+          g++ -O2 -std=c++17 -rdynamic -Wall -Wextra -Werror -DX70_VIA_BRAIN -DX70_BUILD=100 $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp tests/obs-stubs-brain.cpp src/x70-brain-host.cpp src/x70-brain-core.cpp $CORE src/ptz-backend.cpp -ldl -lpthread -o test-x70-brain
+          mkdir -p brains-none
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain
+          # ...switching to build 102 at 75 s, while tracking him
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain-switch swap $PWD/x70-brain-102.so
+          # at start, the newest core already downloaded is taken (and a core of another interface is not)
+          mkdir -p brains
+          cp x70-brain-101.so brains/x70-brain-101-linux-x86_64-abi1.so
+          cp x70-brain-102.so brains/x70-brain-102-linux-x86_64-abi1.so
+          touch brains/x70-brain-999-linux-x86_64-abi2.so
+          X70_V2_LOG=1 X70_BRAIN_DIR=$PWD/brains ./test-x70-brain sessions-brain-start > start.log
+          grep -q "tracking: build 102 is now in use" start.log
+          grep -q "tracking build 102" sessions-brain-start/*.csv
+          echo "at start the newest downloaded tracking (build 102) was taken"
       - name: The head's phone pages say exactly what the plugin says (every tracker status)
         run: |
           # the x70-head branch of the same name when there is one (a pair of pull requests), else its main

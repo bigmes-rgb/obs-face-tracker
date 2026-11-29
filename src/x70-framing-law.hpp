@@ -46,7 +46,7 @@ struct law_settings
 	float t_off = 0.15f;         // s below that before the camera stops
 	float far_off = 0.30f;       // share of the width off the framing point: follow at once
 	float reframe_after = 2.5f;  // s outside the comfort box, standing, before a reframe
-	float drift_after = 0.8f;    // s of a slow, steady drift away outside the comfort box before following it
+	float drift_dist = 0.15f;    // body heights he keeps going, slowly, once outside the comfort box: followed
 	float walk_grace = 0.6f;     // s after his walk the camera still never swings back (the wobble at its end)
 	float reframe_speed = 0.04f; // widths / s, the speed of a reframe
 	float v_max = 0.9f;          // widths / s, never faster than this
@@ -117,8 +117,10 @@ private:
 	bool tilt_f_ok = false;
 	bool was_found = false;
 	float last_err = 0.0f;
-	float walk_t = 9.0f;   // s since he last travelled the way the camera follows
-	float drift_t = 0.0f;  // s of a slow drift away outside the comfort box
+	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
+	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift
+	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it
+	int drift_side = 0;
 	bool catching = false; // following because he was far off: brought back near the framing point
 	float pan_f = 0.0f;    // where he was measured, averaged, for "standing outside the comfort box"
 	bool pan_f_ok = false;

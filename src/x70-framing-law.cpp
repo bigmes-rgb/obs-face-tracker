@@ -68,7 +68,7 @@ void framing_law::reset()
 	dir = 0;
 	rev_t = 0.0f;
 	walk_t = 9.0f;
-	drift_t = 0.0f;
+	drift_out = false;
 	catching = false;
 	pan_f_ok = false;
 	tilt_episode = false;
@@ -202,13 +202,24 @@ law_output framing_law::step(const law_input &in, float dt)
 	const bool moved = std::fabs(in.subj_pan - anchor) > set.disp * bh;
 	// the way out must hold for a moment (a noise spike in the estimate lasts a frame or two)
 	out_conf = heading_out ? out_conf + dt : 0.0f;
-	// a slow, steady drift away from the framing point, outside the comfort box (too slow for "travelling", too
-	// steady for a sway): go with him instead of waiting until he is far off
-	const float v_drift = set.v_off * bh * (in.precise ? 1.0f : 1.6f);
-	const bool drifting = std::fabs(e_dec) > C && std::fabs(vdec) > v_drift && sgn(vdec) == sgn(e_dec);
-	drift_t = drifting ? drift_t + dt : std::max(0.0f, drift_t - 2.0f * dt);
+	// A slow, steady drift (too slow for "travelling"): he left the comfort box and kept going the same way, on the
+	// stage, for drift_dist body heights. Then the camera goes with him instead of waiting until he is far off (he
+	// got 35 % off on the real head). A single step stops just past the edge of the box and is eased back later.
+	// (Judged on where he was measured, averaged: his speed is too noisy at these speeds to time it.)
+	if (pm != pan_mode::follow && std::fabs(e_stand) > C) {
+		if (!drift_out) {
+			drift_out = true;
+			drift_p0 = pan_f;
+			drift_side = sgn(e_stand);
+		}
+		drift_p0 = drift_side > 0 ? std::min(drift_p0, pan_f) : std::max(drift_p0, pan_f);
+	} else {
+		drift_out = false;
+	}
+	const bool drifted = drift_out && sgn(e_stand) == drift_side &&
+			     (pan_f - drift_p0) * (float)drift_side > set.drift_dist * bh * (in.precise ? 1.0f : 1.5f);
 	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px ||
-			   (drift_t >= set.drift_after && moved);
+			   (drifted && moved);
 #ifdef X70_LAW_DEBUG
 	if (start && pm != pan_mode::follow)
 		fprintf(stderr,

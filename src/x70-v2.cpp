@@ -708,7 +708,11 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 			blog(LOG_INFO, "X70: camera turns after him (lost at the edge of the picture)");
 			break;
 		default:
-			if (last_pmode >= 0)
+			// (following can end in still within one step, when the camera had already stopped: say that it
+			// stopped following, not only that it is still)
+			if (last_pmode == (int)x70::pan_mode::follow)
+				blog(LOG_INFO, "X70: camera stops (he stopped, %.0f%% off the framing point)", off);
+			else if (last_pmode >= 0)
 				blog(LOG_INFO, "X70: camera still (%.0f%% off the framing point)", off);
 			break;
 		}

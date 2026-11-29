@@ -252,7 +252,14 @@ calib_result camera_calibrator::solve() const
 		return r;
 	}
 	// pan: delay and backlash
-	const fit_s fp = fit_axis(ht, hp, pt, X, use, 0.0, 0.40, 0.002, 1.5);
+	fit_s fp = fit_axis(ht, hp, pt, X, use, 0.0, 0.40, 0.002, 1.5);
+	bool delay_clear = clear_minimum(fp, 0.0, 0.40, 0.03, true, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
+	bool delay_given = false;
+	if (!delay_clear && known_delay >= 0.0f && known_delay < 0.395f) {
+		// this movement cannot tell the delay: the one already known, and the picture width with it
+		fp = fit_axis(ht, hp, pt, X, use, known_delay, known_delay, 1.0, 1.5);
+		delay_given = true;
+	}
 	// tilt, with the delay just found
 	const fit_s ftl = fit_axis(ht, htl, pt, Y, use, fp.d, fp.d, 1.0, 1.5);
 	// pan of +1 degree slides the background left by f * pi / 180 pixels
@@ -263,7 +270,7 @@ calib_result camera_calibrator::solve() const
 	r.backlash_tilt = (float)ftl.b;
 	r.rms_px = fp.n ? (float)std::sqrt(std::max(0.0, fp.rss) / fp.n) : 0.0f;
 	r.r2 = fp.tss > 0 ? (float)(1.0 - fp.rss / fp.tss) : 0.0f;
-	r.delay_measured = clear_minimum(fp, 0.0, 0.40, 0.03, true, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
+	r.delay_measured = delay_clear;
 	r.backlash_pan_measured = turned_round(hp, fp.b + 0.1) &&
 				  clear_minimum(fp, 0.0, 1.5, 0.15, false, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
 	r.backlash_tilt_measured = ftl.n > 0 && turned_round(htl, ftl.b + 0.1) &&
@@ -284,7 +291,7 @@ calib_result camera_calibrator::solve() const
 		r.message = msg;
 		return r;
 	}
-	if (r.delay >= 0.395f) {
+	if (r.delay >= 0.395f && !delay_given) {
 		r.message =
 			"The video delay came out at the edge of the range searched (0.4 s). Check the capture device's "
 			"buffering in OBS and try again.";

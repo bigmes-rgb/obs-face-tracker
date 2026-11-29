@@ -51,6 +51,20 @@ New in the OBS log:
 
 **OBS CPU was about 50 %, and one detection took 160 to 480 ms.** The hidden X70 capture ("Video Capture Device 2") runs at 1920x1080, 50 fps MJPEG. Setting it to 1280x720 at 30 fps should roughly halve the decoding and detection work without hurting the tracking.
 
+## Second test (29 Nov 2026, afternoon, build 53, streaming)
+
+A phone video of the dock, the session log and the OBS log, one hour.
+
+| What happened | Why | Fix |
+| --- | --- | --- |
+| The dock flipped between "On him" and "Lost sight of him for a moment" about twice a second (1,009 times in the hour; the presenter state changed on almost every second row of the session log) | While OBS streamed, a detector look took 0.37 s on average, up to 0.86 s. "Lost sight" was timed from his last sighting, so just before each slow look came back it passed 0.6 s. It also passed the 1 s "lost him" mark 30 times, and that holds the camera. | `presenter-tracker`: judged by the looks, not the clock. Coasting only when two looks in a row missed him; lost when they have missed him for a second. A new end-to-end mode, `slow-looks` (a look every 0.5 s, taking 0.45 s), reproduces it: before, "lost sight" showed 70 % of the minute and the dock changed 240 times; now 0 % and 6 times. |
+| The card also hopped between "Following", "Coming to rest" and "On him" within fractions of a second | Each state was shown the moment it began | The dock and the phone pages change at most once a second between ordinary states. Problems (red) and what the operator did (joystick, preset, pause, Calibrate, filter off) show at once. |
+| For about 50 minutes the tracker believed the picture was 20 degrees wide while the camera was zoomed in to about 5-10 degrees | A re-check at 13:27 measured the new width with a 99.97 % fit. It was thrown away because that movement could not tell the video delay, which wandered to the edge of the range searched. | When a movement cannot tell the delay, the automatic calibration fits the width with the delay it already knows. |
+
+**Not explained yet.** The video delay measured 150-160 ms at 13:16 (four tries) and 0-20 ms after 14:09 (the button and two automatic tries), with the capture settings unchanged. One of them is wrong. A delay of 0 ms is not possible for a USB capture. The session log, at 10 rows a second, is too coarse to tell which. The next flight recording will tell.
+
+**Load.** OBS rendered at 1920x1080, 60 fps, and streamed with QuickSync on the i7-7700's graphics. It missed 15-20 % of its frames for rendering lag, against under 0.1 % in the morning test without streaming. The hidden X70 capture was still 1920x1080, 50 fps, MJPEG: setting it to 1280x720 at 30 fps cuts its decoding by about two thirds.
+
 ## In one paragraph
 
 The camera now works the way broadcast trackers do:

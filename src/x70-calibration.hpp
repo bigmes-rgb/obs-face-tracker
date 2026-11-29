@@ -41,6 +41,11 @@ public:
 	float pan_speed = 3.0f;  // degrees / s during the scripted moves
 	float tilt_speed = 1.5f; // degrees / s
 	float width = 1920.0f;   // full picture width, pixels (for the message)
+	// The video delay already known (s; < 0: none). When the movement cannot tell the delay (no clear start or stop),
+	// the picture width is fitted with this delay instead of failing on a delay that wandered to the edge of the
+	// range. (At the church a zoom was measured with a 99.97 % fit and thrown away for that, and the camera ran
+	// 50 minutes on a picture width twice too wide.)
+	float known_delay = -1.0f;
 
 	// The scripted moves: wanted head speeds 't' seconds after the start; false once finished.
 	bool script(double t, float &vpan, float &vtilt) const;

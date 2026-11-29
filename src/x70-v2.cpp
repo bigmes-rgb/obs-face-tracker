@@ -216,6 +216,7 @@ void x70v2_state::start_auto_calibration(double now)
 	auto_last_try = now;
 	auto_tries++;
 	autocal.width = (float)width;
+	autocal.known_delay = delay_known && geom.valid() ? set.delay : -1.0f;
 	autocal.begin(now);
 	for (const auto &h : head_recent)
 		if (h.t >= t0)
@@ -419,7 +420,24 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	in.delay_s = set.delay;
 	in.play_deg = set.back_pan;
 	in.people = extra.people;
-	const x70::status st = x70::make_status(in);
+	x70::status st = x70::make_status(in);
+	// What the dock and the phone pages show changes at most once a second between the ordinary states (on him,
+	// following, coming to rest, lost sight for a moment, ...): the card flickered between them several times a
+	// second at the church. A problem (red), and what the operator just did (joystick, preset, pause,
+	// calibrating, filter off), show at once.
+	{
+		const bool at_once = st.level == x70::status_level::problem ||
+				     shown.level == x70::status_level::problem || st.id == x70::st_driving ||
+				     st.id == x70::st_preset || st.id == x70::st_paused ||
+				     st.id == x70::st_calibrating || st.id == x70::st_off;
+		if (shown_since < 0.0 || st.id == shown.id || at_once || now - shown_since >= STATUS_DWELL_S) {
+			if (st.id != shown.id || shown_since < 0.0)
+				shown_since = now;
+			shown = st;
+		} else {
+			st = shown;
+		}
+	}
 	std::string h, d, c;
 	x70::status_words(st, h, d, c);
 	if ((int)st.id != last_status_id) {

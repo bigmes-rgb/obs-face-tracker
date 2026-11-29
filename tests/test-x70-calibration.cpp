@@ -62,6 +62,7 @@ struct truth_s
 	// 0: the button's scripted moves. Ordinary movement, 12 s, for the automatic calibration:
 	// 1: joystick, back and forth with rests; 2: tracking, one way with stops; 3: a steady pan already under way.
 	int motion = 0;
+	float known_delay = -1.0f; // the delay the automatic calibration already knows (s; < 0 none)
 };
 
 // Wanted head speeds (degrees / s) of the ordinary movements.
@@ -107,6 +108,7 @@ static x70::calib_result run_calibration(const truth_s &tr, float &gm_ratio)
 		sp.v = 1.0f;                                // already panning when the window starts
 	float head_p = 0, head_t = 0, cam_p = 0, cam_t = 0; // head (motor side) and camera (after the gears' play)
 	const double dt = 1.0 / 1000.0;
+	cal.known_delay = tr.known_delay;
 	cal.begin(0.0);
 	double next_report = 0.0, next_frame = 0.0;
 	struct pending
@@ -294,6 +296,29 @@ int main()
 				check(!r.delay_measured, what, r.delay_measured, "0");
 			}
 		}
+	{
+		// a steady pan cannot tell the delay; with the delay already known, the picture width is still measured
+		// (at the church a zoom measured with a 99.97 % fit was thrown away because its delay wandered to the
+		// edge of the range)
+		for (float zoom : {1.0f, 0.5f}) {
+			truth_s tr;
+			tr.motion = 3;
+			tr.hfov = 13.0f * zoom;
+			tr.known_delay = tr.delay;
+			float ratio = 0;
+			const auto r = run_calibration(tr, ratio);
+			const float f_true = 960.0f / std::tan(0.5f * tr.hfov * 3.14159265f / 180.0f);
+			char what[120];
+			snprintf(what, sizeof what, "steady pan, delay known, picture %.1f deg: accepted", tr.hfov);
+			check(r.ok && r.r2 >= 0.99f, what, r.r2, ">= 0.99");
+			snprintf(what, sizeof what, "steady pan, delay known, picture %.1f deg: focal length / true",
+				 tr.hfov);
+			check(std::fabs(r.f_px / f_true - 1.0f) < 0.03f, what, r.f_px / f_true, "1 +/- 0.03");
+			snprintf(what, sizeof what, "steady pan, delay known: the delay used is the known one");
+			check(!r.delay_measured && std::fabs(r.delay - tr.delay) < 0.001f, what, r.delay,
+			      "0.120, not measured");
+		}
+	}
 	{
 		truth_s tr;
 		tr.motion = 1;

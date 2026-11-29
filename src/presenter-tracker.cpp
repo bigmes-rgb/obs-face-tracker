@@ -58,6 +58,9 @@ void presenter_tracker::reset()
 	look_found = false;
 	fol_bad = fol_stop = false;
 	req_x = req_y = 0.0f;
+	t_look = 0.0;
+	misses = 0;
+	misses_id = 0;
 }
 
 void presenter_tracker::ax_init(axis_s &a, float p, float r)
@@ -187,6 +190,7 @@ void presenter_tracker::request_lock(float x, float y)
 void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 {
 	look_found = false;
+	t_look = std::max(t_look, t);
 	// 1. move every track forward to the time of this picture
 	for (size_t i = 0; i < tracks.size(); i++) {
 		track_s &tr = tracks[i];
@@ -637,10 +641,15 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 	}
 
-	// 7. report losing and finding the presenter
+	// 7. count the looks in a row that missed the presenter, and report losing and finding him
 	pr = presenter();
 	if (pr) {
-		const bool lost = t - pr->t_seen > coast_time;
+		if (pr->id != misses_id) {
+			misses_id = pr->id;
+			misses = 0;
+		}
+		misses = pr->t_seen >= t - 1e-6 ? 0 : misses + 1;
+		const bool lost = lost_now(*pr);
 		if (lost && !lost_reported)
 			say("not seen, camera holds", pr);
 		else if (!lost && lost_reported)
@@ -654,13 +663,20 @@ presenter_tracker::state_e presenter_tracker::state() const
 	const track_s *pr = presenter();
 	if (!pr)
 		return st_search;
-	// Locked while a detector look has confirmed him lately (looks come every 0.25-0.5 s, and the follower or the
-	// prediction carries him in between); coasting when the looks have missed him for a while; lost after
-	// coast_time. (It said "coasting" nearly all the time on the real head: every moment between two looks.)
-	const double since = pr->t_state - pr->t_seen;
-	if (since > coast_time)
+	// Judged by the looks, not by the clock: a look takes 0.25-0.9 s on the church PC (more while it streams),
+	// and the follower or the prediction carries him in between. Locked while the looks find him; coasting when
+	// two looks in a row missed him; lost when they have missed him for coast_time. (Timed from his last
+	// sighting, it said "lost sight of him" twice a second, just before each slow look came back.)
+	if (lost_now(*pr))
 		return st_lost;
-	return since > 0.6 * coast_time ? st_coast : st_locked;
+	return misses >= 2 || pr->t_state - pr->t_seen > coast_time + LOOK_STALL_S * 0.5 ? st_coast : st_locked;
+}
+
+// The looks have missed him for coast_time (twice at least), or no look has come back for a long while (the
+// detector stalled: the follower alone carries him only so long).
+bool presenter_tracker::lost_now(const track_s &pr) const
+{
+	return (misses >= 2 && t_look - pr.t_seen > coast_time) || pr.t_state - pr.t_seen > coast_time + LOOK_STALL_S;
 }
 
 int presenter_tracker::people() const
@@ -675,7 +691,7 @@ int presenter_tracker::people() const
 bool presenter_tracker::predict(double t, float &x0, float &y0, float &x1, float &y1) const
 {
 	const track_s *pr = presenter();
-	if (!pr || pr->t_state - pr->t_seen > coast_time)
+	if (!pr || lost_now(*pr))
 		return false;
 	// Look ahead from the last filter state, but never far: a wrong guess must not swing the camera.
 	float dt = (float)(t - pr->t_state);
@@ -709,7 +725,7 @@ bool presenter_tracker::torso_x(double t, float &x) const
 {
 	const track_s *pr = presenter();
 	float x0, y0, x1, y1;
-	if (pr && pr->has_core && pr->t_state - pr->t_seen <= coast_time) {
+	if (pr && pr->has_core && !lost_now(*pr)) {
 		float dt = (float)(t - pr->t_state);
 		dt = std::max(0.0f, std::min(0.4f, dt));
 		x = pr->core.p + pr->core.v * dt;
@@ -752,7 +768,7 @@ bool presenter_tracker::arms_up(double t) const
 void presenter_tracker::velocity(float &vx, float &vy) const
 {
 	const track_s *pr = presenter();
-	if (pr && pr->t_state - pr->t_seen <= coast_time) {
+	if (pr && !lost_now(*pr)) {
 		vx = pr->has_core ? pr->core.v : pr->cx.v;
 		vy = pr->top.v;
 	} else {

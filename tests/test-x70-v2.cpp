@@ -195,6 +195,10 @@ int main(int argc, char **argv)
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program
 	const bool own_feed = argc > 2 && strcmp(argv[2], "own-feed") == 0;
+	// slow-looks: as on the church PC while it streams: a detector look every half second, each taking 0.45 s
+	// (the follower runs on every picture meanwhile)
+	const bool slow_looks = argc > 2 && strcmp(argv[2], "slow-looks") == 0;
+	const double LOOK_TAKES = slow_looks ? 0.45 : 0.0;
 	strict = follower;
 	std::mt19937 rng(5);
 	std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -213,6 +217,7 @@ int main(int argc, char **argv)
 		float dx, dy;
 		bool person;
 		float px;
+		float y0; // the top of his box in this picture
 		bool look;
 	};
 	std::deque<picture> queue;
@@ -229,6 +234,8 @@ int main(int argc, char **argv)
 	std::vector<double> m_t;
 	std::vector<float> m_vs, m_vc, m_off;
 	int m_locked = 0, m_n = 0;
+	int m_unsure = 0;                             // shown as "lost sight of him" or "lost him" while he is in view
+	int m_status_changes = 0, m_status_last = -1; // what the dock shows, changes in the minute
 	double cal_at = -1.0;
 	float f_auto = 0, d_auto = 0, bp_auto = 0, f_before_offair = 0, off_88 = 1.0f;
 	std::string src_auto;
@@ -259,6 +266,33 @@ int main(int argc, char **argv)
 			: watch_s(1e9, x70::st_offair,
 				  "another camera on air: waiting, with a countdown"), // 1 s into the hold
 		{103.0, x70::st_calibrating, "the Calibrate button: calibrating, with progress"},
+	};
+	std::deque<picture> looking; // pictures the detector is working on (slow-looks)
+	auto look_now = [&](const picture &pc) {
+		if (pc.look) {
+			std::vector<pt_det> dets;
+			if (pc.person) {
+				pt_det d;
+				memset(&d, 0, sizeof d);
+				const float sx = 2.0f * nd(rng), sy = 2.0f * nd(rng);
+				d.x0 = pc.px - 120.0f + sx;
+				d.x1 = pc.px + 120.0f + sx;
+				d.y0 = pc.y0 + sy;
+				d.y1 = d.y0 + 600.0f;
+				d.score = 0.9f;
+				dets.push_back(d);
+			}
+			pt.update(dets, pc.arrive);
+			// as the plugin does (face-tracker-manager.cpp): the follower starts (again) on the presenter
+			// found in this look's picture; without this, follow_update() ignores every follower result
+			float fx0, fy0, fx1, fy1;
+			if (follower && pt.follow_wanted(fx0, fy0, fx1, fy1))
+				pt.follow_started();
+		} else if (follower && pc.person) { // the per-frame follower (NanoTrack in the plugin)
+			const float sx = 1.5f * nd(rng);
+			pt.follow_update(pc.arrive, pc.px - 120.0f + sx, pc.y0, pc.px + 120.0f + sx, pc.y0 + 600.0f,
+					 0.8f);
+		}
 	};
 	printf("== X70 glue, end to end: self-calibration, following, off air, the Calibrate button (%s)\n",
 	       follower ? "detector and per-frame follower" : "detector only");
@@ -293,7 +327,8 @@ int main(int argc, char **argv)
 				pc.px = other_x;
 			}
 			pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
-			pc.look = frame_no % 4 == 0;
+			pc.y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD);
+			pc.look = frame_no % (slow_looks ? 15 : 4) == 0;
 			frame_no++;
 			queue.push_back(pc);
 		}
@@ -301,31 +336,18 @@ int main(int argc, char **argv)
 			const picture pc = queue.front();
 			queue.pop_front();
 			v2.frame(pc.arrive, true, pc.dx, pc.dy, 0.9f);
-			if (pc.look) {
-				std::vector<pt_det> dets;
-				if (pc.person) {
-					pt_det d;
-					memset(&d, 0, sizeof d);
-					const float sx = 2.0f * nd(rng), sy = 2.0f * nd(rng);
-					d.x0 = pc.px - 120.0f + sx;
-					d.x1 = pc.px + 120.0f + sx;
-					d.y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD) + sy;
-					d.y1 = d.y0 + 600.0f;
-					d.score = 0.9f;
-					dets.push_back(d);
-				}
-				pt.update(dets, pc.arrive);
-				// as the plugin does (face-tracker-manager.cpp): the follower starts (again) on the presenter
-				// found in this look's picture; without this, follow_update() ignores every follower result
-				float fx0, fy0, fx1, fy1;
-				if (follower && pt.follow_wanted(fx0, fy0, fx1, fy1))
-					pt.follow_started();
-			} else if (follower && pc.person) { // the per-frame follower (NanoTrack in the plugin)
-				const float sx = 1.5f * nd(rng);
-				const float y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD);
-				pt.follow_update(pc.arrive, pc.px - 120.0f + sx, y0, pc.px + 120.0f + sx, y0 + 600.0f,
-						 0.8f);
+			if (pc.look && LOOK_TAKES > 0.0) { // the detector works on it for a while; the follower goes on
+				looking.push_back(pc);
+				if (follower && pc.person)
+					pt.follow_update(pc.arrive, pc.px - 120.0f + 1.5f * nd(rng), pc.y0,
+							 pc.px + 120.0f + 1.5f * nd(rng), pc.y0 + 600.0f, 0.8f);
+				continue;
 			}
+			look_now(pc);
+		}
+		while (!looking.empty() && looking.front().arrive + LOOK_TAKES <= t) { // a slow look comes back
+			look_now(looking.front());
+			looking.pop_front();
 		}
 		if (t >= next_tick) { // an OBS tick
 			next_tick += frame_dt;
@@ -366,6 +388,13 @@ int main(int argc, char **argv)
 				m_n++;
 				const presenter_tracker::state_e ps = pt.state();
 				m_locked += ps == presenter_tracker::st_locked || ps == presenter_tracker::st_coast;
+				m_unsure += ps == presenter_tracker::st_coast || ps == presenter_tracker::st_lost;
+				x70::status sst;
+				std::string sh, sd, sc;
+				v2.get_status(sst, sh, sd, sc);
+				if (m_status_last >= 0 && (int)sst.id != m_status_last)
+					m_status_changes++;
+				m_status_last = (int)sst.id;
 				m_t.push_back(t);
 				m_vs.push_back(vsubj);
 				m_vc.push_back(head.sp.v);
@@ -435,6 +464,13 @@ int main(int argc, char **argv)
 		const float p99 = offs[(size_t)(0.99 * (offs.size() - 1))];
 		check((float)m_locked / m_n > 0.97f, "presenter kept (locked or coasting)", (float)m_locked / m_n,
 		      "> 0.97");
+		// he is in view the whole minute: "lost sight of him" should hardly ever show (at the church, with
+		// looks of 0.4-0.9 s, it flickered on twice a second)
+		check((float)m_unsure / m_n < 0.03f, "\"lost sight of him\" while he is in view (share of the minute)",
+		      (float)m_unsure / m_n, "< 0.03");
+		// stands, walks, stands, walks back, a step: about 3 changes for each of the 4 moves
+		check(m_status_changes <= 14, "changes of what the dock shows in the minute", (float)m_status_changes,
+		      "<= 14");
 		framing(tt > 0 && tw / tt >= 0.50, "share of the camera's travel while he moves", tt > 0 ? tw / tt : 0,
 			">= 0.50");
 		// what an operator does in each part of this minute

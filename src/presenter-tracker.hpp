@@ -40,8 +40,9 @@ public:
 	};
 
 	// settings
-	float conf_new = 0.45f;  // confidence needed to start a track
-	float conf_keep = 0.20f; // confidence that is enough to continue a track
+	float conf_new = 0.45f; // confidence needed to start a track
+	float conf_keep =
+		0.30f; // confidence that is enough to continue a track (0.15 to 0.29 were furniture in the logs)
 	float lock_hold = 10.0f; // s. Automatic mode: how long a lost presenter keeps the lock
 	float coast_time = 1.0f; // s. How long to keep predicting without a detection
 	int confirm_hits = 3;    // detections in a row before a person counts

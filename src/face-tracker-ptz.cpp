@@ -1302,7 +1302,11 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			// Learn how strongly the head really answers. The speed settings assume a calibrated head; if
 			// it turns out faster or slower, the commands are scaled so the camera still behaves the same.
 			s->zone_cmd_lag[i] += (s->zone_cmd[i] - s->zone_cmd_lag[i]) * std::min(1.0f, second / 0.45f);
-			if (measured && std::abs(s->zone_cmd_lag[i]) > 0.03f * size &&
+			// Only for turning. Up and down the moves are short and small, the measurement was rough (0.5 to
+			// 0.7 in the logs, which doubled every tilt command), so tilt keeps the designed strength.
+			if (i == 1)
+				s->zone_gain[1] = 1.0f;
+			if (i == 0 && measured && std::abs(s->zone_cmd_lag[i]) > 0.03f * size &&
 			    std::abs(v_camera) > 0.02f * size) {
 				float g = v_camera / (K * s->zone_cmd_lag[i]);
 				// learned within bounds and slowly: on a PC with slow looks the comparison is rough, and an
@@ -1340,7 +1344,12 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			//    at once, and so does being far out.
 			// 3. The speed asked of the head eases in and out by itself (a critically damped follower), so
 			//    starts, stops and reversals are curves, never steps.
-			const float w_cmd = s->zone_strength < 0.8f ? 7.0f : s->zone_strength > 1.3f ? 14.0f : 10.0f;
+			// Up and down is the calm axis: a speaker's height in the picture changes little, and a camera that
+			// nods is far more disturbing than one that turns. Tilt eases at 60 % of the turning rate.
+			const float w_cmd = (s->zone_strength < 0.8f   ? 7.0f
+					     : s->zone_strength > 1.3f ? 14.0f
+								       : 10.0f) *
+					    (i == 1 ? 0.6f : 1.0f);
 			// how long to wait outside the box before following: a calm camera rides out a lean, a firm one
 			// goes almost at once
 			const float dwell = s->zone_strength < 0.8f ? 1.0f : s->zone_strength > 1.3f ? 0.3f : 0.6f;
@@ -1441,6 +1450,15 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				const float vv = std::abs(v) > 0.02f * size ? v - (v > 0 ? 0.02f : -0.02f) * size
 									    : 0.0f;
 				tgt = pull * xf + ff * ff_keep * vv;
+				if (i == 1) {
+					// tilt: half the pull, no travelling with the person; and with Whole person it acts
+					// only on the head found by the body pose - the top of the body box jumps when an arm
+					// goes up or the box is cut by the picture edge, and the camera used to follow that
+					tgt = 0.5f * pull * xf;
+					if (s->ftm->detector_engine == face_tracker_manager::engine_person &&
+					    s->ftm->pose_on && !s->ftm->pose_known)
+						tgt = 0.0f;
+				}
 				const float cmd_max = 0.6f * size;
 				tgt = std::max(-cmd_max, std::min(cmd_max, tgt));
 			}

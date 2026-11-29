@@ -327,6 +327,21 @@ inline void face_tracker_manager::stage_to_detector()
 				presenter.lock_hold = lock_hold;
 				presenter.manual = follow_manual;
 				presenter.update(persons, presenter_det_time);
+				// How old the tracker's knowledge is on average: the age of this look now, plus half the
+				// time until the next one. The camera's movement is tuned to this (a slow PC gets a
+				// slower, steadier camera instead of an overshooting one).
+				{
+					const double now_s = (double)os_gettime_ns() * 1e-9;
+					const float age = (float)(now_s - presenter_det_time);
+					const float period = look_last_s > 0.0 ? (float)(now_s - look_last_s) : age;
+					look_last_s = now_s;
+					if (age > 0.0f && age < 3.0f && period < 3.0f) {
+						const float l = age + 0.5f * period;
+						look_latency = look_latency <= 0.0f
+								       ? l
+								       : look_latency + 0.1f * (l - look_latency);
+					}
+				}
 				float bx, by;
 				camera_speed_known = d->get_background_speed(bx, by);
 				camera_vx = camera_speed_known ? -bx

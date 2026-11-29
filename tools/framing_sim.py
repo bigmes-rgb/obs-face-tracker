@@ -29,10 +29,10 @@ class Old:   # the law in build 23: hysteresis, proportional, speed numbers
         pull=s.pull*(1.6 if abs(x)>0.3 else 1)
         return float(np.clip(pull*x+s.ff*s.zv,-0.6,0.6))
 class New:   # operator model
-    def __init__(s,zone=0.10,pull=1.0,ff=1.0,person=True,w=10.0,tau=0.06,dwell=0.6,look=0.8,twalk=0.3,catch=2.0):
-        s.twalk=twalk;s.catch=catch
+    def __init__(s,zone=0.10,pull=1.0,ff=1.0,person=True,w=10.0,tau=0.06,dwell=0.6,look=0.8,twalk=0.3,catch=2.0,safe=False,kT=0.35):
+        s.twalk=twalk;s.catch=catch;s._safe=safe;s.kT=kT
         s.zone=zone;s.pull=pull;s.ff=ff;s.person=person;s.w=w;s.tau=tau;s.dwell=dwell;s.look=look
-        s.xf=0;s.xd=0;s.zv=0;s.out=0;s.moving=False;s.u=0;s.ud=0;s.walk=0;s.vwalk=0.10
+        s.xf=0;s.xd=0;s.zv=0;s.out=0;s.moving=False;s.u=0;s.ud=0;s.walk=0;s.vwalk=0.10;s.latency=0.14;s.safe=s._safe
     def step(s,x,v_subj,dt):
         wf=2.0/s.tau; a=wf*wf*(x-s.xf)-2*wf*s.xd; s.xd+=a*dt; s.xf+=s.xd*dt       # error, smoothed twice over
         s.zv+= (v_subj-s.zv)*min(1,dt/0.3) if s.person else -s.zv
@@ -46,15 +46,21 @@ class New:   # operator model
         tgt=0.0
         if s.moving:
             pull=s.pull*(1.6 if ax>0.3 else 1)
+            ffk=1.0
+            if s.safe:                                                              # slow looks: the loop must be slower than what it sees
+                T=s.latency+0.30; pull=min(pull,s.kT/T); ffk=min(1.0,max(0.0,(0.45-s.latency)/0.25))
             if s.xf*s.zv>0 and abs(s.zv)>0.06: pull*=s.catch                          # walking away from the middle: catch up briskly
             zv=np.sign(s.zv)*max(0,abs(s.zv)-0.02)                                  # speed, less the flicker of a standing person
-            tgt=float(np.clip(pull*s.xf+s.ff*zv,-0.6,0.6))
+            tgt=float(np.clip(pull*s.xf+s.ff*ffk*zv,-0.6,0.6))
         acc=s.w*s.w*(tgt-s.u)-2*s.w*s.ud; s.ud+=acc*dt; s.u+=s.ud*dt               # the command itself eases in and out
         return s.u
-def run(ctl,scen,fine,gain=1.0,person=True,T=60,noise=0.004,seed=1,adapt=True):
+def run(ctl,scen,fine,gain=1.0,person=True,T=60,noise=0.004,seed=1,adapt=True,det=None,lat_=None,gmin=0.2,gmax=5.0):
     dt=1/60.; t,p=scenario(scen,T,dt); rng=np.random.default_rng(seed)
     cam=0.0; rate=0.0; rd=0.0; wh=9.5                       # head: eases to the asked speed (tracking smoothness 0.5 s)
     det_dt=0.1 if person else 1/12.; lat=0.09 if person else 0.12
+    if det: det_dt=det
+    if lat_: lat=lat_
+    if hasattr(ctl,'latency'): ctl.latency=lat+det_dt/2
     hist=[]; camh=[]; xm=0.0; vm=0.0; ego=0.0; last_det=-1; prev=None; out=[]; g=1.0; ulag=0.0
     for i,ti in enumerate(t):
         hist.append(p[i]-cam); camh.append(cam)
@@ -68,7 +74,7 @@ def run(ctl,scen,fine,gain=1.0,person=True,T=60,noise=0.004,seed=1,adapt=True):
         u=ctl.step(x,(vm+ego) if person else 0.0,dt)
         if person and adapt:                                    # learn how strongly the head answers
             ulag+=(u-ulag)*min(1,dt/0.45)
-            if abs(ulag)>0.03 and abs(ego)>0.02: g+=(float(np.clip(ego/ulag,0.2,5))-g)*min(1,dt/1.5)
+            if abs(ulag)>0.03 and abs(ego)>0.02: g+=(float(np.clip(ego/ulag,gmin,gmax))-g)*min(1,dt/1.5)
         cmd=u/g
         if fine: asked=cmd
         else:

@@ -1250,15 +1250,16 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				blog(LOG_INFO,
 				     "X70-STATS secs=%.0f seen=%.0f%% lost=%d lost_edge=%d lost_fast=%d gone_max=%.1f "
 				     "chased=%d off_avg=%.1f%% off_max=%.0f%% v_max=%.0f%%/s moving=%.0f%% cmd_max=%.0f%% "
-				     "people_max=%d pose=%.0f%% gain_pan=%.2f gain_tilt=%.2f cam_measured=%d zone=%.0f%% "
+				     "people_max=%d pose=%.0f%% gain_pan=%.2f gain_tilt=%.2f cam_measured=%d look_age_ms=%.0f zone=%.0f%% "
 				     "strength=%.1f antic=%.1f pursuit=%.0f lead=%.0f%%",
 				     st.t, 100.0f * st.t_seen / st.t, st.lost, st.lost_edge, st.lost_fast, st.gone_max,
 				     st.chased, st.t_seen > 0 ? 100.0f * st.off_sum / st.t_seen : 0.0f,
 				     100.0f * st.off_max, 100.0f * st.v_max, 100.0f * st.t_moving / st.t,
 				     100.0f * st.cmd_max, st.people_max,
 				     st.t_seen > 0 ? 100.0f * st.t_pose / st.t_seen : 0.0f, s->zone_gain[0],
-				     s->zone_gain[1], (int)s->ftm->camera_speed_known, 200.0f * s->zone_x,
-				     s->zone_strength, s->zone_anticipation, s->pursuit_s, 100.0f * s->lead_frac);
+				     s->zone_gain[1], (int)s->ftm->camera_speed_known, 1000.0f * s->ftm->look_latency,
+				     200.0f * s->zone_x, s->zone_strength, s->zone_anticipation, s->pursuit_s,
+				     100.0f * s->lead_frac);
 			const float gone = st.gone;
 			st = face_tracker_ptz::stats_s();
 			st.gone = gone;
@@ -1304,8 +1305,10 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 			if (measured && std::abs(s->zone_cmd_lag[i]) > 0.03f * size &&
 			    std::abs(v_camera) > 0.02f * size) {
 				float g = v_camera / (K * s->zone_cmd_lag[i]);
-				g = std::max(0.2f, std::min(5.0f, g));
-				s->zone_gain[i] += (g - s->zone_gain[i]) * std::min(1.0f, second / 1.5f);
+				// learned within bounds and slowly: on a PC with slow looks the comparison is rough, and an
+				// estimate that ran away (0.2 was seen) multiplied every command by five
+				g = std::max(0.5f, std::min(2.0f, g));
+				s->zone_gain[i] += (g - s->zone_gain[i]) * std::min(1.0f, second / 3.0f);
 			}
 
 			const float v_walk = 0.06f * size, v_still = 0.02f * size;
@@ -1422,11 +1425,22 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				float pull = s->zone_strength;
 				if (ax > 0.3f * size)
 					pull *= 1.6f;
+				// The camera may not act faster than it can see. With looks that are old (a busy PC: a
+				// quarter of a second per look was measured) a firm pull overshoots and the camera swings
+				// back and forth across the stage. So the pull is capped by the age of the knowledge, and
+				// travelling with the person is faded out as that age grows. With fast looks the cap is
+				// about 0.8, a little under Normal; with a quarter-second look it is about 0.5.
+				float ff_keep = 1.0f;
+				{
+					const float lat = s->ftm->look_latency > 0.0f ? s->ftm->look_latency : 0.15f;
+					pull = std::min(pull, 0.35f / (lat + 0.30f));
+					ff_keep = std::max(0.0f, std::min(1.0f, (0.45f - lat) / 0.25f));
+				}
 				// their speed, less the flicker a standing person shows
 				const float v = s->zone_v[i];
 				const float vv = std::abs(v) > 0.02f * size ? v - (v > 0 ? 0.02f : -0.02f) * size
 									    : 0.0f;
-				tgt = pull * xf + ff * vv;
+				tgt = pull * xf + ff * ff_keep * vv;
 				const float cmd_max = 0.6f * size;
 				tgt = std::max(-cmd_max, std::min(cmd_max, tgt));
 			}

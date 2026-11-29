@@ -4,6 +4,7 @@
 #include "../src/x70-calibration.hpp"
 #include "../src/x70-global-motion.hpp"
 #include "../src/x70-motion-profile.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

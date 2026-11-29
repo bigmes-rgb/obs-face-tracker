@@ -12,6 +12,7 @@
 //   test-x70-v2 <folder for the session log>
 #include "../src/x70-v2.hpp"
 #include "../src/x70-motion-profile.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

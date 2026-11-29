@@ -912,6 +912,14 @@ static obs_properties_t *ftptz_properties(void *data)
 					"camera then frames the real head, so a raised arm or a lean does not move "
 					"the shot, and leaves a little room on the side the person is facing. Costs "
 					"about 10 ms per look. Turn off only if OBS reports overload."));
+		obs_property_t *pf = obs_properties_add_bool(
+			pp, "follow_frames", obs_module_text("Follow the presenter on every frame (faster response)"));
+		obs_property_set_long_description(
+			pf, obs_module_text("A very small tracker (NanoTrack) follows the presenter on every frame "
+					    "between the detector's looks, so the camera knows where they are now "
+					    "instead of a quarter to half a second ago. The detector still checks, a "
+					    "few times a second, that it is on the right person. Costs a few ms a "
+					    "frame. Turn off only if OBS reports overload."));
 		obs_properties_add_bool(pp, "debug_faces", "Show the coloured boxes in this window");
 		obs_property_t *pr = obs_properties_add_button(
 			pp, "ftptz_record", obs_module_text("Record 5 minutes for analysis (press again to stop)"),
@@ -1232,6 +1240,8 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 		const bool held_now = hs0 == 1 || hs0 == 2 || hs0 == 4 || hs0 == 5 || s->notlive_left > 0.0f;
 		if (held_now)
 			st.t_held += second;
+		if (s->ftm->presenter.following())
+			st.t_follow += second;
 		if (s->face_found && held_now) {
 			st.t_seen += second; // seen, but the head was not ours to move: not counted as framing
 			st.t_seen_held += second;
@@ -1270,7 +1280,8 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				     "X70-STATS secs=%.0f seen=%.0f%% lost=%d lost_edge=%d lost_fast=%d gone_max=%.1f "
 				     "chased=%d off_avg=%.1f%% off_max=%.0f%% v_max=%.0f%%/s moving=%.0f%% cmd_max=%.0f%% "
 				     "people_max=%d pose=%.0f%% gain_pan=%.2f gain_tilt=%.2f cam_measured=%d look_age_ms=%.0f zone=%.0f%% "
-				     "strength=%.1f antic=%.1f pursuit=%.0f lead=%.0f%% held=%.0f%% notlive=%d",
+				     "strength=%.1f antic=%.1f pursuit=%.0f lead=%.0f%% held=%.0f%% notlive=%d follow=%.0f%% "
+				     "fol_n=%d fol_ms=%.1f fol_starts=%d fol_rejects=%d det_age_ms=%.0f",
 				     st.t, 100.0f * st.t_seen / st.t, st.lost, st.lost_edge, st.lost_fast, st.gone_max,
 				     st.chased,
 				     st.t_seen - st.t_seen_held > 0 ? 100.0f * st.off_sum / (st.t_seen - st.t_seen_held)
@@ -1280,10 +1291,17 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 				     st.t_seen > 0 ? 100.0f * st.t_pose / st.t_seen : 0.0f, s->zone_gain[0],
 				     s->zone_gain[1], (int)s->ftm->camera_speed_known, 1000.0f * s->ftm->look_latency,
 				     200.0f * s->zone_x, s->zone_strength, s->zone_anticipation, s->pursuit_s,
-				     100.0f * s->lead_frac, 100.0f * st.t_held / st.t, st.notlive);
+				     100.0f * s->lead_frac, 100.0f * st.t_held / st.t, st.notlive,
+				     100.0f * st.t_follow / st.t, s->ftm->follow_results,
+				     s->ftm->follow_results ? (float)s->ftm->follow_ms_sum / s->ftm->follow_results
+							    : 0.0f,
+				     s->ftm->presenter.follow_starts() - st.follow_starts0, s->ftm->follow_rejects,
+				     1000.0f * s->ftm->det_latency);
+			s->ftm->follow_results = s->ftm->follow_ms_sum = s->ftm->follow_rejects = 0;
 			const float gone = st.gone;
 			st = face_tracker_ptz::stats_s();
 			st.gone = gone;
+			st.follow_starts0 = s->ftm->presenter.follow_starts();
 		}
 	}
 	for (int i = 0; i < 3; i++) {
@@ -1323,7 +1341,13 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 					   std::min(1.0f, second / 0.2f);
 			const float v_camera = measured ? (i == 0 ? s->ftm->camera_vx : s->ftm->camera_vy)
 							: s->zone_rate[i];
-			s->zone_v[i] += (v_seen + v_camera - s->zone_v[i]) * std::min(1.0f, second / 0.25f);
+			// The person's own speed is their speed in the picture plus the camera's. While the follower gives the
+			// picture speed on every frame, the background measurement (from the looks, a quarter of a second
+			// apart and that old) would not match it in time; the camera's speed is then taken from what was
+			// asked of the head, which is current.
+			const bool fresh = s->ftm->presenter.following();
+			s->zone_v[i] += (v_seen + (fresh ? s->zone_rate[i] : v_camera) - s->zone_v[i]) *
+					std::min(1.0f, second / (fresh ? 0.12f : 0.25f));
 			if (s->ftm->detector_engine != face_tracker_manager::engine_person)
 				s->zone_v[i] = 0.0f; // the face detectors give no speed: plain zone framing
 
@@ -1718,7 +1742,7 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 		 "%.1f,%.1f,%.1f,%.1f,%d,%d,%d,%d,%d,%d,%.2f," // box, head, pose_known, head_off_top, facing
 		 "%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f," // cross .. walk_x
 		 "%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%.3f,%.3f,"         // speeds, want, cmd, gain
-		 "%.3f,%.3f,%d,%.2f,%d,%d,%.1f",
+		 "%.3f,%.3f,%d,%.2f,%d,%d,%.1f,%d,%.3f",
 		 now, second, s->known_width, s->known_height, s->ftm->look_count, (float)(now - s->ftm->look_last_s),
 		 s->ftm->look_latency, (int)s->face_found, state, people, (int)s->ftm->follow_manual, bx0, by0, bx1,
 		 by1, hr.x0, hr.y0, hr.x1, hr.y1, (int)s->ftm->pose_known, (int)s->ftm->head_off_top,
@@ -1729,7 +1753,8 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 		 s->zone_u[0], s->zone_u[1], s->zone_cmd[0], s->zone_cmd[1], s->zone_gain[0], s->zone_gain[1],
 		 s->u_linear[0], s->u_linear[1], (int)fine, s->zone_pursuit_left,
 		 s->ftm->dev ? s->ftm->dev->head_state(0) : -1, s->ftm->dev ? s->ftm->dev->head_state(1) : -1,
-		 s->notlive_left);
+		 s->notlive_left, (int)s->ftm->presenter.following(),
+		 s->ftm->follow_last_t > 0.0 ? (float)(now - s->ftm->follow_last_t) : -1.0f);
 	rec.tick_line(l);
 }
 
@@ -1991,9 +2016,14 @@ static struct obs_source_frame *ftptz_filter_video(void *data, struct obs_source
 	// Analyzing every video frame is the main CPU cost of this filter and a pan/tilt head cannot use
 	// position updates that fast. Skip all per-frame work (scaling, copying, tracking) until the next
 	// analysis is due. The control loop keeps running every tick on the latest tracking result.
-	if (s->track_interval_ns) {
+	uint64_t interval = s->track_interval_ns;
+	// the follower works on every frame it can get, up to 30 a second
+	if (s->ftm->follow && s->ftm->follow_on && s->ftm->presenter.following() &&
+	    (!interval || interval > 33333333ULL))
+		interval = 33333333ULL;
+	if (interval) {
 		uint64_t now = os_gettime_ns();
-		if (now - s->last_stage_ns < s->track_interval_ns - s->track_interval_ns / 8)
+		if (now - s->last_stage_ns < interval - interval / 8)
 			return frame;
 		s->last_stage_ns = now;
 	}

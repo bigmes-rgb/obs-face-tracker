@@ -5,6 +5,7 @@
 #include "face-tracker-base.h"
 #include "presenter-tracker.hpp"
 #include "flight-recorder.hpp"
+#include "follower-thread.hpp"
 
 class face_tracker_manager {
 public:
@@ -67,7 +68,17 @@ public: // properties
 	int look_count = 0;                             // looks taken since the plugin started
 	float look_latency = 0.0f; // how old the knowledge of where the person is, on average, s (0 = not measured)
 	double look_last_s = 0.0;
-	bool pose_on = true;       // find the presenter's head, shoulders and limbs
+	bool pose_on = true; // find the presenter's head, shoulders and limbs
+	// The follower: NanoTrack on every frame between looks, so the camera knows where the presenter is now.
+	bool follow_on = true;
+	follower_thread *follow = nullptr;
+	std::shared_ptr<texture_object> det_tex; // the picture now (or last) in the detector, to start the follower on
+	double det_tex_t = 0.0;
+	const texture_object *follow_offered = nullptr;
+	double follow_last_t = 0.0;                                    // picture time of the follower's latest result
+	float follow_latency = 0.0f;                                   // how old its knowledge is on average, s
+	float det_latency = 0.0f;                                      // the same for the detector's looks
+	int follow_results = 0, follow_ms_sum = 0, follow_rejects = 0; // since the last minute line
 	bool head_off_top = false; // the body runs off the top of the picture: the head is at the edge or out of sight
 	bool pose_known = false;   // the framing point comes from the body pose right now
 	float presenter_head = 0.0f;              // size of the presenter's head, px
@@ -120,6 +131,7 @@ private:
 	void attenuate_tracker();
 	void copy_detector_to_tracker();
 	void stage_to_detector();
+	void stage_to_follower();
 	int stage_surface_to_tracker(struct tracker_inst_s &t);
 	void stage_to_trackers();
 };

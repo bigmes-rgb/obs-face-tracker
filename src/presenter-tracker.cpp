@@ -14,8 +14,11 @@ static const float MEAS = 0.03f; // detector box noise, body heights
 // Noise of the shoulder/hip middle from the pose model, body heights. Measured on service footage: 0.007 against
 // 0.010 for the box centre; 0.03 gave the best balance of steadiness and response (tools/core_compare.py).
 static const float CORE_MEAS = 0.03f;
-static const float CORE_KEEP = 0.6f; // s. The core stands for the body this long after it was last measured
-static const float FORGET = 1.5f;    // s. Other people are forgotten this long after they were last seen
+static const float CORE_KEEP = 0.6f;  // s. The core stands for the body this long after it was last measured
+static const float FOL_MEAS = 0.015f; // follower box noise, body heights (0.3-0.4 % of the width on service footage)
+static const float FOL_JUMP = 0.35f;  // body heights: a follower result this far from the prediction is a jump
+static const double FOL_HIST = 2.0;   // s of follower boxes kept, to compare with the older pictures of looks
+static const float FORGET = 1.5f;     // s. Other people are forgotten this long after they were last seen
 // Clothing colours, 0 = nothing in common, 1 = identical. Measured on stage footage: the same person scores 0.68 or
 // more against their running average, other people 0.4 or less.
 static const float SIM_SAME = 0.6f;     // this similar: the same person (used to take a lost presenter back)
@@ -28,6 +31,8 @@ void presenter_tracker::reset()
 	presenter_id = 0;
 	lost_reported = false;
 	have_request = false;
+	look_found = false;
+	fol_bad = fol_stop = false;
 	req_x = req_y = 0.0f;
 }
 
@@ -123,6 +128,11 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.t_core = 0.0;
 	tr.hip_off = 0.0f;
 	tr.has_hip_off = false;
+	tr.fol = false;
+	tr.t_fol = 0.0;
+	tr.off_cx = tr.off_top = tr.off_core = 0.0f;
+	tr.off_ok = tr.core_off_ok = false;
+	tr.disagree = 0;
 	ax_init(tr.core, (d.x0 + d.x1) * 0.5f, MEAS * tr.h);
 	tr.hands_up = false;
 	if (d.has_sig) {
@@ -152,6 +162,7 @@ void presenter_tracker::request_lock(float x, float y)
 
 void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 {
+	look_found = false;
 	// 1. move every track forward to the time of this picture
 	for (size_t i = 0; i < tracks.size(); i++) {
 		track_s &tr = tracks[i];
@@ -159,6 +170,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		if (dt > 0.0f) {
 			if (dt > 1.0f)
 				dt = 1.0f;
+			if (tr.fol && t - tr.t_fol > 0.5) // the follower has gone quiet: back to the detector alone
+				tr.fol = false;
 			// a track that has not been seen for a while stops where it is
 			if (t - tr.t_seen > coast_time)
 				tr.cx.v = tr.top.v = 0.0f;
@@ -185,10 +198,20 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	std::vector<pair_s> pairs;
 	for (size_t ti = 0; ti < tracks.size(); ti++) {
 		const track_s &tr = tracks[ti];
-		const float since = (float)(t - tr.t_seen);
+		const float since = std::max(0.0f, (float)(t - tr.t_seen));
 		const float gate = std::min(GATE_MAX, GATE_STILL + GATE_SPEED * since);
-		const float px0 = tr.cx.p - tr.w * 0.5f, px1 = tr.cx.p + tr.w * 0.5f;
-		const float py0 = tr.top.p, py1 = tr.top.p + tr.h;
+		// where this person was when this picture was taken: for a followed presenter the follower knows (its
+		// state is already newer than the picture)
+		float rcx = tr.cx.p, rtop = tr.top.p;
+		if (tr.fol && tr.off_ok) {
+			float fcx, ftop;
+			if (fol_at(tr, t, fcx, ftop)) {
+				rcx = fcx + tr.off_cx;
+				rtop = ftop + tr.off_top;
+			}
+		}
+		const float px0 = rcx - tr.w * 0.5f, px1 = rcx + tr.w * 0.5f;
+		const float py0 = rtop, py1 = rtop + tr.h;
 		for (size_t di = 0; di < dets.size(); di++) {
 			const pt_det &d = dets[di];
 			if (d.score < conf_keep)
@@ -196,8 +219,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const float dh = d.y1 - d.y0, dw = d.x1 - d.x0;
 			if (dh <= 1.0f || dw <= 1.0f)
 				continue;
-			const float ex = ((d.x0 + d.x1) * 0.5f - tr.cx.p) / tr.h;
-			const float ey = (d.y0 - tr.top.p) / tr.h;
+			const float ex = ((d.x0 + d.x1) * 0.5f - rcx) / tr.h;
+			const float ey = (d.y0 - rtop) / tr.h;
 			const float dist = sqrtf(ex * ex + ey * ey);
 			if (dist > gate)
 				continue;
@@ -226,11 +249,44 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		track_used[p.ti] = det_used[p.di] = 1;
 		track_s &tr = tracks[p.ti];
 		const pt_det &d = dets[p.di];
-		ax_update(tr.cx, (d.x0 + d.x1) * 0.5f, MEAS * tr.h);
-		ax_update(tr.top, d.y0, MEAS * tr.h);
+		const float dcx = (d.x0 + d.x1) * 0.5f;
+		// A followed presenter: the follower moves the track, and this look (of an older picture) teaches how its
+		// box sits on the person, and checks that it is still on them.
+		const bool by_follower = tr.fol && t <= tr.t_state;
+		float fcx = 0.0f, ftop = 0.0f;
+		const bool have_f = by_follower && fol_at(tr, t, fcx, ftop);
+		if (by_follower) {
+			if (have_f) {
+				if (tr.off_ok && fabsf(dcx - (fcx + tr.off_cx)) > 0.25f * tr.h)
+					tr.disagree++;
+				else
+					tr.disagree = 0;
+				if (!tr.off_ok) {
+					tr.off_cx = dcx - fcx;
+					tr.off_top = d.y0 - ftop;
+					tr.off_ok = true;
+				} else {
+					tr.off_cx += 0.3f * ((dcx - fcx) - tr.off_cx);
+					tr.off_top += 0.3f * ((d.y0 - ftop) - tr.off_top);
+				}
+			}
+			// clothing that is clearly not the presenter's: the follower has slid onto someone else
+			if (tr.id == presenter_id && tr.n_sig > 0 && p.sim < 0.45f)
+				fol_stop = true;
+		} else {
+			ax_update(tr.cx, dcx, MEAS * tr.h);
+			ax_update(tr.top, d.y0, MEAS * tr.h);
+		}
+		if (tr.id == presenter_id) {
+			look_found = true;
+			look_box[0] = d.x0;
+			look_box[1] = d.y0;
+			look_box[2] = d.x1;
+			look_box[3] = d.y1;
+		}
 		tr.w += 0.3f * ((d.x1 - d.x0) - tr.w);
 		tr.h += 0.3f * ((d.y1 - d.y0) - tr.h);
-		tr.t_seen = t;
+		tr.t_seen = std::max(tr.t_seen, t);
 		if (!tr.confirmed && ++tr.hits >= confirm_hits)
 			tr.confirmed = true;
 
@@ -265,13 +321,24 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						cx = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
 					}
 					if (cx > d.x0 && cx < d.x1) {
-						if (!tr.has_core) {
-							ax_init(tr.core, cx, CORE_MEAS * tr.h);
-							tr.has_core = true;
+						if (by_follower) {
+							if (have_f) {
+								const float o = cx - fcx;
+								tr.off_core =
+									tr.core_off_ok
+										? tr.off_core + 0.3f * (o - tr.off_core)
+										: o;
+								tr.core_off_ok = true;
+							}
 						} else {
-							ax_update(tr.core, cx, CORE_MEAS * tr.h);
+							if (!tr.has_core) {
+								ax_init(tr.core, cx, CORE_MEAS * tr.h);
+								tr.has_core = true;
+							} else {
+								ax_update(tr.core, cx, CORE_MEAS * tr.h);
+							}
+							tr.t_core = t;
 						}
-						tr.t_core = t;
 					}
 				}
 			}
@@ -391,6 +458,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			ax_init(pr->cx, (d.x0 + d.x1) * 0.5f, MEAS * pr->h);
 			ax_init(pr->top, d.y0, MEAS * pr->h);
 			pr->t_state = pr->t_seen = t;
+			pr->fol = false;
+			fol_stop = true;
+			look_found = true;
+			look_box[0] = d.x0;
+			look_box[1] = d.y0;
+			look_box[2] = d.x1;
+			look_box[3] = d.y1;
 		}
 	}
 
@@ -420,6 +494,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			pr->h = o.h;
 			pr->t_state = o.t_state;
 			pr->t_seen = o.t_seen;
+			pr->fol = false;
+			fol_stop = true;
 			tracks.erase(tracks.begin() + back);
 		}
 	}
@@ -618,4 +694,133 @@ std::string presenter_tracker::take_event()
 	std::string e;
 	e.swap(event);
 	return e;
+}
+
+// ---- follower
+
+bool presenter_tracker::fol_at(const track_s &tr, double t, float &cx, float &top)
+{
+	const auto &h = tr.fh;
+	if (h.empty() || t < h.front().t - 0.05 || t > h.back().t + 0.15)
+		return false;
+	if (t <= h.front().t) {
+		cx = h.front().cx;
+		top = h.front().top;
+		return true;
+	}
+	for (size_t i = 1; i < h.size(); i++) {
+		if (h[i].t >= t) {
+			const double a = (t - h[i - 1].t) / std::max(1e-6, h[i].t - h[i - 1].t);
+			cx = (float)(h[i - 1].cx + a * (h[i].cx - h[i - 1].cx));
+			top = (float)(h[i - 1].top + a * (h[i].top - h[i - 1].top));
+			return true;
+		}
+	}
+	cx = h.back().cx;
+	top = h.back().top;
+	return true;
+}
+
+bool presenter_tracker::follow_wanted(float &x0, float &y0, float &x1, float &y1) const
+{
+	const track_s *pr = presenter();
+	if (!pr || !pr->confirmed || !look_found)
+		return false;
+	if (pr->fol && !fol_bad && pr->disagree < 2)
+		return false;
+	x0 = look_box[0];
+	y0 = look_box[1];
+	x1 = look_box[2];
+	y1 = look_box[3];
+	return true;
+}
+
+void presenter_tracker::follow_started()
+{
+	track_s *pr = presenter();
+	if (!pr)
+		return;
+	// The follower starts on the look's box, so its box is that box: no offset to begin with. The body core sits
+	// where the track has it relative to that box.
+	pr->fol = true;
+	pr->fh.clear();
+	pr->t_fol = pr->t_state;
+	pr->off_cx = pr->off_top = 0.0f;
+	pr->off_ok = true;
+	pr->core_off_ok = pr->has_core;
+	pr->off_core = pr->has_core ? pr->core.p - (look_box[0] + look_box[2]) * 0.5f : 0.0f;
+	pr->disagree = 0;
+	fol_bad = false;
+	fol_stop = false;
+	n_follow_starts++;
+}
+
+bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, float y1, float score)
+{
+	track_s *pr = presenter();
+	if (!pr || !pr->fol)
+		return true;
+	if (t <= pr->t_state)
+		return true; // not newer than what is known: nothing to add
+	(void)y1;            // the height comes from the looks: the follower's box size drifts
+	if (score < 0.3f) {
+		fol_bad = true;
+		return false;
+	}
+	const float fcx = (x0 + x1) * 0.5f;
+	const float zc = fcx + pr->off_cx, zt = y0 + pr->off_top;
+	float dt = (float)(t - pr->t_state);
+	if (dt > 0.5f)
+		dt = 0.5f;
+	axis_s cx = pr->cx;
+	ax_predict(cx, dt, ACC * pr->h);
+	if (fabsf(zc - cx.p) > FOL_JUMP * pr->h) {
+		fol_bad = true; // a jump the person cannot have made: the next look puts it right
+		return false;
+	}
+	pr->cx = cx;
+	ax_predict(pr->top, dt, ACC * pr->h);
+	ax_update(pr->cx, zc, FOL_MEAS * pr->h);
+	ax_update(pr->top, zt, FOL_MEAS * pr->h);
+	if (pr->core_off_ok) {
+		if (!pr->has_core) {
+			ax_init(pr->core, fcx + pr->off_core, FOL_MEAS * pr->h);
+			pr->has_core = true;
+		} else {
+			ax_predict(pr->core, dt, ACC * pr->h);
+			ax_update(pr->core, fcx + pr->off_core, FOL_MEAS * pr->h);
+		}
+		pr->t_core = t;
+	}
+	pr->t_state = t;
+	pr->t_fol = t;
+	pr->fh.push_back({t, fcx, y0});
+	while (!pr->fh.empty() && t - pr->fh.front().t > FOL_HIST)
+		pr->fh.erase(pr->fh.begin());
+	return true;
+}
+
+void presenter_tracker::follow_reset()
+{
+	for (auto &tr : tracks)
+		tr.fol = false;
+	fol_bad = false;
+}
+
+bool presenter_tracker::following() const
+{
+	const track_s *pr = presenter();
+	return pr && pr->fol;
+}
+
+bool presenter_tracker::follow_stop_wanted()
+{
+	bool any = false;
+	for (const auto &tr : tracks)
+		any = any || tr.fol;
+	const bool r = fol_stop || (any && !presenter());
+	if (r)
+		follow_reset();
+	fol_stop = false;
+	return r;
 }

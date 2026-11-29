@@ -103,7 +103,7 @@ endif()
 
 if (WITH_NCNN)
 	include(cmake/ncnn.cmake)
-	set(PLUGIN_SOURCES ${PLUGIN_SOURCES} src/face-detector-person.cpp)
+	set(PLUGIN_SOURCES ${PLUGIN_SOURCES} src/face-detector-person.cpp src/body-follower.cpp src/follower-thread.cpp)
 	set(plugin_additional_libs ${plugin_additional_libs} ncnn)
 	add_definitions("-DWITH_NCNN")
 endif()

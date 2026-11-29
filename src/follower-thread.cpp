@@ -1,0 +1,211 @@
+#include <obs-module.h>
+#include <util/platform.h>
+#include <dlib/matrix.h>
+#include <dlib/pixel.h>
+#include "plugin-macros.generated.h"
+#include "follower-thread.hpp"
+#include "body-follower.hpp"
+#include "texture-object.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
+
+follower_thread::follower_thread()
+{
+	bf = new body_follower();
+	pthread_mutex_init(&mutex, NULL);
+	pthread_cond_init(&cond, NULL);
+	pthread_create(&thread, NULL, thread_main, this);
+}
+
+follower_thread::~follower_thread()
+{
+	pthread_mutex_lock(&mutex);
+	quit = true;
+	pthread_cond_signal(&cond);
+	pthread_mutex_unlock(&mutex);
+	pthread_join(thread, NULL);
+	pthread_cond_destroy(&cond);
+	pthread_mutex_destroy(&mutex);
+	delete bf;
+}
+
+void follower_thread::set_models(const std::string &bp, const std::string &bb, const std::string &hp,
+				 const std::string &hb)
+{
+	pthread_mutex_lock(&mutex);
+	if (model[0] != bp || model[1] != bb || model[2] != hp || model[3] != hb) {
+		model[0] = bp;
+		model[1] = bb;
+		model[2] = hp;
+		model[3] = hb;
+		model_changed = true;
+		pthread_cond_signal(&cond);
+	}
+	pthread_mutex_unlock(&mutex);
+}
+
+bool follower_thread::model_error()
+{
+	pthread_mutex_lock(&mutex);
+	const bool r = model_bad;
+	pthread_mutex_unlock(&mutex);
+	return r;
+}
+
+bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t)
+{
+	pthread_mutex_lock(&mutex);
+	const bool take = !busy && !frame_new;
+	if (take) {
+		frame = tex;
+		frame_t = t;
+		frame_new = true;
+		pthread_cond_signal(&cond);
+	}
+	pthread_mutex_unlock(&mutex);
+	return take;
+}
+
+void follower_thread::anchor(const std::shared_ptr<texture_object> &tex, double t, float x0, float y0, float x1,
+			     float y1)
+{
+	pthread_mutex_lock(&mutex);
+	anchor_tex = tex;
+	anchor_t = t;
+	anchor_box[0] = x0;
+	anchor_box[1] = y0;
+	anchor_box[2] = x1;
+	anchor_box[3] = y1;
+	anchor_new = true;
+	stop_req = false;
+	pthread_cond_signal(&cond);
+	pthread_mutex_unlock(&mutex);
+}
+
+void follower_thread::stop_following()
+{
+	pthread_mutex_lock(&mutex);
+	stop_req = true;
+	anchor_new = false;
+	is_following = false;
+	results.clear();
+	pthread_cond_signal(&cond);
+	pthread_mutex_unlock(&mutex);
+}
+
+bool follower_thread::following()
+{
+	pthread_mutex_lock(&mutex);
+	const bool r = is_following;
+	pthread_mutex_unlock(&mutex);
+	return r;
+}
+
+void follower_thread::take(std::vector<result_s> &out)
+{
+	pthread_mutex_lock(&mutex);
+	out.swap(results);
+	results.clear();
+	pthread_mutex_unlock(&mutex);
+}
+
+void *follower_thread::thread_main(void *p)
+{
+#ifdef _WIN32
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
+	setpriority(PRIO_PROCESS, 0, 10);
+#endif
+	os_set_thread_name("face-follow");
+	static_cast<follower_thread *>(p)->loop();
+	return NULL;
+}
+
+void follower_thread::loop()
+{
+	dlib::matrix<dlib::rgb_pixel> img;
+	pthread_mutex_lock(&mutex);
+	while (!quit) {
+		if (!model_changed && !anchor_new && !frame_new && !stop_req) {
+			pthread_cond_wait(&cond, &mutex);
+			continue;
+		}
+		if (model_changed) {
+			const std::string m0 = model[0], m1 = model[1], m2 = model[2], m3 = model[3];
+			model_changed = false;
+			busy = true;
+			pthread_mutex_unlock(&mutex);
+			blog(LOG_INFO, "follower: loading '%s'", m0.c_str());
+			const bool ok = bf->load(m0, m1, m2, m3);
+			if (!ok)
+				blog(LOG_ERROR,
+				     "follower: could not load the model files; following with the detector only");
+			pthread_mutex_lock(&mutex);
+			model_bad = !ok;
+			is_following = false;
+			busy = false;
+			continue;
+		}
+		if (stop_req) {
+			stop_req = false;
+			bf->stop();
+			is_following = false;
+			continue;
+		}
+		if (anchor_new) {
+			std::shared_ptr<texture_object> tex = anchor_tex;
+			anchor_tex.reset();
+			float b[4] = {anchor_box[0], anchor_box[1], anchor_box[2], anchor_box[3]};
+			anchor_new = false;
+			busy = true;
+			pthread_mutex_unlock(&mutex);
+			bool ok = false;
+			if (tex && bf->loaded() && tex->get_dlib_rgb_image(img) && img.size() > 0) {
+				const float s = tex->scale > 0 ? tex->scale : 1.0f;
+				bf->start((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
+					  (int)img.nc() * 3, b[0] / s, b[1] / s, b[2] / s, b[3] / s);
+				ok = bf->started();
+			}
+			pthread_mutex_lock(&mutex);
+			busy = false;
+			// a stop asked for while starting wins
+			is_following = ok && !stop_req;
+			continue;
+		}
+		if (frame_new) {
+			std::shared_ptr<texture_object> tex = frame;
+			const double t = frame_t;
+			frame.reset();
+			frame_new = false;
+			if (!is_following)
+				continue;
+			busy = true;
+			pthread_mutex_unlock(&mutex);
+			result_s r = {t, 0, 0, 0, 0, 0.0f, 0};
+			bool ok = false;
+			const uint64_t t0 = os_gettime_ns();
+			if (tex && tex->get_dlib_rgb_image(img) && img.size() > 0) {
+				const float s = tex->scale > 0 ? tex->scale : 1.0f;
+				ok = bf->follow((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
+						(int)img.nc() * 3, r.x0, r.y0, r.x1, r.y1, r.score);
+				r.x0 *= s;
+				r.y0 *= s;
+				r.x1 *= s;
+				r.y1 *= s;
+			}
+			r.ms = (int)((os_gettime_ns() - t0) / 1000000);
+			pthread_mutex_lock(&mutex);
+			busy = false;
+			// a new anchor or a stop arrived meanwhile: this result belongs to the old start
+			if (ok && is_following && !anchor_new && !stop_req) {
+				results.push_back(r);
+				if (results.size() > 64)
+					results.erase(results.begin());
+			}
+		}
+	}
+	pthread_mutex_unlock(&mutex);
+}

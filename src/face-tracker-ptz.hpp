@@ -106,8 +106,10 @@ struct face_tracker_ptz
 		int lost_edge = 0, lost_fast = 0; // lost near the side of the picture; lost while walking
 		float gone = 0, gone_max = 0;     // how long the current / the longest absence lasted
 		int people_max = 0;
-		float t_held = 0;      // the head did not obey: blocked, joystick in hand, motors off, preset
-		float t_seen_held = 0; // of t_seen, while held (not counted in how far off the framing was)
-		int notlive = 0;       // times the picture did not follow the head
+		float t_held = 0;       // the head did not obey: blocked, joystick in hand, motors off, preset
+		float t_seen_held = 0;  // of t_seen, while held (not counted in how far off the framing was)
+		int notlive = 0;        // times the picture did not follow the head
+		float t_follow = 0;     // the follower moved the presenter between looks
+		int follow_starts0 = 0; // the follower's start count when this minute began
 	} stats;
 };

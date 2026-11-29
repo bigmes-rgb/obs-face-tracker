@@ -78,6 +78,23 @@ public:
 	// True while a hand is held above the head (the box around the body is then taller than the person).
 	bool arms_up(double t) const;
 
+	// ---- The follower (a small tracker run on every frame between detector looks).
+	// After a look: should the follower be (re)started, and on which box (the presenter as found in that look's
+	// picture)? False when it is following well, or when there is nobody to follow.
+	bool follow_wanted(float &x0, float &y0, float &x1, float &y1) const;
+	// The follower was started on the box follow_wanted gave, in the picture of the last look.
+	void follow_started();
+	// One follower result: the presenter's box in the picture taken at time t. Returns false when it does not fit
+	// what is known (a jump), which makes follow_wanted ask for a restart at the next look.
+	bool follow_update(double t, float x0, float y0, float x1, float y1, float score);
+	// Stop using the follower (the presenter is driven by the detector alone again).
+	void follow_reset();
+	// True while the follower moves the presenter between looks.
+	bool following() const;
+	// Should the follower be stopped (nobody to follow, or it is on someone else)? Cleared when read.
+	bool follow_stop_wanted();
+	int follow_starts() const { return n_follow_starts; }
+
 	state_e state() const;
 	int people() const; // confirmed people in view
 	// One line for the log each time something worth knowing happened; empty otherwise.
@@ -118,6 +135,18 @@ private:
 		double t_core; // when the core was last measured
 		float hip_off; // hips' middle minus shoulders' middle, px (smoothed)
 		bool has_hip_off;
+		// follower
+		bool fol;     // positions between looks come from the follower
+		double t_fol; // its last result
+		struct fh_s
+		{
+			double t;
+			float cx, top;
+		};
+		std::vector<fh_s> fh; // its recent boxes (centre and top), to compare with looks of older pictures
+		float off_cx, off_top, off_core; // detector box centre / top and body core, less the follower's box
+		bool off_ok, core_off_ok;
+		int disagree; // looks in a row that put the presenter elsewhere than the follower
 		bool hands_up;
 	};
 	static void ax_init(axis_s &a, float p, float r);
@@ -127,6 +156,12 @@ private:
 	static float track_similarity(const track_s &tr, const pt_det &d);
 
 	std::vector<track_s> tracks;
+	// the presenter as found in the last look's picture (to start the follower on)
+	bool look_found = false;
+	float look_box[4] = {0, 0, 0, 0};
+	bool fol_bad = false, fol_stop = false;
+	int n_follow_starts = 0;
+	static bool fol_at(const track_s &tr, double t, float &cx, float &top);
 	int next_id;
 	int presenter_id; // 0 = nobody
 	bool lost_reported;

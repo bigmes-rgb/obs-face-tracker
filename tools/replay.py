@@ -18,6 +18,8 @@ def load(base):
         if len(p) < 13: continue
         info = dict(kv.split('=') for kv in p[12].split() if '=' in kv)
         d = dict(frame=int(p[0]), t=float(p[1]), det_ms=int(p[2]), pose_ms=int(p[3]), n=int(p[4]), i=int(p[5]), info=info)
+        if d['i'] == -2:   # a follower result (NanoTrack, every frame between looks), not a look
+            continue
         if d['i'] >= 0:
             d.update(box=[float(v) for v in p[6:10]], score=float(p[10]), kp=np.array([float(v) for v in p[13:13 + 51]]).reshape(17, 3) if p[11] == '1' and len(p) >= 64 else None)
         D.append(d)

@@ -23,6 +23,7 @@
 #define DIR_DLIB_LANDMARK "dlib_face_landmark_model"
 #define DIR_PERSON "person_model"
 #define DIR_POSE "pose_model"
+#define DIR_FOLLOW "follow_model"
 
 bool face_tracker_manager::person_engine_available()
 {
@@ -65,6 +66,9 @@ face_tracker_manager::~face_tracker_manager()
 		detect->stop();
 		delete detect;
 	}
+#ifdef WITH_NCNN
+	delete follow;
+#endif
 	bfree(landmark_detection_data);
 }
 
@@ -338,9 +342,27 @@ inline void face_tracker_manager::stage_to_detector()
 					look_last_s = now_s;
 					if (age > 0.0f && age < 3.0f && period < 3.0f) {
 						const float l = age + 0.5f * period;
-						look_latency = look_latency <= 0.0f
-								       ? l
-								       : look_latency + 0.1f * (l - look_latency);
+						det_latency = det_latency <= 0.0f
+								      ? l
+								      : det_latency + 0.1f * (l - det_latency);
+					}
+					// what the movement law is tuned to: the follower's age while it follows
+					look_latency = presenter.following() && follow_latency > 0.0f ? follow_latency
+												      : det_latency;
+				}
+				// The follower: started (again) on the presenter as found in this look's picture, stopped when
+				// there is nobody to follow or it has slid onto someone else.
+				if (follow) {
+					if (presenter.follow_stop_wanted())
+						follow->stop_following();
+					float fx0, fy0, fx1, fy1;
+					if (follow_on && det_tex && !follow->model_error() &&
+					    presenter.follow_wanted(fx0, fy0, fx1, fy1)) {
+						follow->anchor(det_tex, det_tex_t, fx0, fy0, fx1, fy1);
+						presenter.follow_started();
+					} else if (!follow_on && presenter.following()) {
+						presenter.follow_reset();
+						follow->stop_following();
 					}
 				}
 				float bx, by;
@@ -388,6 +410,8 @@ inline void face_tracker_manager::stage_to_detector()
 				bfree(fb);
 			}
 			presenter_det_time = (double)os_gettime_ns() * 1e-9;
+			det_tex = cvtex;
+			det_tex_t = presenter_det_time;
 			if (auto *d = dynamic_cast<face_detector_person *>(detect)) {
 				d->set_time(presenter_det_time);
 				d->set_recorder(&rec);
@@ -534,6 +558,42 @@ static inline void make_tracker_rects(std::vector<face_tracker_manager::tracker_
 		tracker_rects.resize(n);
 }
 
+// The follower's results go into the presenter track, then it gets the newest picture if it is free.
+void face_tracker_manager::stage_to_follower()
+{
+#ifdef WITH_NCNN
+	if (!follow || detector_engine != engine_person)
+		return;
+	std::vector<follower_thread::result_s> res;
+	follow->take(res);
+	const double now = (double)os_gettime_ns() * 1e-9;
+	for (const auto &r : res) {
+		if (!presenter.follow_update(r.t, r.x0, r.y0, r.x1, r.y1, r.score))
+			follow_rejects++;
+		follow_results++;
+		follow_ms_sum += r.ms;
+		const float period = follow_last_t > 0.0 ? (float)(r.t - follow_last_t) : 0.0f;
+		const float l = (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period));
+		follow_latency = follow_latency <= 0.0f ? l : follow_latency + 0.1f * (l - follow_latency);
+		follow_last_t = r.t;
+		// the recording keeps every follower result too (i = -2: a follower box, not a detection)
+		if (rec.on()) {
+			char line[200];
+			snprintf(line, sizeof(line), "-1,%.4f,%d,0,0,-2,%.1f,%.1f,%.1f,%.1f,%.3f,0,follower", r.t, r.ms,
+				 r.x0, r.y0, r.x1, r.y1, r.score);
+			rec.det_line(line);
+		}
+	}
+	if (presenter.following() && follow_latency > 0.0f)
+		look_latency = follow_latency;
+	if (!follow_on || !follow->following())
+		return;
+	auto cvtex = get_cvtex();
+	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, now))
+		follow_offered = cvtex.get();
+#endif
+}
+
 void face_tracker_manager::tick(float second)
 {
 	if (reset_requested) {
@@ -613,6 +673,7 @@ void face_tracker_manager::tick(float second)
 void face_tracker_manager::post_render()
 {
 	stage_to_detector();
+	stage_to_follower();
 	stage_to_trackers();
 }
 
@@ -647,6 +708,24 @@ static void update_detector(face_tracker_manager *ftm, enum face_tracker_manager
 	ftm->detector_engine = detector_engine;
 	ftm->presenter.reset();
 	ftm->reset_requested = true;
+#ifdef WITH_NCNN
+	delete ftm->follow;
+	ftm->follow = nullptr;
+	if (detector_engine == face_tracker_manager::engine_person) {
+		char *f[4] = {obs_module_file(DIR_FOLLOW "/nanotrack_backbone.param"),
+			      obs_module_file(DIR_FOLLOW "/nanotrack_backbone.bin"),
+			      obs_module_file(DIR_FOLLOW "/nanotrack_head.param"),
+			      obs_module_file(DIR_FOLLOW "/nanotrack_head.bin")};
+		if (f[0] && f[1] && f[2] && f[3]) {
+			ftm->follow = new follower_thread();
+			ftm->follow->set_models(f[0], f[1], f[2], f[3]);
+		} else {
+			blog(LOG_WARNING, "follower: model files not found; following with the detector only");
+		}
+		for (auto *x : f)
+			bfree(x);
+	}
+#endif
 
 	if (ftm->detect)
 		ftm->detect->start();
@@ -667,6 +746,7 @@ void face_tracker_manager::update(obs_data_t *settings)
 	person_model = obs_data_get_string(settings, "person_model");
 	follow_manual = strcmp(obs_data_get_string(settings, "follow_mode"), "manual") == 0;
 	pose_on = obs_data_get_bool(settings, "pose");
+	follow_on = obs_data_get_bool(settings, "follow_frames");
 	person_interval = (float)obs_data_get_double(settings, "person_interval");
 	if (person_interval < 0.05f)
 		person_interval = 0.05f;
@@ -791,6 +871,7 @@ void face_tracker_manager::get_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "person_model", "tiny");
 	obs_data_set_default_double(settings, "person_interval", 0.1);
 	obs_data_set_default_bool(settings, "pose", true);
+	obs_data_set_default_bool(settings, "follow_frames", true);
 	obs_data_set_default_string(settings, "follow_mode", "auto");
 	obs_data_set_default_bool(settings, "tracking_th_en", true);
 	obs_data_set_default_double(settings, "tracking_th_dB", -80.0);

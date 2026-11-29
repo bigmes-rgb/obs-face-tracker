@@ -1,3 +1,8 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // Windows headers (pulled in by ncnn) must not turn std::min and std::max into macros
+#endif
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <dlib/matrix.h>

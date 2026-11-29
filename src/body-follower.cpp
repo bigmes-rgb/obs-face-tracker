@@ -1,3 +1,8 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX // Windows headers (pulled in by ncnn) must not turn std::min and std::max into macros
+#endif
+#endif
 // NanoTrack follower; see body-follower.hpp. Tracking maths ported from the ncnn version of NanoTrack by
 // HonglinChu (https://github.com/HonglinChu/NanoTrack), Apache License 2.0.
 #include "body-follower.hpp"
@@ -6,20 +11,20 @@
 #include <cstring>
 
 namespace {
-const int EXEMPLAR = 127;   // side of the picture of the person as first seen, pixels of the network
-const int INSTANCE = 255;   // side of the search area in each new picture
-const int STRIDE = 16;      // one score per 16 pixels of the search area
-const int SCORE_SIZE = 16;  // 16 x 16 scores
-const float CONTEXT = 0.5f; // how much surrounding picture goes with the person
+const int kExemplar = 127;   // side of the picture of the person as first seen, pixels of the network
+const int kInstance = 255;   // side of the search area in each new picture
+const int kStride = 16;      // one score per 16 pixels of the search area
+const int kScoreSize = 16;   // 16 x 16 scores
+const float kContext = 0.5f; // how much surrounding picture goes with the person
 // NanoTrack V2 settings (configv2.yaml)
 #ifndef NT_PENALTY_K
 #define NT_PENALTY_K 0.150f
 #define NT_WINDOW_INFLUENCE 0.490f
 #define NT_LR 0.385f
 #endif
-const float PENALTY_K = NT_PENALTY_K;               // dislike for sudden changes of size and shape
-const float WINDOW_INFLUENCE = NT_WINDOW_INFLUENCE; // dislike for big jumps from where the person was
-const float LR = NT_LR;                             // how quickly the size follows the new box
+const float kPenaltyK = NT_PENALTY_K;               // dislike for sudden changes of size and shape
+const float kWindowInfluence = NT_WINDOW_INFLUENCE; // dislike for big jumps from where the person was
+const float kLr = NT_LR;                            // how quickly the size follows the new box
 
 inline float sigmoid(float x)
 {
@@ -44,17 +49,17 @@ bool body_follower::load(const std::string &bp, const std::string &bb, const std
 	ok = backbone.load_param(bp.c_str()) == 0 && backbone.load_model(bb.c_str()) == 0 &&
 	     head.load_param(hp.c_str()) == 0 && head.load_model(hb.c_str()) == 0;
 	running = false;
-	window.assign(SCORE_SIZE * SCORE_SIZE, 0.0f);
-	grid_x.assign(SCORE_SIZE * SCORE_SIZE, 0.0f);
-	grid_y.assign(SCORE_SIZE * SCORE_SIZE, 0.0f);
-	std::vector<float> han(SCORE_SIZE);
-	for (int i = 0; i < SCORE_SIZE; i++)
-		han[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265f * (float)i / (float)(SCORE_SIZE - 1));
-	for (int i = 0; i < SCORE_SIZE; i++)
-		for (int j = 0; j < SCORE_SIZE; j++) {
-			window[i * SCORE_SIZE + j] = han[i] * han[j];
-			grid_x[i * SCORE_SIZE + j] = (float)(j * STRIDE);
-			grid_y[i * SCORE_SIZE + j] = (float)(i * STRIDE);
+	window.assign(kScoreSize * kScoreSize, 0.0f);
+	grid_x.assign(kScoreSize * kScoreSize, 0.0f);
+	grid_y.assign(kScoreSize * kScoreSize, 0.0f);
+	std::vector<float> han(kScoreSize);
+	for (int i = 0; i < kScoreSize; i++)
+		han[i] = 0.5f - 0.5f * std::cos(2.0f * 3.14159265f * (float)i / (float)(kScoreSize - 1));
+	for (int i = 0; i < kScoreSize; i++)
+		for (int j = 0; j < kScoreSize; j++) {
+			window[i * kScoreSize + j] = han[i] * han[j];
+			grid_x[i * kScoreSize + j] = (float)(j * kStride);
+			grid_y[i * kScoreSize + j] = (float)(i * kStride);
 		}
 	return ok;
 }
@@ -121,9 +126,9 @@ void body_follower::start(const unsigned char *rgb, int w, int h, int stride, fl
 		}
 	for (int i = 0; i < 3; i++)
 		mean[i] = (unsigned char)(n ? sum[i] / n : 0);
-	const float wc = tw + CONTEXT * (tw + th), hc = th + CONTEXT * (tw + th);
+	const float wc = tw + kContext * (tw + th), hc = th + kContext * (tw + th);
 	const float s_z = std::round(std::sqrt(wc * hc));
-	ncnn::Mat z = crop(rgb, w, h, stride, cx, cy, s_z, EXEMPLAR);
+	ncnn::Mat z = crop(rgb, w, h, stride, cx, cy, s_z, kExemplar);
 	ncnn::Extractor ex = backbone.create_extractor();
 	ex.set_light_mode(true);
 	ex.input("input", z);
@@ -136,12 +141,12 @@ bool body_follower::follow(const unsigned char *rgb, int w, int h, int stride, f
 {
 	if (!ok || !running)
 		return false;
-	const float wc = tw + CONTEXT * (tw + th), hc = th + CONTEXT * (tw + th);
+	const float wc = tw + kContext * (tw + th), hc = th + kContext * (tw + th);
 	const float s_z = std::sqrt(wc * hc);
-	const float scale_z = (float)EXEMPLAR / s_z;
-	const float pad = (float)(INSTANCE - EXEMPLAR) * 0.5f / scale_z;
+	const float scale_z = (float)kExemplar / s_z;
+	const float pad = (float)(kInstance - kExemplar) * 0.5f / scale_z;
 	const float s_x = s_z + 2.0f * pad;
-	ncnn::Mat x = crop(rgb, w, h, stride, cx, cy, s_x, INSTANCE);
+	ncnn::Mat x = crop(rgb, w, h, stride, cx, cy, s_x, kInstance);
 
 	ncnn::Mat xf, cls, box;
 	{
@@ -159,7 +164,7 @@ bool body_follower::follow(const unsigned char *rgb, int w, int h, int stride, f
 		ex.extract("output2", box);
 	}
 	const int cols = cls.w, rows = cls.h, n = cols * rows;
-	if (cls.c < 2 || box.c < 4 || n != SCORE_SIZE * SCORE_SIZE)
+	if (cls.c < 2 || box.c < 4 || n != kScoreSize * kScoreSize)
 		return false;
 	const float *sc = cls.channel(1);
 	const float *b0 = box.channel(0), *b1 = box.channel(1), *b2 = box.channel(2), *b3 = box.channel(3);
@@ -178,8 +183,8 @@ bool body_follower::follow(const unsigned char *rgb, int w, int h, int stride, f
 		sch = std::max(sch, 1.0f / sch);
 		float rch = ratio0 / (pw / ph);
 		rch = std::max(rch, 1.0f / rch);
-		const float pen = std::exp(-(sch * rch - 1.0f) * PENALTY_K);
-		const float p = pen * s * (1.0f - WINDOW_INFLUENCE) + window[i] * WINDOW_INFLUENCE;
+		const float pen = std::exp(-(sch * rch - 1.0f) * kPenaltyK);
+		const float p = pen * s * (1.0f - kWindowInfluence) + window[i] * kWindowInfluence;
 		if (p > best_p) {
 			best_p = p;
 			best = i;
@@ -192,11 +197,11 @@ bool body_follower::follow(const unsigned char *rgb, int w, int h, int stride, f
 		}
 	}
 	(void)best;
-	const float dx = ((bx1 + bx2) * 0.5f - INSTANCE * 0.5f) / scale_z;
-	const float dy = ((by1 + by2) * 0.5f - INSTANCE * 0.5f) / scale_z;
+	const float dx = ((bx1 + bx2) * 0.5f - kInstance * 0.5f) / scale_z;
+	const float dy = ((by1 + by2) * 0.5f - kInstance * 0.5f) / scale_z;
 	const float pw = (bx2 - bx1) / scale_z, ph = (by2 - by1) / scale_z;
 	// as in NanoTrack: the size eases in at the square of this rate
-	const float lr0 = best_pen * best_s * LR, lr = lr0 * lr0;
+	const float lr0 = best_pen * best_s * kLr, lr = lr0 * lr0;
 	cx = std::max(0.0f, std::min((float)w, cx + dx));
 	cy = std::max(0.0f, std::min((float)h, cy + dy));
 	tw = std::max(10.0f, std::min((float)w, tw * (1.0f - lr) + pw * lr));

@@ -7,10 +7,12 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QPushButton>
+#include <QTimer>
 #include "plugin-macros.generated.h"
 #include "face-tracker-dock.hpp"
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
+#include "x70-status-card.hpp"
 
 #define SAVE_DATA_NAME "face-tracker-dock"
 #define OBJ_NAME_SUFFIX "_ft_dock"
@@ -200,6 +202,14 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	setAttribute(Qt::WA_DeleteOnClose);
 
 	mainLayout = new QVBoxLayout(this);
+
+	// ---- the status card (x70-status-card.hpp): what the X70 tracking is doing, in plain English
+	statusCard = new X70StatusCard(this);
+	statusCard->hide();
+	mainLayout->addWidget(statusCard);
+	statusTimer = new QTimer(this);
+	connect(statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
+	statusTimer->start(250);
 
 	targetSelector = new QComboBox(this);
 	init_target_selector(targetSelector);
@@ -410,6 +420,35 @@ void FTDock::updateState()
 		set_monitor(data->src_monitor, targetSelector->currentData().toList());
 
 	pthread_mutex_unlock(&data->mutex);
+}
+
+// The status card. Colours as on the head's phone pages and in the picture: green following, amber waiting (nothing
+// wrong), red needs fixing, grey off.
+void FTDock::updateStatus()
+{
+	if (!statusCard || !isVisible())
+		return;
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool ok = ph && proc_handler_call(ph, "get_x70_status", &cd);
+	const char *head = ok ? calldata_string(&cd, "headline") : nullptr;
+	if (!ok || !head || !*head) {
+		calldata_free(&cd);
+		statusCard->hide();
+		return;
+	}
+	const QString h = QString::fromUtf8(head);
+	const QString detail = QString::fromUtf8(calldata_string(&cd, "detail"));
+	const QString cal = QString::fromUtf8(calldata_string(&cd, "calibration"));
+	const int level = (int)calldata_int(&cd, "level");
+	const int progress = (int)calldata_int(&cd, "progress");
+	const int countdown = (int)calldata_int(&cd, "countdown");
+	calldata_free(&cd);
+
+	statusCard->show_status(h, detail, cal, level, progress, countdown);
+	statusCard->show();
 }
 
 void FTDock::updateWidget()

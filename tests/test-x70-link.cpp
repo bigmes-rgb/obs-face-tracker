@@ -46,6 +46,19 @@ int main(int argc, char **argv)
 	}
 	check(link->protocol() == 2, "protocol 2 detected", link->protocol(), "2");
 	link->set_profile(10.0f, 16.0f, 70.0f);
+	{ // the status for the head's phone pages ("Following him ->", calibrated, 13.1 degrees, 120 ms, 0.30 degrees)
+		ptz_backend::tracker_status ts;
+		ts.id = 11;
+		ts.level = 1;
+		ts.dir = 2;
+		ts.flags = 1 | 2 | 4 | 8;
+		ts.people = 1;
+		ts.width10 = 131;
+		ts.delay_ms = 120;
+		ts.play100 = 30;
+		link->set_tracker_status(ts);
+	}
+	check(link->link_up(), "the camera answers (link up)", link->link_up(), "1");
 	// script: still 0.5 s, pan +4 deg/s 1.5 s, still 1.2 s, tilt -2 deg/s 1.0 s, still 1.2 s
 	struct seg
 	{

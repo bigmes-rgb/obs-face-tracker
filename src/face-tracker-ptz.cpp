@@ -394,6 +394,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 
 static void cb_render_info(void *data, calldata_t *cd);
 static void cb_get_state(void *data, calldata_t *cd);
+static void cb_get_x70_status(void *data, calldata_t *cd);
 static void cb_set_state(void *data, calldata_t *cd);
 static const char *ftptz_signals[] = {"void state_changed()", NULL};
 static void emit_state_changed(struct face_tracker_ptz *);
@@ -437,6 +438,10 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	proc_handler_add(ph, "void render_info()", cb_render_info, s);
 	proc_handler_add(ph, "void get_state()", cb_get_state, s);
 	proc_handler_add(ph, "void set_state()", cb_set_state, s);
+	proc_handler_add(ph,
+			 "void get_x70_status(out string headline, out string detail, out string calibration, "
+			 "out int level, out int id, out int progress, out int countdown, out int dir)",
+			 cb_get_x70_status, s);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
 	signal_handler_add_array(sh, ftptz_signals);
@@ -702,7 +707,15 @@ static obs_properties_t *ftptz_properties(void *data)
 	{
 		obs_properties_t *pp = obs_properties_create();
 		obs_property_t *p;
-		const std::string status = s->v2 ? s->v2->status_text() : std::string();
+		std::string status;
+		if (s->v2) {
+			x70::status st;
+			std::string h, d, c;
+			s->v2->get_status(st, h, d, c);
+			status = h.empty() ? s->v2->status_text()
+					   : h + ". " + d + (c.empty() ? std::string() : " " + c) +
+						     " (as the window opened; the Face Tracker dock shows it live)";
+		}
 		p = obs_properties_add_text(pp, "x70_status", status.c_str(), OBS_TEXT_INFO);
 		obs_properties_add_button(pp, "x70_calibrate",
 					  obs_module_text("Calibrate now (moves a few degrees and back, about 10 s)"),
@@ -1055,8 +1068,15 @@ static obs_properties_t *ftptz_properties(void *data)
 			psl, obs_module_text("Ten rows a second while OBS runs with the X70 head, in \"X70 tracking "
 					     "recordings\\sessions\". The newest 40 are kept. tools/score_recording.py "
 					     "gives the tracking numbers for a whole service from it."));
-		obs_properties_add_bool(pp, "debug_always_show",
-					"Show them on the main OBS preview too (they are never recorded or streamed)");
+		obs_property_t *pda = obs_properties_add_bool(
+			pp, "debug_always_show",
+			obs_module_text("Also draw them while this camera is on air (they WILL show in the stream and "
+					"recordings)"));
+		obs_property_set_long_description(
+			pda,
+			obs_module_text("The boxes are drawn into this camera's picture. While it is on air that "
+					"picture is what goes out, so leave this off for services. The Face Tracker "
+					"dock shows them at any time without that."));
 #ifdef ENABLE_DEBUG_DATA
 		obs_properties_add_path(pp, "debug_data_tracker", "Save correlation tracker data to file",
 					OBS_PATH_FILE_SAVE, DEBUG_DATA_PATH_FILTER, NULL);
@@ -2214,8 +2234,166 @@ static void draw_box(float x0, float y0, float x1, float y1)
 	gs_render_stop(GS_LINESTRIP);
 }
 
+// ---- the overlay while the X70's new tracking drives: what it is doing, at a glance
+// Colours as everywhere else (the dock's banner, the head's pages): green following, amber waiting, red needs fixing.
+// The tolerance box stays yellow, as the settings call it; the camera's movement is a blue arrow.
+static const uint32_t OV_GOOD = 0xFF4CD08A, OV_ATTN = 0xFFFFB347, OV_BAD = 0xFFFF5D52, OV_LOST = 0xFF8E98A7;
+static const uint32_t OV_BOX = 0xB0FFD24A, OV_MOVE = 0xFF5CC8FF, OV_OTHER = 0x90B8C0CC, OV_SHADE = 0x70000000;
+
+static void ov_quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3)
+{
+	gs_render_start(false);
+	gs_vertex2f(x0, y0);
+	gs_vertex2f(x1, y1);
+	gs_vertex2f(x3, y3);
+	gs_vertex2f(x2, y2);
+	gs_render_stop(GS_TRISTRIP);
+}
+
+static void ov_line(float x0, float y0, float x1, float y1, float t)
+{
+	const float dx = x1 - x0, dy = y1 - y0, l = std::max(1e-3f, sqrtf(dx * dx + dy * dy));
+	const float nx = -dy / l * 0.5f * t, ny = dx / l * 0.5f * t;
+	ov_quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+}
+
+static void ov_tri(float x0, float y0, float x1, float y1, float x2, float y2)
+{
+	gs_render_start(false);
+	gs_vertex2f(x0, y0);
+	gs_vertex2f(x1, y1);
+	gs_vertex2f(x2, y2);
+	gs_render_stop(GS_TRIS);
+}
+
+static void ov_rect(float x0, float y0, float x1, float y1) // filled
+{
+	ov_quad(x0, y0, x1, y0, x1, y1, x0, y1);
+}
+
+static void ov_frame(float x0, float y0, float x1, float y1, float t) // outline, t thick, inside the edges
+{
+	ov_rect(x0, y0, x1, y0 + t);
+	ov_rect(x0, y1 - t, x1, y1);
+	ov_rect(x0, y0 + t, x0 + t, y1 - t);
+	ov_rect(x1 - t, y0 + t, x1, y1 - t);
+}
+
+static void ov_brackets(float x0, float y0, float x1, float y1, float t) // corners only, like a camera's AF frame
+{
+	const float c = 0.22f * std::min(x1 - x0, y1 - y0);
+	ov_rect(x0, y0, x0 + c, y0 + t);
+	ov_rect(x0, y0, x0 + t, y0 + c);
+	ov_rect(x1 - c, y0, x1, y0 + t);
+	ov_rect(x1 - t, y0, x1, y0 + c);
+	ov_rect(x0, y1 - t, x0 + c, y1);
+	ov_rect(x0, y1 - c, x0 + t, y1);
+	ov_rect(x1 - c, y1 - t, x1, y1);
+	ov_rect(x1 - t, y1 - c, x1, y1);
+}
+
+static void ov_color(gs_effect_t *effect, uint32_t argb)
+{
+	gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), argb);
+}
+
+static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
+{
+	const float W = (float)s->known_width, H = (float)s->known_height;
+	const float t = std::max(2.0f, W / 240.0f); // 8 px at 1080p: still a clear line in a small dock
+	x70::status st;
+	std::string h, d, c;
+	s->v2->get_status(st, h, d, c);
+	const x70v2_state::out_s &o = s->v2->out;
+	const x70v2_settings &set = s->v2->set;
+
+	// parts of the picture the tracker ignores (seats, sides): shaded
+	ov_color(effect, OV_SHADE);
+	const float cl = (float)s->ftm->detector_crop_l, cr = (float)s->ftm->detector_crop_r;
+	const float ct = (float)s->ftm->detector_crop_t, cb = (float)s->ftm->detector_crop_b;
+	if (ct > 0.0f)
+		ov_rect(0.0f, 0.0f, W, ct);
+	if (cb > 0.0f)
+		ov_rect(0.0f, H - cb, W, H);
+	if (cl > 0.0f)
+		ov_rect(0.0f, ct, cl, H - cb);
+	if (cr > 0.0f)
+		ov_rect(W - cr, ct, W, H - cb);
+
+	// the tolerance box: where his face may be without the camera moving
+	const float fx = set.frame_x * W, cw = set.comfort * W;
+	const float hy = set.head_y * H, ch = std::max(0.06f * H, 0.04f * H);
+	ov_color(effect, OV_BOX);
+	ov_frame(fx - cw, hy - ch, fx + cw, hy + ch, 0.5f * t);
+	ov_rect(fx - 2.0f * t, hy - 0.25f * t, fx + 2.0f * t, hy + 0.25f * t); // framing point: a small cross
+	ov_rect(fx - 0.25f * t, hy - 2.0f * t, fx + 0.25f * t, hy + 2.0f * t);
+
+	// everyone else the detector sees: thin grey
+	ov_color(effect, OV_OTHER);
+	float px0 = 0, py0 = 0, px1 = 0, py1 = 0;
+	const bool have = s->ftm->presenter.predict((double)os_gettime_ns() * 1e-9, px0, py0, px1, py1);
+	for (const auto &r : s->ftm->detect_rects) {
+		if (r.score < 0.3f)
+			continue;
+		const float rx0 = (float)r.x0, ry0 = (float)r.y0, rx1 = (float)r.x1, ry1 = (float)r.y1;
+		if (have && std::fabs(0.5f * (rx0 + rx1) - 0.5f * (px0 + px1)) < 0.25f * (px1 - px0))
+			continue; // that one is him
+		ov_frame(rx0, ry0, rx1, ry1, 0.35f * t);
+	}
+
+	// him: corner brackets in the state's colour
+	if (have) {
+		uint32_t col = OV_GOOD;
+		if (st.id == x70::st_coasting || st.level == x70::status_level::attention)
+			col = OV_ATTN;
+		if (st.id == x70::st_lost)
+			col = OV_LOST;
+		if (st.level == x70::status_level::problem)
+			col = OV_BAD;
+		ov_color(effect, col);
+		ov_brackets(px0, py0, px1, py1, t);
+	}
+
+	// the camera's movement: a blue arrow from the framing point, longer the faster it turns
+	const float wdeg = std::max(0.5f, s->v2->geom.width_deg());
+	const float v = o.cam_vpan; // degrees / s, + = right
+	if (o.active && std::fabs(v) > 0.02f * wdeg) {
+		const float len = std::min(0.3f * W, std::fabs(v) / wdeg * 0.6f * W);
+		const float sg = v > 0.0f ? 1.0f : -1.0f, y = hy + ch + 4.0f * t;
+		const float x1 = fx + sg * len;
+		ov_color(effect, OV_MOVE);
+		ov_line(fx, y, x1 - sg * 2.0f * t, y, 1.4f * t);
+		ov_tri(x1 + sg * 1.5f * t, y, x1 - sg * 3.0f * t, y - 3.0f * t, x1 - sg * 3.0f * t, y + 3.0f * t);
+	}
+
+	// not following right now: the whole picture edged in amber (waiting) or red (needs fixing), as broadcast
+	// auto-trackers highlight every state that is not "tracking"
+	if (st.level == x70::status_level::attention || st.level == x70::status_level::problem) {
+		ov_color(effect, st.level == x70::status_level::problem ? OV_BAD : OV_ATTN);
+		ov_frame(0.0f, 0.0f, W, H, 1.5f * t);
+		if (st.progress >= 0) { // calibrating: a bar along the bottom
+			ov_rect(1.5f * t, H - 4.5f * t, 1.5f * t + (W - 3.0f * t) * (float)st.progress / 100.0f,
+				H - 1.5f * t);
+		}
+	}
+}
+
 static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = false)
 {
+	if (!landmark_only && s->v2 && s->v2->out.active) {
+		// the new tracking drives: its own clear overlay (and the recording frame)
+		gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
+		while (gs_effect_loop(effect, "Solid")) {
+			draw_x70_overlay(s, effect);
+			if (s->ftm->rec.on()) {
+				gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), 0xFFFF0000);
+				const float W = (float)s->known_width, H = (float)s->known_height;
+				for (int k = 2; k < 14; k += 4)
+					draw_box((float)k, (float)k, W - (float)k, H - (float)k);
+			}
+		}
+		return;
+	}
 	bool draw_det = !landmark_only;
 	bool draw_trk = !landmark_only;
 	bool draw_lmk = true;
@@ -2265,8 +2443,8 @@ static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = fal
 			}
 		}
 #endif
-		if (s->ftm->rec.on()) { // recording: a red frame, three lines thick
-			gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), 0xFF0000FF);
+		if (s->ftm->rec.on()) { // recording: a red frame, three lines thick (colours are 0xAARRGGBB)
+			gs_effect_set_color(gs_effect_get_param_by_name(effect, "color"), 0xFFFF0000);
 			const float W = (float)s->known_width, H = (float)s->known_height;
 			for (int k = 2; k < 14; k += 4)
 				draw_box((float)k, (float)k, W - (float)k, H - (float)k);
@@ -2352,6 +2530,32 @@ static void cb_get_state(void *data, calldata_t *cd)
 {
 	auto *s = (struct face_tracker_ptz *)data;
 	calldata_set_bool(cd, "paused", s->is_paused);
+}
+
+// For the Face Tracker dock (UI thread): what the tracking is doing, in plain English (x70-status.hpp).
+static void cb_get_x70_status(void *data, calldata_t *cd)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	if (!s->v2)
+		return;
+	x70::status st;
+	std::string h, d, c;
+	s->v2->get_status(st, h, d, c);
+	if (!obs_source_enabled(s->context)) {
+		const std::string keep = c;
+		st = x70::status();
+		st.id = x70::st_off;
+		x70::status_words(st, h, d, c);
+		c = keep;
+	}
+	calldata_set_string(cd, "headline", h.c_str());
+	calldata_set_string(cd, "detail", d.c_str());
+	calldata_set_string(cd, "calibration", c.c_str());
+	calldata_set_int(cd, "level", (long long)st.level);
+	calldata_set_int(cd, "id", (long long)st.id);
+	calldata_set_int(cd, "progress", st.progress);
+	calldata_set_int(cd, "countdown", st.countdown);
+	calldata_set_int(cd, "dir", st.dir);
 }
 
 static void cb_set_state(void *data, calldata_t *cd)

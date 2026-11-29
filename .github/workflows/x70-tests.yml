@@ -36,16 +36,29 @@ jobs:
           for mode in v2 legacy; do
             port=$((5700 + RANDOM % 200))
             extra=""; [ "$mode" = legacy ] && extra="--legacy"
-            python3 tests/pretend-head.py --port $port $extra & HP=$!
+            python3 tests/pretend-head.py --port $port $extra --log head-$mode.log & HP=$!
             sleep 0.7
             ./test-x70-link $port $mode; rc=$?
             kill $HP || true
             [ $rc -eq 0 ] || exit $rc
           done
+          # the head received the tracker's status for its phone pages, exactly as sent
+          grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
+          echo "the status for the phone pages reached the head exactly as sent"
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"
-          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
           ./test-x70-v2 sessions
           ./test-x70-v2 sessions-detector detector-only
           python3 tools/score_recording.py sessions/*.csv
+      - name: The head's phone pages say exactly what the plugin says (every tracker status)
+        run: |
+          # the x70-head branch of the same name when there is one (a pair of pull requests), else its main
+          git clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" https://github.com/bigmes-rgb/x70-head.git head-src \
+            || git clone --depth 1 https://github.com/bigmes-rgb/x70-head.git head-src
+          if grep -q "function trkWords" head-src/x70_head/pages.h; then
+            python3 tools/check_status_words.py head-src/x70_head/pages.h
+          else
+            echo "this head firmware does not show the tracker's status yet: nothing to compare"
+          fi

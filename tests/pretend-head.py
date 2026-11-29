@@ -99,6 +99,14 @@ def handle(p):
                 state['acc'] = min(200, max(0.5, a)); state['dec'] = min(300, max(0.5, d)); state['jerk'] = min(3000, max(5, j))
                 state['profile_msgs'] += 1
             if log: log.write('%.4f profile %.1f %.1f %.0f\n' % (time.monotonic() - t0, a, d, j)); log.flush()
+        elif not args.legacy and n >= 24 and p[2] == 0x7E and p[3] == 0x04:
+            # what the tracker is doing (for the phone pages): id, level, direction, countdown, progress, ...
+            st = [unnib(p[4:6]), unnib(p[6:7]), unnib(p[7:8]), unnib(p[8:10]), unnib(p[10:12]), unnib(p[12:14]),
+                  unnib(p[14:15]), unnib(p[15:18]), unnib(p[18:21]), unnib(p[21:23])]
+            with lock:
+                state['trk'] = st
+                state['trk_msgs'] = state.get('trk_msgs', 0) + 1
+            if log: log.write('%.4f trkstatus %s\n' % (time.monotonic() - t0, ' '.join(str(v) for v in st))); log.flush()
         return DONE
     return bytes([0x90, 0x50, 0xFF])
 

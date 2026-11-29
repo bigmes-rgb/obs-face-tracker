@@ -129,6 +129,64 @@ With the updated head and plugin, the filter's window and the phone page show on
 
 The phone page shows the old knobs again with an older plugin. The filter shows the X70 choices only while an X70 head with protocol 2 answers.
 
+## What you see: the tracker says what it is doing
+
+The same plain-English status appears in three places. It has a headline (what the camera is doing), a line of why (and what to do, if anything), and a colour:
+
+- **green:** following him;
+- **amber:** waiting, held or learning (nothing is wrong);
+- **red:** something needs fixing;
+- **grey:** off.
+
+This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state and highlights it whenever it is not tracking, and OBSBOT uses green for "locked on" and yellow for "lost".
+
+1. **The Face Tracker dock in OBS** (Tools → New Face Tracker Dock…, then pick the X70 camera's filter). A status card sits above the live view and updates four times a second. A bar shows the calibration's progress, a countdown shows when tracking will look again, and the calibration in use is listed. The live view is redrawn while the new tracking drives:
+   - **him:** corner brackets in the state's colour;
+   - **anyone else:** thin grey boxes;
+   - **ignored seats and sides:** shaded;
+   - **tolerance box:** yellow, as the settings call it, with the framing point;
+   - **camera turning:** a blue arrow, longer the faster it turns;
+   - **not following:** the picture edged in amber or red.
+
+   None of this goes into the stream.
+2. **The head's control page on a phone.** The big status line uses the tracker's own words, with a pulsing dot while the camera moves, a countdown and a progress bar. The plugin sends the status to the head once a second and at once when it changes, so this works without connecting the phone to OBS. The head's own state still wins while it is updating, its motors are off, or the page's joystick is in use.
+3. **The tuning page** (the "Tracking settings" button): the same, as a card at the top.
+
+| Status | Colour | When |
+| --- | --- | --- |
+| On him, holding steady | green | he is inside the tolerance box (standing, swaying, gesturing) |
+| Following him → / ← | green | he walks; the camera moves with him |
+| Coming to rest | green | he stopped; the camera eases to a stop |
+| Easing back to frame him | green | he stood off-centre for a few seconds |
+| Turning after him | green | he walked out of the picture (up to 2 s) |
+| Lost sight of him for a moment | amber | not seen for a moment; the shot is kept |
+| Lost him: holding the shot | amber | not seen for longer; Automatic picks the biggest person after the countdown, Manual waits for LOCK |
+| Nobody to follow yet | amber | no one chosen |
+| You are driving | amber | the joystick has the camera (3 s after you let go, tracking takes over) |
+| Going to a preset | amber | |
+| Waiting: another camera is on air | amber | the program is not the X70; countdown to the next look |
+| Paused | amber | paused in the dock |
+| Getting to know the camera | amber | not calibrated yet; move it a little with the joystick |
+| Calibrating: 42 % | amber | the button's moves |
+| Update the head for the new tracking | amber | the head runs older software |
+| Tracking is blocked | red | the CW/CCW button or the head's page |
+| The motors are off | red | |
+| The head is not set up yet | red | gear ratios not set |
+| No camera connection | red | the camera does not answer |
+| Tracking is off | grey | the filter is switched off |
+
+![The control page on a phone: following, another camera on air, tracking blocked](images/status-phone.png)
+
+![The tuning page while calibrating](images/status-phone-tuning.png)
+
+![The dock's status card in each state](images/status-dock-cards.png)
+
+**Kept in step:** the words live in `src/x70-status.cpp`, and the pages carry a copy (x70-head `pages.h`, `trkWords`). `tools/check_status_words.py` compares all 252 combinations on both pages, and CI runs it against the matching x70-head branch.
+
+**Fixed on the way:**
+- The setting "Show them on the main OBS preview too (they are never recorded or streamed)" was wrong: it drew the boxes into the camera's own picture, so they *did* go out while the X70 was on air. It is now labelled as such.
+- The recording frame was drawn blue, not red as its description says.
+
 ## Telemetry
 
 | Where | What |
@@ -137,7 +195,8 @@ The phone page shows the old knobs again with an older plugin. The filter shows 
 | OBS log, each calibration | `automatic calibration try: accepted/not used, fit, picture width, delay (measured or not measurable), gear play pan / tilt (measured or not measurable)`; the button's result; zoom corrections; "the picture does not follow the head" with how far the lens turned |
 | OBS log, each minute | `X70-STATS2`: the stream numbers over the tracker's own time (`tracker_secs`; time the joystick or a preset had the head is left out), time in each state, why the head was held, the link (exchanges/s, round trip median/p95/max, failures, reconnects), reports and measurements per second, look age, detector time, follower time, people in view, frame worker time, OBS lagged frames and CPU, and the calibration in use |
 | Session log | `Videos/X70 tracking recordings/sessions/session <date time>.csv`, 10 rows a second while OBS runs with the X70 head, newest 40 kept, flushed every second. 35 columns: head (lens and motor) angles and speeds, his stage angle and speeds, framing errors, commands, operator states, held reason, calibration in use, zoom, presenter state, people, look age, detector time, background shift. `tools/score_recording.py` scores it. |
-| Head, `/diag` | New line: protocol 2 driving or not, speed commands, angle reports, stops for 0.6 s of silence, the longest gap between commands, and the profile in use |
+| OBS log, status | `X70 status: Following him → (good)` each time the status changes |
+| Head, `/diag` | New lines: protocol 2 driving or not, speed commands, angle reports, stops for 0.6 s of silence, the longest gap between commands, the profile in use; the tracker's last status and its age |
 | Head, Recent events | A protocol-2 deadman stop |
 
 ## Install and first use
@@ -146,8 +205,9 @@ The phone page shows the old knobs again with an older plugin. The filter shows 
 2. **Plugin.** Merge the `obs-face-tracker` pull request into `low-cpu`. Pull request #1 then builds the Windows installer, "Face Tracker for the X70 head (build N)". Install it.
 3. **OBS.** Set OBS to 30 fps (Settings, Video). The new path does not depend on the frame rate.
 4. **Let it calibrate itself.** Put the X70 on air with the stage behind the speaker in view. Move the camera with the joystick a few degrees one way, stop, then back the other way, slowly. The filter's status line then reads "tracking in degrees" with the picture width, delay and gear play. Or press Calibrate now (filter window or phone page): the camera moves a few degrees and comes back in about 10 seconds.
-5. **Choose** (see the settings list in the pull request or the summary).
-6. **Score.** After the service, run `python tools/score_recording.py "<the session .csv>"`, or send the session `.csv` and the OBS log.
+5. **Open the Face Tracker dock** (Tools → New Face Tracker Dock…, pick the X70 camera's filter) and keep it next to the preview: it says what the tracking is doing.
+6. **Choose** (see the settings list in the pull request or the summary).
+7. **Score.** After the service, run `python tools/score_recording.py "<the session .csv>"`, or send the session `.csv` and the OBS log.
 
 **If anything looks wrong**, the joystick still wins at any time. To go back to the previous behaviour, install plugin build 40; the new head firmware still understands it.
 
@@ -160,10 +220,13 @@ The phone page shows the old knobs again with an older plugin. The filter shows 
 | `src/x70-motion-profile.hpp` | The S-curve; the head runs a copy |
 | `src/x70-global-motion.*` | How far the background slid between two pictures |
 | `src/x70-calibration.*` | The calibration script and fit, and what a window can measure |
-| `src/x70-v2.*` | Glue: head reports → lens angle → estimator → law → head; self-calibration; on-air and zoom checks; decision lines, statistics, session log |
+| `src/x70-v2.*` | Glue: head reports → lens angle → estimator → law → head; self-calibration; on-air and zoom checks; decision lines, statistics, session log; the status each tick |
+| `src/x70-status.*` | What the tracking is doing, in plain English (the dock, the filter window, the head's pages) |
+| `ui/x70-status-card.hpp` | The dock's status card; `tests/render-status-card.cpp` draws it offscreen |
+| `tools/check_status_words.py` | The head's pages say exactly what the plugin says |
 | `src/frame-worker.*` | Frame scaling off OBS's video thread |
 | `src/libvisca-thread.*` | Camera link, protocol 2, link telemetry |
 | `tests/` | Closed-loop law tests, calibration tests (scripted and ordinary movement), link test with a pretend head, end-to-end test of the glue, footage fixture |
 | `tools/score_recording.py` | Stream numbers from a flight recording or session log |
 | x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |
-| x70-head `x70_head/pages.h` | Feel, tilt, feed and calibration on the phone page; old knobs hidden with the new plugin; password warning |
+| x70-head `x70_head/pages.h` | The tracker's status on the control and tuning pages; feel, tilt, feed and calibration; old knobs hidden with the new plugin; password warning |

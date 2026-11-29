@@ -9,6 +9,7 @@
 // The tested core (estimator, law, calibration, background shift) lives in the x70-*.cpp files; this is the glue.
 
 #include <atomic>
+#include <mutex>
 #include <cstdio>
 #include <deque>
 #include <string>
@@ -20,6 +21,7 @@
 #include "x70-calibration.hpp"
 #include "x70-framing-law.hpp"
 #include "x70-stage-estimator.hpp"
+#include "x70-status.hpp"
 
 struct x70v2_settings
 {
@@ -82,6 +84,8 @@ struct x70v2_state
 	} out;
 	std::string status_text() const;      // one line for the filter's window
 	std::string calibration_text() const; // the calibration in use, for the text under the button
+	// What the tracking is doing now, in plain English (any thread: the dock asks from the UI thread).
+	void get_status(x70::status &st, std::string &headline, std::string &detail, std::string &calibration) const;
 
 	~x70v2_state();
 	// width, height: the full picture.
@@ -100,6 +104,18 @@ struct x70v2_state
 private:
 	uint32_t width = 1920, height = 1080;
 	int protocol = 0;
+	bool tick_drive(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut,
+			bool following, bool paused, const x70v2_extra &extra, bool &save_calibration);
+
+	// the status (x70-status.hpp), recomputed every tick, read by the dock under the mutex
+	mutable std::mutex status_mutex;
+	x70::status status_now;
+	std::string status_headline, status_detail, status_cal;
+	int last_status_id = -1;
+	int last_flags = 15;
+	bool have_flags = false;
+	double lost_since = -1.0;
+	void update_status(double now, ptz_backend *dev, presenter_tracker &pt, bool paused, const x70v2_extra &extra);
 
 	// the picture against the head: background shift of each analysed picture (last 20 s)
 	struct gm_s

@@ -231,6 +231,25 @@ int main(int argc, char **argv)
 	float travel_offair = 0.0f, last_motor_offair = 0.0f;
 	size_t log_offair = 0;
 
+	struct watch_s
+	{
+		double t;
+		int want;
+		const char *what;
+		int id = -1, level = 0, countdown = -1, progress = -1, dir = 0;
+		std::string headline, detail, cal;
+		watch_s(double t_, int want_, const char *what_) : t(t_), want(want_), what(what_) {}
+	};
+	std::vector<watch_s> watch = {
+		{1.0, x70::st_learning, "before any movement: getting to know the camera"},
+		{4.0, x70::st_driving, "joystick in hand: you are driving"},
+		{24.0, x70::st_framed, "he stands inside the box: on him, holding steady"},
+		{28.5, x70::st_following, "he walks right: following him"},
+		{40.0, x70::st_framed, "he stands again: holding steady"},
+		{67.0, x70::st_reframing, "after his step out of the box: easing back"},
+		{1e9, x70::st_offair, "another camera on air: waiting, with a countdown"}, // 1 s into the hold
+		{103.0, x70::st_calibrating, "the Calibrate button: calibrating, with progress"},
+	};
 	printf("== X70 glue, end to end: self-calibration, following, off air, the Calibrate button (%s)\n",
 	       follower ? "detector and per-frame follower" : "detector only");
 	for (double t = 0.0; t < 118.0; t += dt) {
@@ -305,6 +324,21 @@ int main(int argc, char **argv)
 				usleep(1000); // the solver's thread (in OBS it runs while the ticks go on)
 			if (cal_at < 0.0 && v2.calibrated())
 				cal_at = t;
+			// what the dock and the phone pages show, at moments of the script
+			for (auto &w : watch)
+				if (t >= w.t && w.id < 0) {
+					x70::status st;
+					std::string h, d, c;
+					v2.get_status(st, h, d, c);
+					w.id = (int)st.id;
+					w.level = (int)st.level;
+					w.countdown = st.countdown;
+					w.progress = st.progress;
+					w.dir = st.dir;
+					w.headline = h;
+					w.detail = d;
+					w.cal = c;
+				}
 			if (t >= 19.9 && t < 19.9 + frame_dt) {
 				f_auto = v2.set.f_per_width * W;
 				d_auto = v2.set.delay;
@@ -323,6 +357,8 @@ int main(int argc, char **argv)
 			if (t >= 80.0 && t < 92.0) {
 				if (log_offair == 0)
 					log_offair = g_log.size();
+				if (!held_offair && v2.out.held && v2.out.held_reason == 6)
+					watch[6].t = t + 1.0; // one second into the hold
 				held_offair = held_offair || (v2.out.held && v2.out.held_reason == 6);
 				travel_offair += std::fabs(head.motor_p - last_motor_offair);
 			}
@@ -429,6 +465,68 @@ int main(int argc, char **argv)
 	check(std::fabs(v2.set.back_pan - BACK_PAN) < 0.06f, "pan gear play (deg), true 0.30", v2.set.back_pan,
 	      "+/- 0.06");
 	check(saves >= 2, "calibrations handed to the filter to store", saves, ">= 2");
+
+	printf(" what the dock and the phone pages say\n");
+	for (const auto &w : watch) {
+		printf("    %6.1f s  %-9s %s | %s\n", w.t, x70::level_name((x70::status_level)w.level),
+		       w.headline.c_str(), w.detail.c_str());
+		if (&w == &watch[5]) // a framing decision: looser by design without the follower
+			framing(w.id == w.want, w.what, w.id, "the right state");
+		else
+			check(w.id == w.want, w.what, w.id, "the right state");
+	}
+	{
+		const auto &f = watch[3], &o = watch[6], &c = watch[7], &h = watch[2];
+		check(f.dir == 1 && f.level == (int)x70::status_level::good, "following: to the right, green", f.dir,
+		      "1");
+		check(o.countdown > 0 && o.countdown <= 10 && o.level == (int)x70::status_level::attention,
+		      "off air: amber, counting down", o.countdown, "1 - 10 s");
+		check(c.progress >= 20 && c.progress <= 50, "calibrating: progress shown", c.progress, "20 - 50 %");
+		float wdeg = 0.0f;
+		const bool parsed = sscanf(h.cal.c_str(), "Picture %f", &wdeg) == 1;
+		check(parsed && std::fabs(wdeg - HFOV) < 0.3f,
+		      "the calibration in words: picture width (deg), true 13.0", wdeg, "13.0 +/- 0.3");
+		printf("    calibration line: %s\n", h.cal.c_str());
+	}
+	// the states that the script does not reach, from the status table itself
+	{
+		x70::status_in in;
+		in.link_up = true;
+		in.protocol = 2;
+		in.calibrated = in.delay_known = in.play_known = true;
+		in.presenter = 1;
+		auto id_of = [](x70::status_in i) { return (int)x70::make_status(i).id; };
+		x70::status_in a = in;
+		a.link_up = false;
+		check(id_of(a) == x70::st_no_head, "no answer from the camera: no camera connection", id_of(a), "1");
+		a = in;
+		a.tracking = false;
+		check(id_of(a) == x70::st_blocked, "CW/CCW button out: tracking is blocked", id_of(a), "40");
+		a = in;
+		a.motors = false;
+		check(id_of(a) == x70::st_motors_off, "motors off", id_of(a), "41");
+		a = in;
+		a.gears = false;
+		check(id_of(a) == x70::st_head_setup, "gear ratios not set: head not set up", id_of(a), "3");
+		a = in;
+		a.protocol = 1;
+		check(id_of(a) == x70::st_head_old, "older head software: update the head", id_of(a), "2");
+		a = in;
+		a.presenter = 3;
+		a.lost_for = 4.0f;
+		const x70::status ls = x70::make_status(a);
+		check(ls.id == x70::st_lost && ls.countdown == 6, "lost him (automatic): countdown to the next person",
+		      ls.countdown, "6 s");
+		a.manual = true;
+		check(x70::make_status(a).countdown == -1, "lost him (manual lock): no countdown, waits for LOCK",
+		      x70::make_status(a).countdown, "-1");
+		a = in;
+		a.presenter = 0;
+		check(id_of(a) == x70::st_nobody, "nobody chosen", id_of(a), "22");
+		a = in;
+		a.enabled = false;
+		check(id_of(a) == x70::st_off, "filter switched off: grey", id_of(a), "50");
+	}
 
 	printf(" session log\n");
 	{

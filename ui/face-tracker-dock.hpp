@@ -24,6 +24,11 @@ public:
 	class FTWidget *ftWidget;
 	class QCheckBox *notrackButton;
 
+	// what the X70 tracking is doing, in plain English (the filter's get_x70_status), refreshed 4 times a second
+	class X70StatusCard *statusCard = nullptr;
+	class QTimer *statusTimer = nullptr;
+	void updateStatus();
+
 	bool updating_widget = false;
 	bool in_updateState = false;
 

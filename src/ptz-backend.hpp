@@ -1,6 +1,7 @@
 #pragma once
 
 #include <util/threading.h>
+#include <cstdint>
 #include <vector>
 
 class ptz_backend {
@@ -34,6 +35,9 @@ public:
 		return -1;
 	}
 
+	// True while the camera answers (a configured camera that does not answer: false).
+	virtual bool link_up() { return true; }
+
 	// ---- X70 head, protocol 2 (degrees per second, S-curve profile on the head, angle reports with a timestamp).
 	// 0 = not an X70 head; 1 = an X70 head with the older exact-speed command only; 2 = protocol 2.
 	virtual int protocol() { return 0; }
@@ -58,6 +62,27 @@ public:
 		int st_pan, st_tilt; // as head_state()
 		int flags;           // 1 pan gears known, 2 tilt gears known, 4 tracking allowed, 8 motors on
 	};
+	// What the tracker is doing (x70-status.hpp), for the head's phone pages: sent to a protocol-2 head when it changes
+	// and once a second.
+	struct tracker_status
+	{
+		uint8_t id = 0, level = 0;
+		uint8_t dir = 0;         // 0 none, 1 left, 2 right
+		uint8_t countdown = 255; // s, 255 none
+		uint8_t progress = 255;  // %, 255 none
+		uint8_t flags = 0; // 1 calibrated, 2 delay known, 4 gear play known, 8 automatic, (16 tilt moving)
+		uint8_t people = 0;
+		uint16_t width10 = 0;  // picture width, tenths of a degree
+		uint16_t delay_ms = 0; // video delay
+		uint8_t play100 = 0;   // pan gear play, hundredths of a degree
+		bool operator==(const tracker_status &o) const
+		{
+			return id == o.id && level == o.level && dir == o.dir && countdown == o.countdown &&
+			       progress == o.progress && flags == o.flags && people == o.people &&
+			       width10 == o.width10 && delay_ms == o.delay_ms && play100 == o.play100;
+		}
+	};
+	virtual void set_tracker_status(const tracker_status &st) { (void)st; }
 	// Angle reports received since the last call, oldest first.
 	virtual void take_reports(std::vector<head_report> &out) { out.clear(); }
 	// The link's health since the last call (telemetry): exchanges, failed ones, reconnects, round trip times.

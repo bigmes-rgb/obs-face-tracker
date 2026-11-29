@@ -78,6 +78,7 @@ set(PLUGIN_SOURCES
 	src/x70-framing-law.cpp
 	src/x70-global-motion.cpp
 	src/x70-calibration.cpp
+	src/x70-status.cpp
 	src/x70-v2.cpp
 	src/frame-worker.cpp
 	src/flight-recorder.cpp

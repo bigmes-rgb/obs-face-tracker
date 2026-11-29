@@ -97,6 +97,9 @@ void x70v2_state::check_picture_follows(double now, float second)
 	// how far the background should have slid with the lens (e) and how far it did (m), over the last second (a quick
 	// turn) and the last 3 s (a slow drift)
 	double e1 = 0.0, m1 = 0.0, e3 = 0.0, m3 = 0.0;
+	double e1_min = 1e30, e1_max = 0.0; // per picture, last second: a steady turn has them close together
+	int e1_sign = 0;
+	bool e1_one_way = true;
 	for (size_t i = gm_recent.size() - 1; i >= 1; i--) {
 		if (now - gm_recent[i].t > 3.0)
 			break;
@@ -111,6 +114,13 @@ void x70v2_state::check_picture_follows(double now, float second)
 		if (now - gm_recent[i].t <= 1.0) {
 			e1 += std::fabs(e);
 			m1 += m;
+			e1_min = std::min(e1_min, std::fabs(e));
+			e1_max = std::max(e1_max, std::fabs(e));
+			const int sg = e > 0.0 ? 1 : (e < 0.0 ? -1 : 0);
+			if (sg != 0 && e1_sign != 0 && sg != e1_sign)
+				e1_one_way = false;
+			if (sg != 0)
+				e1_sign = sg;
 		}
 	}
 	const double enough = 0.06 * width; // 6 % of the picture
@@ -135,12 +145,16 @@ void x70v2_state::check_picture_follows(double now, float second)
 	const double ratio = m1 / e1;
 	if (ratio > 0.6)
 		notlive_next = 0.0f; // it followed: the next hold starts short again
-	// a zoom since the calibration: the picture slides more (or less) per degree than it did (twice a second; only
-	// once the delay and the gears' play are known, or their errors would read as a zoom)
-	if (delay_known && play_known && now - check_t >= 0.5 && e1 > 0.05 * width && ratio > 0.7 && ratio < 1.4) {
+	// A zoom since the calibration: the picture slides more (or less) per degree than it did. Measured twice a second,
+	// only once the delay and the gears' play are known, and only over a steady one-way turn (speeding up, slowing
+	// down or turning round, a few milliseconds of delay error would read as a zoom); at most 2.5 % a step.
+	const bool steady = e1_one_way && e1_max <= 1.5 * e1_min;
+	if (delay_known && play_known && steady && now - check_t >= 0.5 && e1 > 0.05 * width && ratio > 0.7 &&
+	    ratio < 1.4) {
 		check_t = now;
 		const float before = zoom_factor;
-		zoom_factor = std::max(0.5f, std::min(2.0f, zoom_factor * (float)std::pow(ratio, 0.25)));
+		const double step = std::pow(std::max(0.9, std::min(1.1, ratio)), 0.25);
+		zoom_factor = std::max(0.5f, std::min(2.0f, zoom_factor * (float)step));
 		geom.f_px = set.f_per_width * (float)width * zoom_factor;
 		if (std::fabs(zoom_factor - 1.0f) > 0.1f && std::fabs(before - 1.0f) <= 0.1f)
 			blog(LOG_INFO,
@@ -340,6 +354,103 @@ void x70v2_state::finish_solve(bool &save_calibration)
 bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut, bool following,
 		       bool paused, const x70v2_extra &extra, bool &save_calibration)
 {
+	const bool drove = tick_drive(now, second, dev, pt, head_cut, following, paused, extra, save_calibration);
+	update_status(now, dev, pt, paused, extra);
+	return drove;
+}
+
+// The status everyone sees: the dock, the filter's window, and (through the head) the phone pages.
+void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker &pt, bool paused,
+				const x70v2_extra &extra)
+{
+	x70::status_in in;
+	in.device = dev != nullptr;
+	in.link_up = dev && dev->link_up();
+	in.protocol = protocol;
+	if (have_flags) {
+		in.gears = (last_flags & 3) == 3;
+		in.tracking = (last_flags & 4) != 0;
+		in.motors = (last_flags & 8) != 0;
+	}
+	int reason = 0;
+	if (dev && protocol >= 2)
+		for (int a = 0; a < 2; a++) {
+			const int hs = dev->head_state(a);
+			if (reason == 0 && (hs == 1 || hs == 2 || hs == 4 || hs == 5))
+				reason = hs;
+		}
+	in.held_reason = reason;
+	in.calibrated = geom.valid();
+	in.delay_known = delay_known;
+	in.play_known = play_known;
+	in.automatic = set.cal_source == "automatic";
+	in.calibrating = cal.active() || (solving && !solving_auto);
+	in.cal_progress = cal.active() ? (float)((now - cal.started_at()) / std::max(1.0, cal.duration())) : 1.0f;
+	in.offair_left = notlive_left;
+	in.paused = paused;
+	const presenter_tracker::state_e ps = pt.state();
+	if (ps == presenter_tracker::st_lost) {
+		if (lost_since < 0.0)
+			lost_since = now;
+	} else {
+		lost_since = -1.0;
+	}
+	in.presenter = (int)ps;
+	in.manual = pt.manual;
+	in.lost_for = lost_since < 0.0 ? 0.0f : (float)(now - lost_since);
+	in.lock_hold = pt.lock_hold;
+	in.pan_mode = out.active ? (int)out.law.pmode : 0;
+	in.tilt_mode = out.active ? (int)out.law.tmode : 0;
+	in.subj_vpan = out.subj_vpan;
+	in.cam_vpan = out.cam_vpan;
+	in.width_deg = geom.valid() ? geom.width_deg() : 0.0f;
+	in.delay_s = set.delay;
+	in.play_deg = set.back_pan;
+	in.people = extra.people;
+	const x70::status st = x70::make_status(in);
+	std::string h, d, c;
+	x70::status_words(st, h, d, c);
+	if ((int)st.id != last_status_id) {
+		// the decisions have their own lines; this one names the state everyone sees
+		blog(LOG_INFO, "X70 status: %s (%s)", h.c_str(), x70::level_name(st.level));
+		last_status_id = (int)st.id;
+	}
+	{
+		std::lock_guard<std::mutex> lk(status_mutex);
+		status_now = st;
+		status_headline = h;
+		status_detail = d;
+		status_cal = c;
+	}
+	if (dev && protocol >= 2) {
+		ptz_backend::tracker_status m;
+		m.id = (uint8_t)st.id;
+		m.level = (uint8_t)st.level;
+		m.dir = (uint8_t)(st.dir < 0 ? 1 : (st.dir > 0 ? 2 : 0));
+		m.countdown = (uint8_t)(st.countdown < 0 ? 255 : std::min(254, st.countdown));
+		m.progress = (uint8_t)(st.progress < 0 ? 255 : std::min(100, st.progress));
+		m.flags = (uint8_t)(st.cal_flags | (st.tilt_moving ? 16 : 0));
+		m.people = (uint8_t)std::min(15, std::max(0, st.people));
+		m.width10 = (uint16_t)std::min(4095.0f, std::max(0.0f, std::round(10.0f * st.width_deg)));
+		m.delay_ms = (uint16_t)std::min(4095.0f, std::max(0.0f, std::round(1000.0f * st.delay_s)));
+		m.play100 = (uint8_t)std::min(255.0f, std::max(0.0f, std::round(100.0f * st.play_deg)));
+		dev->set_tracker_status(m);
+	}
+}
+
+void x70v2_state::get_status(x70::status &st, std::string &headline, std::string &detail,
+			     std::string &calibration) const
+{
+	std::lock_guard<std::mutex> lk(status_mutex);
+	st = status_now;
+	headline = status_headline;
+	detail = status_detail;
+	calibration = status_cal;
+}
+
+bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut,
+			     bool following, bool paused, const x70v2_extra &extra, bool &save_calibration)
+{
 	save_calibration = false;
 	out.active = false;
 	out.calibrating = cal.active() || (solving && !solving_auto);
@@ -389,6 +500,10 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 			out.cam_vpan = hs.vpan;
 			out.cam_vtilt = hs.vtilt;
 		}
+	}
+	if (!reps.empty()) {
+		last_flags = reps.back().flags;
+		have_flags = true;
 	}
 	const int presenter_state = (int)pt.state();
 	if (!reps.empty() && (reps.back().flags & 3) != 3) {

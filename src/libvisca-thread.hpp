@@ -50,6 +50,13 @@ class libvisca_thread : public ptz_backend {
 	unsigned st_rtt_hist[256] = {0}; // round trip, 2 ms bins
 	float st_rtt_max = 0.0f;
 	bool v2_send_profile();
+	// the camera answered at the last connection (link_up)
+	volatile long link_state = 0;
+	// the tracker's status for the head's phone pages (under rep_mutex)
+	tracker_status trk_st;
+	bool trk_changed = false;
+	uint64_t trk_sent_ns = 0;
+	void v2_send_status_if_due();
 	int ask_protocol();
 
 	static void *thread_main(void *);
@@ -76,6 +83,16 @@ public:
 	}
 	bool directions_fixed() override { return fine_ok; }
 	int protocol() override { return fine_ok ? (int)os_atomic_load_long(&proto) : 0; }
+	bool link_up() override { return os_atomic_load_long(&link_state) != 0; }
+	void set_tracker_status(const tracker_status &st) override
+	{
+		pthread_mutex_lock(&rep_mutex);
+		if (!(st == trk_st)) {
+			trk_st = st;
+			trk_changed = true;
+		}
+		pthread_mutex_unlock(&rep_mutex);
+	}
 	void set_speed_deg(float pan, float tilt) override
 	{
 		os_atomic_set_long(&v2_set_ns_ms, (long)(os_gettime_ns() / 1000000ULL));

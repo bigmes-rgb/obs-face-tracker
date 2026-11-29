@@ -37,11 +37,12 @@ struct law_settings
 	float v_on = 0.22f;                            // body heights / s: travelling
 	float t_on = 0.12f;                            // s of travelling, same direction, before following
 	float disp = 0.10f;                            // body heights he must have moved from where he stood
-	float horizon = 0.3f;     // s: following starts if where he is heading leaves the comfort box
-	float start_frac = 0.6f;  // ... and he is already this far toward its edge (a single step stops short)
-	float confirm = 0.1f;     // s the way out must hold before following starts
-	float heading_far = 1.5f; // ... and heading this far beyond it (in comfort box half-widths); otherwise
-		//     following starts when he reaches the edge of the box
+	float horizon = 0.3f;    // s: following starts if where he is heading leaves the comfort box
+	float start_frac = 0.6f; // ... and he is already this far toward its edge (a single step stops short)
+	float confirm = 0.1f;    // s the way out must hold before following starts
+	// ... and heading this far beyond it (in comfort box half-widths); otherwise following starts when he reaches
+	// the edge of the box
+	float heading_far = 1.5f;
 	float v_off = 0.10f;         // body heights / s: stopped
 	float t_off = 0.15f;         // s below that before the camera stops
 	float far_off = 0.30f;       // share of the width off the framing point: follow at once

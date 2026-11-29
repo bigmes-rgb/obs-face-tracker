@@ -9,9 +9,13 @@
 static const float GATE_STILL = 0.35f; // how far a detection may be from the prediction straight away
 static const float GATE_SPEED = 1.5f;  // and how much further per second without a sighting (a brisk walk)
 static const float GATE_MAX = 3.0f;
-static const float ACC = 3.0f;    // body heights / s^2 the motion model allows for
-static const float MEAS = 0.03f;  // detector box noise, body heights
-static const float FORGET = 1.5f; // s. Other people are forgotten this long after they were last seen
+static const float ACC = 3.0f;   // body heights / s^2 the motion model allows for
+static const float MEAS = 0.03f; // detector box noise, body heights
+// Noise of the shoulder/hip middle from the pose model, body heights. Measured on service footage: 0.007 against
+// 0.010 for the box centre; 0.03 gave the best balance of steadiness and response (tools/core_compare.py).
+static const float CORE_MEAS = 0.03f;
+static const float CORE_KEEP = 0.6f; // s. The core stands for the body this long after it was last measured
+static const float FORGET = 1.5f;    // s. Other people are forgotten this long after they were last seen
 // Clothing colours, 0 = nothing in common, 1 = identical. Measured on stage footage: the same person scores 0.68 or
 // more against their running average, other people 0.4 or less.
 static const float SIM_SAME = 0.6f;     // this similar: the same person (used to take a lost presenter back)
@@ -115,6 +119,11 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.face_dir = 0.0f;
 	tr.tor_x = 0.0f;
 	tr.has_tor = false;
+	tr.has_core = false;
+	tr.t_core = 0.0;
+	tr.hip_off = 0.0f;
+	tr.has_hip_off = false;
+	ax_init(tr.core, (d.x0 + d.x1) * 0.5f, MEAS * tr.h);
 	tr.hands_up = false;
 	if (d.has_sig) {
 		memcpy(tr.sig[0], d.sig, sizeof(tr.sig[0]));
@@ -155,6 +164,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				tr.cx.v = tr.top.v = 0.0f;
 			ax_predict(tr.cx, dt, ACC * tr.h);
 			ax_predict(tr.top, dt, ACC * tr.h);
+			if (tr.has_core) {
+				if (t - tr.t_core > CORE_KEEP)
+					tr.has_core =
+						false; // not measured for too long: start again from the next pose
+				else
+					ax_predict(tr.core, dt, ACC * tr.h);
+			}
 			tr.t_state = t;
 		}
 	}
@@ -228,6 +244,37 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				tr.kp[k][2] = d.kp[k][2];
 			}
 			tr.t_kp = t;
+			// The body core, in picture pixels: the middle of the shoulders, averaged with the middle of the hips
+			// when they are in view.
+			{
+				const auto &k = d.kp;
+				if (k[5][2] >= 0.35f && k[6][2] >= 0.35f) {
+					// Shoulders and hips together when both are seen. When the hips are not (a lectern, the
+					// picture edge), the shoulders stand in with the hips' last known offset, so the point
+					// does not jump each time the hips come and go.
+					const float sx = (k[5][0] + k[6][0]) * 0.5f;
+					float cx;
+					if (k[11][2] >= 0.35f && k[12][2] >= 0.35f && k[11][1] < d.y1 &&
+					    k[12][1] < d.y1) {
+						const float off = (k[11][0] + k[12][0]) * 0.5f - sx;
+						tr.hip_off = tr.has_hip_off ? tr.hip_off + 0.3f * (off - tr.hip_off)
+									    : off;
+						tr.has_hip_off = true;
+						cx = sx + 0.5f * off;
+					} else {
+						cx = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
+					}
+					if (cx > d.x0 && cx < d.x1) {
+						if (!tr.has_core) {
+							ax_init(tr.core, cx, CORE_MEAS * tr.h);
+							tr.has_core = true;
+						} else {
+							ax_update(tr.core, cx, CORE_MEAS * tr.h);
+						}
+						tr.t_core = t;
+					}
+				}
+			}
 			// the torso: both shoulders, and both hips when they are in view (behind a lectern or below the
 			// picture they are not, and the shoulders stand in)
 			if (tr.kp[5][2] >= 0.35f && tr.kp[6][2] >= 0.35f) {
@@ -489,7 +536,9 @@ bool presenter_tracker::predict(double t, float &x0, float &y0, float &x1, float
 		dt = 0.0f;
 	if (dt > 0.4f)
 		dt = 0.4f;
-	const float c = pr->cx.p + pr->cx.v * dt;
+	// the body moves as its core does; an arm going out is not the person moving
+	const float vx = pr->has_core ? pr->core.v : pr->cx.v;
+	const float c = pr->cx.p + vx * dt;
 	const float ty = pr->top.p + pr->top.v * dt;
 	x0 = c - pr->w * 0.5f;
 	x1 = c + pr->w * 0.5f;
@@ -513,6 +562,12 @@ bool presenter_tracker::torso_x(double t, float &x) const
 {
 	const track_s *pr = presenter();
 	float x0, y0, x1, y1;
+	if (pr && pr->has_core && pr->t_state - pr->t_seen <= coast_time) {
+		float dt = (float)(t - pr->t_state);
+		dt = std::max(0.0f, std::min(0.4f, dt));
+		x = pr->core.p + pr->core.v * dt;
+		return true;
+	}
 	if (!pr || !pr->has_tor || t - pr->t_kp > 1.5 || !predict(t, x0, y0, x1, y1))
 		return false;
 	x = (x0 + x1) * 0.5f + pr->tor_x * (x1 - x0);
@@ -551,7 +606,7 @@ void presenter_tracker::velocity(float &vx, float &vy) const
 {
 	const track_s *pr = presenter();
 	if (pr && pr->t_state - pr->t_seen <= coast_time) {
-		vx = pr->cx.v;
+		vx = pr->has_core ? pr->core.v : pr->cx.v;
 		vy = pr->top.v;
 	} else {
 		vx = vy = 0.0f;

@@ -60,6 +60,7 @@ public:
 	// Where the presenter is at time t. Returns false when there is nobody to follow (camera should hold).
 	bool predict(double t, float &x0, float &y0, float &x1, float &y1) const;
 	// How fast the presenter is moving across the picture, pixels per second (0 when nobody is being followed).
+	// Sideways, the speed of the body core (shoulders and hips) when it is known: arms do not count as moving.
 	void velocity(float &vx, float &vy) const;
 
 	// Where the presenter's head is at time t, from the body pose. False when the pose is not known (use the top of
@@ -109,6 +110,14 @@ private:
 		float face_dir;
 		float tor_x; // torso middle, as a share of the box width from its centre
 		bool has_tor;
+		// The body core: middle of the shoulders and hips, in picture pixels, with its own speed. The box
+		// stretches when an arm goes out, which moved the box centre and gave it a speed the person did not
+		// have; the core does not move with the arms. Aim, speed and look-ahead come from it when known.
+		axis_s core;
+		bool has_core;
+		double t_core; // when the core was last measured
+		float hip_off; // hips' middle minus shoulders' middle, px (smoothed)
+		bool has_hip_off;
 		bool hands_up;
 	};
 	static void ax_init(axis_s &a, float p, float r);

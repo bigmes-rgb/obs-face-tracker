@@ -1685,8 +1685,6 @@ static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *dat
 	for (auto &c : header)
 		if (c == '\n' || c == '\r')
 			c = ' ';
-			// Saved in Videos; failing that (folder moved to a cloud drive, say) in Documents,
-			// or in the user's own folder.
 #ifdef _WIN32
 	const char *home = getenv("USERPROFILE");
 	const std::string h = home ? home : "C:";
@@ -1696,6 +1694,7 @@ static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *dat
 	const std::string places[] = {std::string(home ? home : "/tmp")};
 #endif
 	const double now = (double)os_gettime_ns() * 1e-9;
+	// Videos first; failing that (folder moved to a cloud drive, say) Documents, then the user's own folder.
 	for (const auto &place : places) {
 		if (rec.start(place + "/X70 tracking recordings", header, now, 300.0)) {
 			blog(LOG_INFO, "flight recorder: recording 5 minutes to %s (.avi, .csv, .det.csv)",

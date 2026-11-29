@@ -192,6 +192,12 @@ private:
 
 	track_s *presenter();
 	const track_s *presenter() const;
+	// The looks, not the clock, say whether he is seen (see state()).
+	double t_look = 0.0;                        // picture time of the newest look
+	int misses = 0;                             // looks in a row that did not find the presenter
+	int misses_id = 0;                          // ... counted for this presenter
+	static constexpr double LOOK_STALL_S = 2.0; // no look back for this long after coast_time: lost all the same
+	bool lost_now(const track_s &pr) const;
 	void start_track(const pt_det &d, double t);
 	void say(const char *what, const track_s *tr);
 };

@@ -116,6 +116,9 @@ private:
 	x70::status status_now;
 	std::string status_headline, status_detail, status_cal;
 	int last_status_id = -1;
+	x70::status shown; // what the dock and the phone pages show (held for STATUS_DWELL_S, see update_status)
+	double shown_since = -1.0;
+	static constexpr double STATUS_DWELL_S = 1.0;
 	int last_flags = 15;
 	bool have_flags = false;
 	double lost_since = -1.0;

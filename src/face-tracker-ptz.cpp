@@ -315,7 +315,6 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		v.tilt_locked = strcmp(obs_data_get_string(settings, "x70_tilt"), "locked") == 0;
 		v.session_log = obs_data_get_bool(settings, "x70_session_log");
 		v.cal_source = obs_data_get_string(settings, "x70_cal_source");
-		v.program_feed = strcmp(obs_data_get_string(settings, "x70_feed"), "x70") != 0;
 		v.pursuit = 2.0f; // keeps turning 2 s after he walks out of the picture (the older setting is hidden)
 		v.f_per_width = (float)obs_data_get_double(settings, "x70_cal_f_per_w");
 		v.delay = (float)obs_data_get_double(settings, "x70_cal_delay");
@@ -667,7 +666,7 @@ static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, ob
 		}
 	}
 	// and the other way round: the X70 choices do nothing without it (the status line says why)
-	static const char *x70_only[] = {"x70_calibrate", "x70_cal_msg", "x70_feel", "x70_tilt", "x70_feed", NULL};
+	static const char *x70_only[] = {"x70_calibrate", "x70_cal_msg", "x70_feel", "x70_tilt", NULL};
 	for (int i = 0; x70_only[i]; i++) {
 		obs_property_t *p = obs_properties_get(props, x70_only[i]);
 		if (p)
@@ -733,11 +732,6 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(p, obs_module_text("Locked: moves only to keep the head in the picture"),
 					     "locked");
 		obs_property_list_add_string(p, obs_module_text("Off: stays where the joystick left it"), "off");
-		p = obs_properties_add_list(pp, "x70_feed", obs_module_text("The tracker sees"), OBS_COMBO_TYPE_LIST,
-					    OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(
-			p, obs_module_text("The switcher's program (holds while the X70 is off air)"), "program");
-		obs_property_list_add_string(p, obs_module_text("The X70 itself (its own capture)"), "x70");
 		obs_properties_add_group(props, "g_x70", obs_module_text("0. X70 head"), OBS_GROUP_NORMAL, pp);
 	}
 
@@ -1154,7 +1148,6 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "x70_feel", "normal");
 	obs_data_set_default_string(settings, "x70_tilt", "calm");
 	obs_data_set_default_bool(settings, "x70_session_log", true);
-	obs_data_set_default_string(settings, "x70_feed", "program");
 	obs_data_set_default_int(settings, "calibrate_request", 0);
 	obs_data_set_default_string(
 		settings, "x70_cal_msg",
@@ -1523,7 +1516,7 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 					s->notlive_t = 0.0f;
 					s->notlive_next = 0.0f; // it followed: the next hold starts short again
 				}
-				if (s->notlive_t > 1.5f) {
+				if (s->notlive_t > 1.5f && s->is_active) { // the X70's own (hidden) feed never holds
 					s->notlive_t = 0.0f;
 					s->notlive_left = s->notlive_next > 0.0f ? s->notlive_next : 10.0f;
 					s->notlive_next = std::min(60.0f, 2.0f * s->notlive_left);
@@ -2083,6 +2076,7 @@ static void ftptz_tick(void *data, float second)
 		extra.follow_results = s->ftm->follow_results;
 		extra.follow_ms_sum = s->ftm->follow_ms_sum;
 		extra.frame_worker_ms = s->fw ? s->fw->last_ms() : 0.0f;
+		s->v2->source_on_air = s->is_active; // hidden in OBS = the X70's own feed: track whatever is on air
 		v2_drove = s->v2->tick((double)os_gettime_ns() * 1e-9, second, s->ftm->dev, s->ftm->presenter,
 				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused, extra, save);
 		if (save)

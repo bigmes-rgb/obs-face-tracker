@@ -51,6 +51,7 @@ jobs:
           g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
           ./test-x70-v2 sessions
           ./test-x70-v2 sessions-detector detector-only
+          ./test-x70-v2 sessions-own-feed own-feed
           python3 tools/score_recording.py sessions/*.csv
       - name: The head's phone pages say exactly what the plugin says (every tracker status)
         run: |

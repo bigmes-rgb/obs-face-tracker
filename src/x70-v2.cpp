@@ -89,6 +89,18 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 // right.
 void x70v2_state::check_picture_follows(double now, float second)
 {
+	if ((int)source_on_air != last_on_air) {
+		blog(LOG_INFO, "%s",
+		     source_on_air
+			     ? "X70: the tracker watches a source that is on air in OBS. If it is the switcher's "
+			       "program, tracking holds while another camera is on air (the picture does not follow "
+			       "the head then)."
+			     : "X70: the tracker watches a source that is not on air in OBS: the X70's own feed. It "
+			       "keeps tracking whatever the switcher shows.");
+		last_on_air = (int)source_on_air;
+		if (!source_on_air)
+			notlive_left = 0.0f;
+	}
 	if (notlive_left > 0.0f)
 		notlive_left = std::max(0.0f, notlive_left - second);
 	notlive_t = std::max(0.0f, notlive_t - second);
@@ -126,8 +138,8 @@ void x70v2_state::check_picture_follows(double now, float second)
 	const double enough = 0.06 * width; // 6 % of the picture
 	const bool quick = e1 >= enough && m1 < 0.3 * e1, slow = e3 >= enough && m3 < 0.3 * e3;
 	if (quick || slow) {
-		notlive_t = 12.5f; // no automatic calibration over this
-		if (set.program_feed && notlive_left <= 0.0f) {
+		notlive_t = 12.5f;                           // no automatic calibration over this
+		if (source_on_air && notlive_left <= 0.0f) { // the X70's own feed never holds for this
 			notlive_left = notlive_next > 0.0f ? notlive_next : 10.0f;
 			notlive_next = std::min(60.0f, 2.0f * notlive_left);
 			minute_notlive++;

@@ -32,7 +32,6 @@ struct x70v2_settings
 	float lead = 0.05f;          // lead room while walking, share of the width
 	bool pan_only = false;
 	bool tilt_locked = false;
-	bool program_feed = true; // the tracker sees the switcher's program: hold while the X70 is off air
 	float pursuit = 2.0f;
 	bool session_log = true; // write the session log
 	// camera calibration (kept in the filter's settings)
@@ -66,6 +65,11 @@ struct x70v2_state
 
 	// calibration: asked for, running (the head follows the script), solving (on its own thread), done
 	bool want_calibration = false;
+	// Is the source this filter watches on air in OBS? Set by the filter each tick. On air, it may be the switcher's
+	// program, which shows another camera whenever the X70 is off air: then tracking holds while the picture does not
+	// follow the head. Not on air (hidden, or in a scene that is not live), it is the X70's own feed: it always
+	// follows the head, and tracking never holds for another camera being on air.
+	bool source_on_air = true;
 	std::thread solver;
 	std::atomic<bool> solving{false}, solved{false};
 	bool solving_auto = false;
@@ -150,7 +154,7 @@ private:
 	void finish_solve(bool &save_calibration);
 
 	// decisions, for the log
-	int last_pmode = -1, last_tmode = -1, last_held = -1;
+	int last_pmode = -1, last_tmode = -1, last_held = -1, last_on_air = -1;
 	void log_decisions(const x70::law_input &in);
 
 	// one minute of samples for the statistics line

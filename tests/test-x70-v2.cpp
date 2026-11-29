@@ -190,6 +190,8 @@ int main(int argc, char **argv)
 {
 	const std::string dir = argc > 1 ? argv[1] : "x70-v2-test-sessions";
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
+	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program
+	const bool own_feed = argc > 2 && strcmp(argv[2], "own-feed") == 0;
 	strict = follower;
 	std::mt19937 rng(5);
 	std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -225,7 +227,7 @@ int main(int argc, char **argv)
 	std::vector<float> m_vs, m_vc, m_off;
 	int m_locked = 0, m_n = 0;
 	double cal_at = -1.0;
-	float f_auto = 0, d_auto = 0, bp_auto = 0, f_before_offair = 0;
+	float f_auto = 0, d_auto = 0, bp_auto = 0, f_before_offair = 0, off_88 = 1.0f;
 	std::string src_auto;
 	bool held_offair = false;
 	float travel_offair = 0.0f, last_motor_offair = 0.0f;
@@ -240,6 +242,8 @@ int main(int argc, char **argv)
 		std::string headline, detail, cal;
 		watch_s(double t_, int want_, const char *what_) : t(t_), want(want_), what(what_) {}
 	};
+	if (own_feed)
+		printf("   (the tracker watches the X70's own feed, hidden in OBS, as at the church)\n");
 	std::vector<watch_s> watch = {
 		{1.0, x70::st_learning, "before any movement: getting to know the camera"},
 		{4.0, x70::st_driving, "joystick in hand: you are driving"},
@@ -247,7 +251,10 @@ int main(int argc, char **argv)
 		{28.5, x70::st_following, "he walks right: following him"},
 		{40.0, x70::st_framed, "he stands again: holding steady"},
 		{67.0, x70::st_reframing, "after his step out of the box: easing back"},
-		{1e9, x70::st_offair, "another camera on air: waiting, with a countdown"}, // 1 s into the hold
+		own_feed
+			? watch_s(84.0, x70::st_following, "another camera on air, X70's own feed: still following him")
+			: watch_s(1e9, x70::st_offair,
+				  "another camera on air: waiting, with a countdown"), // 1 s into the hold
 		{103.0, x70::st_calibrating, "the Calibrate button: calibrating, with progress"},
 	};
 	printf("== X70 glue, end to end: self-calibration, following, off air, the Calibrate button (%s)\n",
@@ -259,7 +266,8 @@ int main(int argc, char **argv)
 		head.step(t, dt);
 		float vsubj;
 		const float subj = presenter_at(t, vsubj);
-		const bool live = !(t >= 80.0 && t < 92.0);
+		// another camera on air at the switcher from 80 to 92 s: the program shows it, the X70's own feed does not
+		const bool live = own_feed || !(t >= 80.0 && t < 92.0);
 
 		if (t >= next_frame) { // a picture is taken
 			next_frame += frame_dt;
@@ -316,6 +324,7 @@ int main(int argc, char **argv)
 			if (t >= 100.0 && t < 100.0 + 0.5 * frame_dt)
 				v2.want_calibration = true; // the Calibrate button
 			bool save = false;
+			v2.source_on_air = !own_feed; // the program is on air in OBS; the X70's own feed is hidden
 			const bool drove = v2.tick(t, (float)frame_dt, &head, pt, false, follower, false, extra, save);
 			(void)drove;
 			if (save)
@@ -357,8 +366,10 @@ int main(int argc, char **argv)
 			if (t >= 80.0 && t < 92.0) {
 				if (log_offair == 0)
 					log_offair = g_log.size();
-				if (!held_offair && v2.out.held && v2.out.held_reason == 6)
+				if (!own_feed && !held_offair && v2.out.held && v2.out.held_reason == 6)
 					watch[6].t = t + 1.0; // one second into the hold
+				if (t >= 88.0 && t < 88.0 + frame_dt)
+					off_88 = std::fabs(subj - head.cam_p) / HFOV;
 				held_offair = held_offair || (v2.out.held && v2.out.held_reason == 6);
 				travel_offair += std::fabs(head.motor_p - last_motor_offair);
 			}
@@ -366,9 +377,14 @@ int main(int argc, char **argv)
 			if (t >= 79.9 && t < 79.9 + frame_dt)
 				f_before_offair = v2.set.f_per_width * W;
 			if (t >= 91.9 && t < 91.9 + frame_dt) {
-				check(std::fabs(v2.set.f_per_width * W / f_before_offair - 1.0f) < 0.001f,
-				      "off air: the calibration is left alone",
-				      v2.set.f_per_width * W / f_before_offair, "unchanged");
+				if (own_feed) // its own picture is valid all along: it may refine, but must stay right
+					check(std::fabs(v2.set.f_per_width * W / F_TRUE - 1.0f) < 0.03f,
+					      "while another camera was on air: focal length / true",
+					      v2.set.f_per_width * W / F_TRUE, "1 +/- 0.03");
+				else // the program showed another camera: nothing learned from it
+					check(std::fabs(v2.set.f_per_width * W / f_before_offair - 1.0f) < 0.001f,
+					      "off air: the calibration is left alone",
+					      v2.set.f_per_width * W / f_before_offair, "unchanged");
 			}
 		}
 	}
@@ -453,9 +469,18 @@ int main(int argc, char **argv)
 	}
 
 	printf(" 3. another camera on air while he walks\n");
-	check(held_offair, "tracking holds: the X70 is not on air", held_offair, "1");
-	check(logged("the picture does not follow the head", log_offair), "the OBS log says why", 1, "1");
-	check(travel_offair < 4.0f, "head travel while off air (deg)", travel_offair, "< 4");
+	if (own_feed) {
+		check(!held_offair, "the X70's own feed: tracking never holds for another camera", held_offair, "0");
+		check(!logged("the picture does not follow the head"), "...and the log never says it does not follow",
+		      0, "0");
+		check(logged("the X70's own feed"), "the log says it watches the X70's own feed", 1, "1");
+		framing(off_88 < 0.12f, "he is framed when the director cuts back (88 s, off-centre)", off_88,
+			"< 0.12");
+	} else {
+		check(held_offair, "tracking holds: the X70 is not on air", held_offair, "1");
+		check(logged("the picture does not follow the head", log_offair), "the OBS log says why", 1, "1");
+		check(travel_offair < 4.0f, "head travel while off air (deg)", travel_offair, "< 4");
+	}
 
 	printf(" 4. the Calibrate button\n");
 	check(v2.set.cal_source == "button", "source: button", v2.set.cal_source == "button", "1");
@@ -479,8 +504,9 @@ int main(int argc, char **argv)
 		const auto &f = watch[3], &o = watch[6], &c = watch[7], &h = watch[2];
 		check(f.dir == 1 && f.level == (int)x70::status_level::good, "following: to the right, green", f.dir,
 		      "1");
-		check(o.countdown > 0 && o.countdown <= 10 && o.level == (int)x70::status_level::attention,
-		      "off air: amber, counting down", o.countdown, "1 - 10 s");
+		if (!own_feed)
+			check(o.countdown > 0 && o.countdown <= 10 && o.level == (int)x70::status_level::attention,
+			      "off air: amber, counting down", o.countdown, "1 - 10 s");
 		check(c.progress >= 20 && c.progress <= 50, "calibrating: progress shown", c.progress, "20 - 50 %");
 		float wdeg = 0.0f;
 		const bool parsed = sscanf(h.cal.c_str(), "Picture %f", &wdeg) == 1;

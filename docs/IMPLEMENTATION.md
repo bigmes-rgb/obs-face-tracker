@@ -76,7 +76,7 @@ With the follower switched off (detector only) the safety checks pass (holds off
 | 3. Operator law, one profile | `src/x70-framing-law.cpp`: REST / FOLLOW / HOLD / REFRAME / PURSUE; follows only when he travels out of the comfort box; brakes on a quick speed estimate; never swings back while following; catch-up capped by the head's braking distance. One jerk-limited S-curve, identical code on the head (`x70_motion_profile.h`) and in the plugin. Feels Calm / Normal / Lively. | `tests/test-x70-law.cpp`: 96 checks, all pass |
 | 4. Tilt and headroom | Tilt aims at the middle of the face (from the pose) at the chosen headroom; rests inside a band; averaged decisions (nods and bows ignored); moves at once only when the head would leave the picture. Options: Calm, Locked, Off. | Nod test: no tilt movement; step-up test: head back in the picture within 1.2 s |
 | 5. Identity | A lost presenter is taken back only by someone 70-140 % of his size in the picture. Presets now save the framing settings. | Follower replay unchanged on footage |
-| 6. Dedicated X70 feed | Setting "The tracker sees: the X70 itself" turns off the "picture does not follow the head" hold. The feed itself needs the V-8HD AUX output and a second capture device. | — |
+| 6. Dedicated X70 feed | Automatic, no setting. When the filter sits on a source that is not on air in OBS (the X70's own feed, hidden, as at the church), it tracks the whole time, whatever the switcher shows, so the shot is ready when the director cuts to it. Only the joystick's block button, the joystick in hand, motors off, a preset or Pause hold it. Only on a source that is on air (the switcher's program) does it hold while the picture does not follow the head. | End-to-end test, "own feed": with another camera on air it never holds, keeps following, and he is 5 % off centre when the director cuts back |
 | 7. CPU | The 1080p frame is now only copied in OBS's video thread; scaling, conversion and the background measurement run on their own thread. Detector and follower timestamped by arrival. | Compiles against OBS headers; not yet measured on the church PC |
 | 8. Hardware | Not started. The gear play is now measured all the time and compensated; the session log shows it, so whether an encoder is needed will be known after the first service. | — |
 
@@ -125,6 +125,7 @@ With the updated head and plugin, the filter's window and the phone page show on
 | The camera may: turn and tilt / turn only | Tilt: Calm / Locked / Off (an earlier "turn only" becomes Off) |
 | If the person walks out of the picture | Fixed: keeps turning that way for 2 s |
 | Reverse pan / tilt, the control loop, the old framing units | The head knows its directions; speeds are in degrees per second |
+| The tracker sees: program / the X70 itself | Automatic: a source hidden in OBS is the X70's own feed (tracks always); one on air may be the program (holds while another camera is on air) |
 | Kp, OBS frame rate, the head's speed scale and soft start | The calibration (degrees per pixel, delay, gear play) |
 
 The phone page shows the old knobs again with an older plugin. The filter shows the X70 choices only while an X70 head with protocol 2 answers.
@@ -164,7 +165,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | Nobody to follow yet | amber | no one chosen |
 | You are driving | amber | the joystick has the camera (3 s after you let go, tracking takes over) |
 | Going to a preset | amber | |
-| Waiting: another camera is on air | amber | the program is not the X70; countdown to the next look |
+| Waiting: another camera is on air | amber | only when the tracker watches the switcher's program (on air in OBS): it is not the X70 right now; countdown to the next look. Never with the X70's own (hidden) feed |
 | Paused | amber | paused in the dock |
 | Getting to know the camera | amber | not calibrated yet; move it a little with the joystick |
 | Calibrating: 42 % | amber | the button's moves |

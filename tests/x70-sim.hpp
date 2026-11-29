@@ -15,37 +15,46 @@
 
 namespace x70sim {
 
-struct config {
-	float hfov = 13.0f;           // degrees across the picture (full-body shot from about 20 m)
-	float video_delay = 0.10f;    // s, lens to plugin (never measured: 0.06-0.20 plausible)
-	float delay_error = 0.0f;     // s, error of the calibrated video delay
-	float fpx_error = 0.0f;       // relative error of the calibrated focal length
-	bool follower = true;         // follower on every frame; false = detector looks only
-	float frame_rate = 30.0f;     // frames analysed per second while following
-	float follower_ms = 12.0f;    // compute + hand-over
+struct config
+{
+	float hfov = 13.0f;                    // degrees across the picture (full-body shot from about 20 m)
+	float video_delay = 0.10f;             // s, lens to plugin (never measured: 0.06-0.20 plausible)
+	float delay_error = 0.0f;              // s, error of the calibrated video delay
+	float fpx_error = 0.0f;                // relative error of the calibrated focal length
+	bool follower = true;                  // follower on every frame; false = detector looks only
+	float frame_rate = 30.0f;              // frames analysed per second while following
+	float follower_ms = 12.0f;             // compute + hand-over
 	float look = 0.25f, look_proc = 0.09f; // detector only: a look every 'look' s, answered after 'look_proc'
-	float noise = 0.004f;         // measurement jitter, share of the width (0.3-0.4 % measured on footage)
-	float tick = 1.0f / 30.0f;    // OBS frame interval (the law runs on every tick)
-	float wifi = 0.008f;          // s, one way
-	float spike_rate = 0.0f;      // Wi-Fi spikes per second (each delays commands by spike_len)
+	float noise = 0.004f;                  // measurement jitter, share of the width (0.3-0.4 % measured on footage)
+	float tick = 1.0f / 30.0f;             // OBS frame interval (the law runs on every tick)
+	float wifi = 0.008f;                   // s, one way
+	float spike_rate = 0.0f;               // Wi-Fi spikes per second (each delays commands by spike_len)
 	float spike_len = 0.2f;
-	float head_report = 0.025f;   // s between head angle reports
+	float head_report = 0.025f; // s between head angle reports
 	unsigned seed = 1;
+	// faults seen on the real head (29 Nov 2026 test), off unless set:
+	bool looks_too = false; // with the follower, also detector looks (every 'look' s) that see the right person
+	float slide_t0 = -1.0f, slide_len = 0.0f, slide_deg = 0.0f; // the follower slides onto someone else this far
+	float slide_v = 0.0f; // ... at this many degrees a second (0: it jumps there), then snaps back after slide_len
+	float stuck_t0 = -1.0f; // from here the measured head height stays where it was in the picture, at the
+				// top edge (the follower's box stuck there while he moves on)
 };
 
-struct trace {
+struct trace
+{
 	std::vector<double> t;
-	std::vector<float> subj, cam, vcam, vsubj, err, cmd;   // pan
-	std::vector<float> subj_tilt, cam_tilt, vcam_tilt;      // tilt (head top)
+	std::vector<float> subj, cam, vcam, vsubj, err, cmd; // pan
+	std::vector<float> subj_tilt, cam_tilt, vcam_tilt;   // tilt (head top)
 	std::vector<int> mode, tmode;
-	std::vector<float> est_p, est_v, est_vq, err_tilt; // what the plugin believed
+	std::vector<float> est_p, est_v, est_vq, err_tilt;           // what the plugin believed
 	float width_deg = 13.0f, height_deg = 7.3f, body_deg = 5.0f; // as the plugin believes them
-	float true_width_deg = 13.0f, true_height_deg = 7.3f;         // as they are
+	float true_width_deg = 13.0f, true_height_deg = 7.3f;        // as they are
 	double dt = 0.0;
 };
 
 // pan(t), head_top(t) of the presenter on the stage, degrees; body box height in degrees.
-struct stage_path {
+struct stage_path
+{
 	std::vector<double> t;
 	std::vector<float> pan, head, body;
 	bool visible(size_t) const { return true; }
@@ -80,11 +89,25 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 	float cam_t = path.head[0] - g.tilt_of(set.headroom * g.height);
 	float target_p = 0.0f, target_t = 0.0f;
 
-	struct cmd_msg { double at; float vp, vt; x70::profile_limits lp, lt; };
+	struct cmd_msg
+	{
+		double at;
+		float vp, vt;
+		x70::profile_limits lp, lt;
+	};
 	std::deque<cmd_msg> link; // plugin -> head
-	struct frame_msg { double ready; double arrival; float x, y_top, body; };
+	struct frame_msg
+	{
+		double ready;
+		double arrival;
+		float x, y_top, body;
+		bool precise;
+	};
 	std::deque<frame_msg> frames; // pictures on their way to / through the follower
 	double next_frame = 0.0, next_tick = 0.0, next_report = 0.0, next_send = 0.0, spike_until = -1.0;
+	double next_look = 0.0;
+	bool stuck_set = false;
+	float stuck_y = 0.0f;
 	float sent_p = 1e9f, sent_t = 1e9f;
 	double last_send = -1.0;
 
@@ -105,14 +128,43 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 
 		// the lens takes a picture every frame; it reaches the plugin video_delay later
 		const double period = c.follower ? 1.0 / c.frame_rate : c.look;
+		const bool sliding = c.slide_t0 >= 0.0f && now >= c.slide_t0 && now < c.slide_t0 + c.slide_len;
+		const bool stuck = c.stuck_t0 >= 0.0f && now >= c.stuck_t0;
+		if (stuck && !stuck_set) {
+			stuck_y = std::min(truth.y_of(sh - cam_t), 0.0f); // at (or above) the top edge
+			stuck_set = true;
+		}
 		if (now >= next_frame) {
 			next_frame += period;
-			const float xp = truth.x_of(sp - cam_p) + nd(rng) * c.noise * truth.width;
-			const float yt = truth.y_of(sh - cam_t) + nd(rng) * c.noise * truth.width;
+			float xp = truth.x_of(sp - cam_p) + nd(rng) * c.noise * truth.width;
+			float yt = truth.y_of(sh - cam_t) + nd(rng) * c.noise * truth.width;
+			if (sliding && c.follower) {
+				float off = c.slide_deg;
+				if (c.slide_v > 0.0f)
+					off = std::copysign(std::min(std::fabs(c.slide_deg),
+								     c.slide_v * (float)(now - c.slide_t0)),
+							    c.slide_deg);
+				xp = truth.x_of(sp + off - cam_p) + nd(rng) * c.noise * truth.width;
+			}
+			if (stuck)
+				yt = stuck_y + nd(rng) * c.noise * truth.width;
 			const float body_px = sb / truth.deg_per_px();
 			const double arrival = now + c.video_delay;
-			frames.push_back({arrival + (c.follower ? c.follower_ms * 1e-3 : c.look_proc), arrival, xp, yt, body_px});
+			frames.push_back({arrival + (c.follower ? c.follower_ms * 1e-3 : c.look_proc), arrival, xp, yt,
+					  body_px, c.follower});
 		}
+		if (c.follower && c.looks_too &&
+		    now >= next_look) { // a detector look: the right person (slower, noisier)
+			next_look += c.look;
+			const float xp = truth.x_of(sp - cam_p) + nd(rng) * 2.0f * c.noise * truth.width;
+			float yt = truth.y_of(sh - cam_t) + nd(rng) * 2.0f * c.noise * truth.width;
+			if (stuck)
+				yt = stuck_y; // the box is cut at the top edge in the looks too
+			const double arrival = now + c.video_delay;
+			frames.push_back({arrival + c.look_proc, arrival, xp, yt, sb / truth.deg_per_px(), false});
+		}
+		std::stable_sort(frames.begin(), frames.end(),
+				 [](const frame_msg &a, const frame_msg &b) { return a.ready < b.ready; });
 		while (!frames.empty() && frames.front().ready <= now) {
 			const frame_msg f = frames.front();
 			frames.pop_front();
@@ -121,7 +173,7 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 			m.x = f.x;
 			m.y_head_top = f.y_top;
 			m.body_h = f.body;
-			m.precise = c.follower;
+			m.precise = f.precise;
 			est.update(m, g, hist);
 		}
 
@@ -158,10 +210,11 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 			in.height_deg = g.height_deg();
 			in.frame_x_deg = g.pan_of(law.set.frame_x * g.width);
 			in.head_y_deg = g.tilt_of(law.set.headroom * g.height);
-			in.head_cut = truth.y_of(sh - cam_t) < 0.0f;
+			in.head_cut = stuck || truth.y_of(sh - cam_t) < 0.0f;
 			out = law.step(in, (float)c.tick);
 			// VISCA: changed speeds at most 50 a second, a repeat every 0.2 s
-			const bool changed = std::fabs(out.vpan - sent_p) > 1e-3f || std::fabs(out.vtilt - sent_t) > 1e-3f;
+			const bool changed = std::fabs(out.vpan - sent_p) > 1e-3f ||
+					     std::fabs(out.vtilt - sent_t) > 1e-3f;
 			if (now >= next_send && (changed || now - last_send > 0.2)) {
 				double at = now + c.wifi;
 				if (now < spike_until)
@@ -181,7 +234,8 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 			target_p = link.front().vp;
 			target_t = link.front().vt;
 			lim_p = link.front().lp;
-			lim_t = link.front().lp; // the head has one profile for both axes: the pan limits (as x70-v2.cpp sends)
+			lim_t = link.front()
+					.lp; // the head has one profile for both axes: the pan limits (as x70-v2.cpp sends)
 			have_lim = true;
 			link.pop_front();
 		}
@@ -224,12 +278,13 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 }
 
 // The stream numbers of docs/AUDIT.md Section 8, from a trace.
-struct measures {
+struct measures
+{
 	float travel_while_moving = 0; // share of the camera's travel while he moves
 	float calm = 0;                // share of his standing time during which the camera moves
 	float lag = 0;                 // s, best cross-correlation of his speed and the camera's
 	float reversals_per_min = 0;
-	float off_p99 = 0;             // share of the width
+	float off_p99 = 0; // share of the width
 	float tilt_moves_per_min = 0;
 };
 
@@ -287,7 +342,12 @@ inline measures measure(const trace &tr, float body_deg)
 		long cnt = 0;
 		for (size_t i = 0; i + L < n; i += 4) {
 			const double a = tr.vsubj[i], b = tr.vcam[i + L];
-			sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b; cnt++;
+			sa += a;
+			sb += b;
+			saa += a * a;
+			sbb += b * b;
+			sab += a * b;
+			cnt++;
 		}
 		if (cnt < 10)
 			break;

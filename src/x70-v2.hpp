@@ -155,6 +155,8 @@ private:
 
 	// decisions, for the log
 	int last_pmode = -1, last_tmode = -1, last_held = -1, last_on_air = -1;
+	int last_est_restarts = -1;
+	int minute_jumps = 0, minute_tilt_unsure = 0; // position jumps the estimate restarted on; tilt stops (unsure)
 	void log_decisions(const x70::law_input &in);
 
 	// one minute of samples for the statistics line

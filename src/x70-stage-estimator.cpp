@@ -10,8 +10,14 @@ static const float ACC_BH_TILT = 2.0f; // up and down people move less
 static const float MEAS_FOL = 0.015f;  // follower noise, body heights (0.3-0.4 % of the width on service footage)
 static const float MEAS_DET = 0.03f;   // detector box / pose noise, body heights
 static const float MEAS_TILT = 0.03f;
-static const float JUMP_BH = 0.6f;   // a measurement this far from the estimate is a jump
-static const int JUMPS_TO_RESET = 3; // jumps in a row before the estimate restarts on them
+// A measurement farther from the estimate than he can have moved is a jump: four times the filter's own uncertainty,
+// at least JUMP_MIN_BH and at most JUMP_BH body heights. (On the real head a box that took in two people moved the
+// measurement 0.55 body heights in one step; read as a speed, that was a walk at 6.6 degrees a second.)
+static const float JUMP_BH = 0.6f;
+static const float JUMP_MIN_BH = 0.25f;
+static const float JUMP_SAME_BH = 0.25f;  // jumps within this of each other are the same new place
+static const double JUMP_CONFIRM_S = 0.3; // ... seen this long: the estimate starts again there, standing still
+static const int JUMPS_TO_RESET = 3;      // ... and at least this many times
 
 float camera_geometry::pan_of(float x_px) const
 {
@@ -156,13 +162,27 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 		axis p = st.pan, t = st.tilt;
 		ax_predict(p, dt, ACC_BH * st.body_deg);
 		ax_predict(t, dt, ACC_BH_TILT * st.body_deg);
-		if (std::fabs(zp - p.p) > JUMP_BH * st.body_deg) {
-			if (++jumps < JUMPS_TO_RESET)
+		const float gate = std::max(JUMP_MIN_BH * st.body_deg,
+					    std::min(JUMP_BH * st.body_deg, 4.0f * std::sqrt(p.pp + rp * rp)));
+		// (while a jump waits to be confirmed the estimate's uncertainty grows, and with it the gate: a measurement
+		// nearer the jump's place than the estimate's still belongs to the jump)
+		const float d = std::fabs(zp - p.p);
+		if (d > gate || (jumps > 0 && std::fabs(zp - jump_p) < d)) {
+			// not used, and never read as a speed
+			if (jumps == 0 || std::fabs(zp - jump_p) > JUMP_SAME_BH * st.body_deg) {
+				jumps = 1;
+				jump_t0 = tc;
+				jump_p = zp;
+				return false;
+			}
+			jump_p += 0.5f * (zp - jump_p);
+			if (++jumps < JUMPS_TO_RESET || tc - jump_t0 < JUMP_CONFIRM_S)
 				return false;
 			// it really is somewhere else now (the follower was restarted on him, say): start again there
 			ax_init(p, zp, rp);
 			ax_init(t, zt, rt);
 			recent.clear();
+			resets++;
 		}
 		jumps = 0;
 		ax_update(p, zp, rp);

@@ -97,12 +97,16 @@ public:
 	// The estimate moved forward to time t (no new information): angle and speed.
 	bool predict(double t, float &pan, float &vpan, float &tilt, float &vtilt) const;
 	const state &get() const { return st; }
+	int restarts() const { return resets; }
 	// Lost for longer than this: the estimate is no longer valid.
 	void expire(double t_now, double max_age);
 
 private:
 	state st;
-	int jumps = 0;
+	int jumps = 0;        // measurements in a row that jumped away from the estimate
+	double jump_t0 = 0.0; // capture time of the first of them
+	float jump_p = 0.0f;  // where they put him
+	int resets = 0;       // times the estimate started again on a confirmed jump
 	struct recent_s
 	{
 		double t;

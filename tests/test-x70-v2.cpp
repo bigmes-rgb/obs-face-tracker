@@ -143,8 +143,11 @@ static float presenter_at(double t, float &v)
 	static const seg segs[] = {
 		{26.0, 30.0, 1.6f},  // walks right 6.4 degrees
 		{45.0, 50.0, -1.2f}, // walks left 6 degrees
-		{62.0, 63.0, 0.6f},  // a single step
-		{80.0, 86.0, 1.0f},  // walks right while another camera is on air
+		{62.0, 63.5,
+		 0.6f}, // a single slow step of 0.9 degrees: he ends clearly outside the comfort box (0.12 of
+			// the width off, 0.10 is the edge) wherever the camera stopped after the walk (0.6 degrees
+			// ended 0.097-0.108 off over 8 noise seeds: on the edge, so reframing or not was chance)
+		{80.0, 86.0, 1.0f}, // walks right while another camera is on air
 	};
 	// He speeds up and slows down over half a second (a person does not start or stop dead): speed
 	// v * r(t) with r a half-cosine ramp at each end; the distance of each walk is v * (t1 - t0).
@@ -312,6 +315,11 @@ int main(int argc, char **argv)
 					dets.push_back(d);
 				}
 				pt.update(dets, pc.arrive);
+				// as the plugin does (face-tracker-manager.cpp): the follower starts (again) on the presenter
+				// found in this look's picture; without this, follow_update() ignores every follower result
+				float fx0, fy0, fx1, fy1;
+				if (follower && pt.follow_wanted(fx0, fy0, fx1, fy1))
+					pt.follow_started();
 			} else if (follower && pc.person) { // the per-frame follower (NanoTrack in the plugin)
 				const float sx = 1.5f * nd(rng);
 				const float y0 = 240.0f + F_TRUE * std::tan(head.cam_t * RAD);
@@ -451,8 +459,8 @@ int main(int argc, char **argv)
 		framing(std::fabs(at(31.25, m_vc)) < 0.02f * bh && std::fabs(at(51.25, m_vc)) < 0.02f * bh,
 			"at rest 1 s after each walk ends (deg/s)",
 			std::max(std::fabs(at(31.25, m_vc)), std::fabs(at(51.25, m_vc))), "< 0.08");
-		framing(moving_in(62.0, 64.0) == 0.0f, "a single step out of the box: not chased",
-			moving_in(62.0, 64.0), "0");
+		framing(moving_in(62.0, 64.5) == 0.0f, "a single step out of the box: not chased",
+			moving_in(62.0, 64.5), "0");
 		framing(at(70.0, m_off) < 0.05f, "...then eased back within 7 s (off-centre, share of the width)",
 			at(70.0, m_off), "< 0.05");
 		printf("    (camera moving while he stands, all of this minute, slow reframe included: %.1f %%; the audit's "

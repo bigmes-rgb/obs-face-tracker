@@ -108,8 +108,13 @@ def main(fn):
     rows = load(fn)
     # only the time the head was the tracker's: not calibrating, not held (joystick, preset, blocked, off air, paused)
     v2 = [r for r in rows if fnum(r, 'v2', 0) == 1 and fnum(r, 'v2_calibrating', 0) == 0 and fnum(r, 'held', 0) == 0]
-    v2_rows = sum(1 for r in rows if fnum(r, 'v2', 0) == 1)
-    if v2_rows > 0.5 * len(rows) and len(v2) >= 10:
+    # which kind of file: by its columns (a session log has the head's angles but no pixel columns; the share of
+    # protocol 2 rows says nothing when most of the session was spent with tracking blocked or the joystick in hand)
+    cols = set(rows[0].keys()) if rows else set()
+    if 'cam_vpan' in cols:
+        if len(v2) < 10:
+            print('%s: fewer than 10 rows (a second) where the head was the tracker\'s; nothing to score' % fn)
+            return 1
         t = [fnum(r, 't') for r in v2]
         vs = [fnum(r, 'subj_vpan', 0) if fnum(r, 'v2_found', 0) else 0.0 for r in v2]
         vc = [fnum(r, 'cam_vpan', 0) for r in v2]
@@ -123,7 +128,7 @@ def main(fn):
                for i, r in enumerate(v2)]
         kind = 'protocol 2 (degrees, from the head), the tracker\'s time out of %.1f minutes' % (
             (fnum(rows[-1], 't') - fnum(rows[0], 't')) / 60.0)
-    else:
+    elif 'person_v_x' in cols:
         t = [fnum(r, 't') for r in rows]
         vs = [fnum(r, 'person_v_x', 0) if fnum(r, 'found', 0) else 0.0 for r in rows]
         vc = [fnum(r, 'camera_v_x', 0) for r in rows]
@@ -132,6 +137,9 @@ def main(fn):
         off = [abs(fnum(r, 'err_x', float('nan'))) / max(1.0, fnum(r, 'pic_w', 1920)) if fnum(r, 'found', 0) else
                float('nan') for r in rows]
         kind = 'older build (pixels; camera speed only at looks)'
+    else:
+        print('%s: not a recording or session log of this plugin (no cam_vpan or person_v_x column)' % fn)
+        return 1
     s = score(t, vs, vc, off, vct, bh)
     if not s:
         print('Not enough rows in', fn)

@@ -481,11 +481,23 @@ static void ftptz_destroy(void *data)
 	bfree(s);
 }
 
-// Operator: follow the person who is nearest to the yellow cross right now.
+// Operator: follow the person who is nearest to the yellow cross right now. Locking on someone also switches
+// "Choosing the person" to Manual (and saves it): the camera then stays with that person and never gives the lock
+// to somebody else. (On the real head LOCK was pressed six times in three minutes, several times on the same
+// person.)
 static void lock_on_person_at_cross(struct face_tracker_ptz *s)
 {
 	const float x = (float)s->known_width * (0.5f + s->track_x);
 	const float y = (float)s->known_height * (0.5f - s->track_y);
+	if (!s->ftm->follow_manual) {
+		s->ftm->follow_manual = true;
+		obs_data_t *settings = obs_source_get_settings(s->context);
+		if (settings) {
+			obs_data_set_string(settings, "follow_mode", "manual");
+			obs_data_release(settings);
+		}
+		blog(LOG_INFO, "[face-tracker] LOCK: choosing the person is now Manual (only the person locked on)");
+	}
 	s->ftm->presenter.request_lock(x, y);
 }
 
@@ -748,7 +760,7 @@ static obs_properties_t *ftptz_properties(void *data)
 			obs_module_text("Manual: aim the camera so the person is on the yellow cross and press LOCK "
 					"(button above, hotkey, or the head's phone page). The camera stays with that "
 					"person. If they leave the picture it waits for them and never picks somebody "
-					"else by itself."));
+					"else by itself. Pressing LOCK always switches this to Manual."));
 		p = obs_properties_add_list(pp, "lock_hold", obs_module_text("Automatic: if the person is lost"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);

@@ -10,6 +10,9 @@
 // Use:   clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv [hfov]
 //        (or the 29 Nov sermon, 54 min: gunzip -k tests/data/sermon-2026-11-29-*.csv.gz)
 //        CLIP_EVENTS=1 clip_sim ...     the moves that end past him, and the quick turn-backs
+//        CLIP_OPERATOR=1 clip_sim ...   how far the camera trails him: start delay, off-centre while walking / after
+//                                       he stops / standing (CLIP_DAY=1: the church's setup of 29 Nov; CLIP_DELAY=s:
+//                                       another video delay; CLIP_SET="accel=1.5,t_on=0.05": law settings to try)
 //        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
 //        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
 //   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
@@ -140,10 +143,47 @@ static float interp(const std::vector<double> &t, const std::vector<float> &v, d
 	return (float)(v[a] + u * (v[b] - v[a]));
 }
 
+// law settings from the environment, for trying values: CLIP_SET="name=value,name=value"
+static void apply_env(x70::law_settings &s)
+{
+	const char *e = getenv("CLIP_SET");
+	if (!e)
+		return;
+	std::stringstream ss(e);
+	std::string kv;
+	while (std::getline(ss, kv, ',')) {
+		const size_t q = kv.find('=');
+		if (q == std::string::npos)
+			continue;
+		const std::string k = kv.substr(0, q);
+		const float v = (float)atof(kv.c_str() + q + 1);
+#define X70_SET(f)   \
+	if (k == #f) \
+		s.f = v;
+		X70_SET(accel)
+		X70_SET(decel)
+		X70_SET(jerk)
+		X70_SET(kp)
+		X70_SET(v_on)
+		X70_SET(t_on)
+		X70_SET(disp)
+		X70_SET(horizon)
+		X70_SET(start_frac)
+		X70_SET(confirm) X70_SET(heading_far) X70_SET(v_off) X70_SET(t_off) X70_SET(far_off)
+			X70_SET(reframe_after) X70_SET(drift_dist) X70_SET(walk_grace) X70_SET(reframe_speed)
+				X70_SET(v_max) X70_SET(lookahead) X70_SET(lead) X70_SET(comfort)
+#undef X70_SET
+	}
+}
+
 struct scores
 {
 	int moves = 0, past5 = 0, past10 = 0, turnbacks = 0;
 	float past = 0, worst = 0, t_off20 = 0, minutes = 0, calm = 0, p99 = 0;
+	// operator measures: while he walks, how far off the middle; after he starts walking, how long before the
+	// camera moves; 1.5 s after he stops, how far off the middle he is left
+	float walk_off = 0, walk_off90 = 0, start_delay = 0, after_off = 0, sway_moves = 0, stand_off = 0, all_off = 0;
+	int walks = 0;
 };
 
 static scores score(const trace &tr, float hfov)
@@ -176,6 +216,66 @@ static scores score(const trace &tr, float hfov)
 	s.p99 = offs.empty() ? 0.0f : offs[(size_t)(0.99 * (double)(offs.size() - 1))];
 	s.minutes = (float)((tr.t.back() - tr.t.front()) / 60.0);
 	s.calm = measure(tr, tr.body_deg).calm;
+	// walks: his speed (0.17 s smoothing, from the simulator) above a quarter body height a second for 0.5 s or more
+	const float bh = tr.body_deg;
+	std::vector<float> woff, delays, afters;
+	const size_t n = tr.t.size();
+	size_t i = 0;
+	while (i < n) {
+		if (std::fabs(tr.vsubj[i]) > 0.25f * bh) {
+			size_t j = i;
+			while (j < n && std::fabs(tr.vsubj[j]) > 0.25f * bh)
+				j++;
+			if (tr.t[std::min(j, n - 1)] - tr.t[i] >= 0.5) {
+				s.walks++;
+				for (size_t k = i; k < j; k += 8)
+					woff.push_back(std::fabs(tr.subj[k] - tr.cam[k]) / hfov);
+				// first moment the camera turns his way at more than 2 % of the width a second
+				const int dir = tr.vsubj[i] > 0 ? 1 : -1;
+				float d = 3.0f;
+				for (size_t k = i; k < n && tr.t[k] - tr.t[i] < 3.0; k++)
+					if (tr.vcam[k] * (float)dir > 0.02f * hfov) {
+						d = (float)(tr.t[k] - tr.t[i]);
+						break;
+					}
+				delays.push_back(d);
+				const double ta = tr.t[std::min(j, n - 1)] + 1.5;
+				if (ta < tr.t.back())
+					afters.push_back(
+						std::fabs(interp(tr.t, tr.subj, ta) - interp(tr.t, tr.cam, ta)) / hfov);
+			}
+			i = j + 1;
+		} else {
+			i++;
+		}
+	}
+	auto mean = [](std::vector<float> v) {
+		double a = 0;
+		for (float x : v)
+			a += x;
+		return v.empty() ? 0.0f : (float)(a / v.size());
+	};
+	auto pct = [](std::vector<float> v, double q) {
+		if (v.empty())
+			return 0.0f;
+		std::sort(v.begin(), v.end());
+		return v[(size_t)(q * (double)(v.size() - 1))];
+	};
+	{
+		std::vector<float> st, al;
+		for (size_t k = 0; k < n; k += 8) {
+			const float off = std::fabs(tr.subj[k] - tr.cam[k]) / hfov;
+			al.push_back(off);
+			if (std::fabs(tr.vsubj[k]) < 0.08f * bh)
+				st.push_back(off);
+		}
+		s.stand_off = mean(st);
+		s.all_off = mean(al);
+	}
+	s.walk_off = mean(woff);
+	s.walk_off90 = pct(woff, 0.9);
+	s.start_delay = pct(delays, 0.5);
+	s.after_off = mean(afters);
 	return s;
 }
 
@@ -292,9 +392,39 @@ int main(int argc, char **argv)
 	config fixed = day; // build 59: link in step, delay measured
 	fixed.delay_error = 0.0f;
 	fixed.report_stale = 0.0f;
+	if (const char *v = getenv("CLIP_DELAY")) // the video path's delay, for trying (s)
+		fixed.video_delay = (float)atof(v);
 	config fixed_120 = fixed; // build 59 before the delay is measured: 120 ms assumed
 	fixed_120.delay_error = 0.12f - 0.15f;
 
+	if (getenv("CLIP_OPERATOR")) { // the operator measures, for the feels and boxes (body pose, no lead room)
+		printf("\n   feel    box   moves/min  start after he walks  off-centre while walking (mean, 90%%)  "
+		       "left off-centre 1.5 s after he stops  turn-backs/min  moving while he stands\n");
+		const char *feels[] = {"Calm", "Normal", "Lively"};
+		for (int f = 0; f < 3; f++)
+			for (float comfort : {0.06f, 0.10f, 0.16f, 0.34f}) {
+				x70::law_settings s;
+				if (f == 0)
+					x70::feel_calm(s);
+				else if (f == 1)
+					x70::feel_normal(s);
+				else
+					x70::feel_lively(s);
+				s.comfort = comfort;
+				s.lead = 0.0f;
+				apply_env(s);
+				const stage_path p = path_of(c, hfov, false);
+				const scores r = score(run(p, getenv("CLIP_DAY") ? day : fixed, s), hfov);
+				printf("   %-6s  %3.0f%%   %5.2f        %4.2f s                  %3.0f%%  %3.0f%%"
+				       "                          %3.0f%%                    %5.2f          %4.1f%%      standing "
+				       "%3.1f%%  overall %3.1f%%\n",
+				       feels[f], 200.0f * comfort, r.moves / r.minutes, r.start_delay,
+				       100.0f * r.walk_off, 100.0f * r.walk_off90, 100.0f * r.after_off,
+				       r.turnbacks / r.minutes, 100.0f * r.calm, 100.0f * r.stand_off,
+				       100.0f * r.all_off);
+			}
+		return 0;
+	}
 	if (getenv("CLIP_GRID")) { // every combination of the service settings, build 59 (link in step, delay measured)
 		printf("\n   sees  feel    box   lead  moves/min  past him >5%%  >10%%  turn-backs/min  off-centre 99%%  >20%% off  "
 		       "moving while he stands\n");

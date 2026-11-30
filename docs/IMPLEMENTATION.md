@@ -128,11 +128,33 @@ gave how far the on-air camera turned. So the walk is where he really went, what
 
 - **Lead room adds overshoot in every combination.** The camera is already level with him when he stops (his walks
   are short), so it ends past him. On the 28 Nov footage it makes no real difference. The default is now "None".
-- **Calm with the Large box suits this preacher:** half the moves of Medium, a third of the turn-backs, the fewest
-  moves past him. He stays within 19 % of the middle 99 % of the time.
+- **Calm with the Large box is the calmest camera for this preacher:** half the moves of Medium, a third of the
+  turn-backs, the fewest moves past him. But it leaves him further off-centre (below).
 - **On the 28 Nov footage the Large box lets the presenter get up to 25 % off-centre** (Medium: 17 %). So feel and box
   stay a choice for the church, not a new default.
 - **The custom 68 % box leaves him more than 20 % off-centre 9 % of the time.**
+
+**Keeping him in the middle (the camera trailing him).** Measured over the same 54 min, build 59, no lead room:
+
+| Setup | Starts after he walks | Off-centre while walking (mean / 90 %) | Left off-centre 1.5 s after he stops | Off-centre overall | Turn-backs/min |
+| --- | --- | --- | --- | --- | --- |
+| As at the church that day (Calm, custom 68 %, link out of step, delay 16 ms) | mostly not at all | 10 % / 23 % | 11 % | 9.3 % | 0.07 |
+| Calm, Large | mostly not at all | 8 % / 17 % | 8 % | 6.4 % | 0.13 |
+| **Calm, Medium** | **0.75 s** | **7 % / 15 %** | **5 %** | **4.6 %** | **0.43** |
+| Normal, Medium | 0.60 s | 7 % / 15 % | 4 % | 4.1 % | 0.67 |
+
+- **The custom 68 % box doubled how far off-centre he was.** He walks in short steps (median 0.7 s) that rarely
+  leave such a box, so the camera seldom moved with him and left him where he stopped.
+- **The rest is reacting, not the law.** An ideal reacting system (40 ms video path, no time to confirm a walk, a
+  head three times faster) gets 5-6 % / 10-11 % while he walks, with twice the turn-backs: a 0.7 s step is mostly
+  over before any reaction. An operator beats this by seeing the step coming (weight shift, a turn of the shoulders
+  or head), which needs the X70's own pictures of him to learn.
+- **Two law changes were tried and not kept.**
+  - Follow as soon as he walks 0.15-0.35 body heights, wherever he is, and finish each move centred: no better
+    while walking, 1.5-2 times the moves and 2-3 times the turn-backs.
+  - Creep to the middle once he has stood 2 s: 1 % closer on average, with the camera drifting 17-26 % of the time
+    he stands.
+- **For keeping him in the middle, the Medium box.** The release notes recommend Calm, Medium, no lead room.
 
 **What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
 - 2 are him walking out and stepping back.

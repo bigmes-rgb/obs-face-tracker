@@ -156,6 +156,26 @@ gave how far the on-air camera turned. So the walk is where he really went, what
     he stands.
 - **For keeping him in the middle, the Medium box.** The release notes recommend Calm, Medium, no lead room.
 
+**What would close the gap: seeing the step coming.** The same 54 min, Normal, Medium, with the detector given
+foresight (`CLIP_FORESIGHT`):
+
+| Foresight | Camera starts after he does | Off-centre while walking (mean / 90 %) | Turn-backs/min |
+| --- | --- | --- | --- |
+| none (today) | 0.60 s | 7 % / 15 % | 0.67 |
+| 0.2 s | 0.43 s | 6 % / 12 % | 0.69 |
+| 0.4 s | 0.19 s | 5 % / 9 % | 0.63 |
+| 0.6 s | 0.03 s | 3 % / 7 % | 0.69 |
+
+- Foresight halves the worst trailing and adds no movement.
+- The body prepares a step about 0.3-0.5 s before the heel leaves the floor (anticipatory postural adjustments).
+- In this stream the upper body gives no early cue: hips and shoulders show a walk at the same time as today's
+  detection (about 0.4 s after it starts). The legs, where the cue is, are under the stream's banner or behind the
+  pulpit.
+- So the next step needs pictures with the feet in them (the X70's own feed, or a fixed wide camera's clean feed)
+  of several people walking. A step predictor trained on them can label itself from what each person did next.
+- Predicting where he stops from the smooth-walk speed curve was also tried. It was worse than keeping his present
+  speed, which the estimator already does.
+
 **What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
 - 2 are him walking out and stepping back.
 - 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.

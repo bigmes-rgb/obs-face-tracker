@@ -12,7 +12,8 @@
 //        CLIP_EVENTS=1 clip_sim ...     the moves that end past him, and the quick turn-backs
 //        CLIP_OPERATOR=1 clip_sim ...   how far the camera trails him: start delay, off-centre while walking / after
 //                                       he stops / standing (CLIP_DAY=1: the church's setup of 29 Nov; CLIP_DELAY=s:
-//                                       another video delay; CLIP_SET="accel=1.5,t_on=0.05": law settings to try)
+//                                       another video delay; CLIP_SET="accel=1.5,t_on=0.05": law settings to try;
+//                                       CLIP_FORESIGHT=s: the detector sees him s seconds ahead)
 //        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
 //        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
 //   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
@@ -87,6 +88,12 @@ static stage_path path_of(const clip &c, float hfov, bool box)
 		p.meas.push_back((sm / k - 320.0f) / ppd);
 		p.head.push_back(-(st / k - 180.0f) / ppd);
 		p.body.push_back((sh / k) / ppd);
+	}
+	// foresight: the detector sees him this many seconds ahead (what reading a step before it is taken would give)
+	if (const char *f = getenv("CLIP_FORESIGHT")) {
+		const size_t ahead = (size_t)(atof(f) * 30.0 + 0.5);
+		for (size_t i = 0; i < n; i++)
+			p.meas[i] = p.pan[std::min(n - 1, i + ahead)];
 	}
 	return p;
 }
@@ -169,9 +176,11 @@ static void apply_env(x70::law_settings &s)
 		X70_SET(disp)
 		X70_SET(horizon)
 		X70_SET(start_frac)
-		X70_SET(confirm) X70_SET(heading_far) X70_SET(v_off) X70_SET(t_off) X70_SET(far_off)
-			X70_SET(reframe_after) X70_SET(drift_dist) X70_SET(walk_grace) X70_SET(reframe_speed)
-				X70_SET(v_max) X70_SET(lookahead) X70_SET(lead) X70_SET(comfort)
+		X70_SET(confirm)
+		X70_SET(heading_far)
+		X70_SET(v_off) X70_SET(t_off) X70_SET(far_off) X70_SET(reframe_after) X70_SET(drift_dist)
+			X70_SET(walk_grace) X70_SET(reframe_speed) X70_SET(v_max) X70_SET(lookahead) X70_SET(lead)
+				X70_SET(comfort)
 #undef X70_SET
 	}
 }

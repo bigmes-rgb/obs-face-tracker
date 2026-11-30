@@ -51,6 +51,45 @@ New in the OBS log:
 
 **OBS CPU was about 50 %, and one detection took 160 to 480 ms.** The hidden X70 capture ("Video Capture Device 2") runs at 1920x1080, 50 fps MJPEG. Setting it to 1280x720 at 30 fps should roughly halve the decoding and detection work without hurting the tracking.
 
+## Overshoot (29 Nov, all four sessions)
+
+The camera tended to overshoot.
+
+**Where.** Searching the session logs for moves that swing back:
+- **16:19:58, build 57:** the camera went 3.6° → 7.8° → 0.1° → 5.4° → 4.0° in 10 s, 19° of travel for a net 0.4°.
+- **14:04–14:05, build 53:** 4 back-and-forths, up to 21 times the travel needed.
+
+**Why: the calibration in use was wrong.**
+- At 16:19: a video delay of 16 ms where the automatic checks a minute later measured 140–154 ms, and a picture of 8.75° where it was about 7.8°.
+- At 14:04: a picture of 20° where the camera was zoomed to about 10°.
+- The law simulator with these errors reproduces the behaviour: the 16 ms delay gives 1–2 swings and 150–180 % travel after a brisk step; the 20° width never settles.
+
+**Why the delay was wrong: the camera link fell out of step.**
+
+| Session | Link in step (round trip about 7 ms) | After a late reply (round trip about 1 ms) |
+| --- | --- | --- |
+| 12:17 | until 13:06 | from 13:07 |
+| 13:11 | until 13:19; the delay measured 146–160 ms | from 13:20 until OBS closed at 16:16; the delay measured 0–20 ms, 15 times |
+| 16:17 (fresh start) | throughout; the delay measured 140–154 ms | n/a |
+
+How the link falls out of step:
+1. When a reply comes after the plugin has stopped waiting (700 ms), it stays in the connection.
+2. Every later answer is then read one request late. Each further late reply adds another step.
+3. The head's clock in the angle reports is fitted to the earliest-arriving answers. Once all of them are late, every angle is stamped late by that much: about 150 ms on 29 Nov.
+4. The calibration then found a delay of 0 ms, the Calibrate button at 14:09 stored it, and the next session (with a healthy link) ran on it.
+
+The "round trip" of 1 ms was the sign: the answer was already waiting when it was asked for. The 14:09 session rows show it too: the picture moved before the head said it did.
+
+**Fixes:**
+
+| Where | Fix | Test |
+| --- | --- | --- |
+| `libvisca-thread.cpp` (plugin: needs the installer) | Before every request, whatever is still waiting in the connection is read and thrown away, so every answer belongs to the request just sent. The OBS log says when that happened. | `test-x70-link late`: the pretend head answers two requests after the plugin stopped waiting. The old code ends with a "round trip" of 0.09 ms; the new one keeps a real 7 ms. |
+| `x70-calibration` (tracking core) | A video delay below 50 ms (the camera, the capture card and OBS take at least two or three frames) is never taken. The button keeps the delay in use; the automatic calibration fits the width with the known delay. | `test-x70-calibration`: head angles 150 ms late give a fitted delay of 0 ms (as on 29 Nov); it is refused, and the width still comes out within 2 %. |
+| `x70-v2` (tracking core) | A stored delay below 50 ms (the 16 ms now stored at the church) is treated as unknown and measured again. A measured delay is no longer thrown away while a different picture width waits for confirmation (at 16:20 a measured 140 ms was). Two answers within 8 % (was 5 %) count as the same width: zoomed in, they scatter by up to 5 %. | `test-x70-v2 stored-delay`: starting from the stored 16 ms, it is refused, measured again as 128 ms (true 120), and the delay in use never drops below 50 ms. |
+
+**Not read in full:** the session log of 13:11 grew to 19.8 MB, over the 10 MB the Drive connector downloads. Its OBS log (the whole three hours) and its first hour were analysed.
+
 ## Updating the tracking while OBS runs
 
 OBS cannot unload or reload a plugin while it runs. I checked libobs at 30.0, 32.0 and master:

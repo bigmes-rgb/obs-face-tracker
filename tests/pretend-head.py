@@ -3,7 +3,7 @@
 # firmware (x70-head, x70_head.ino: viscaHandle) does, moves its two axes with the same S-curve profile
 # (x70_motion_profile.h), answers the protocol-2 angle report with its own millisecond clock (deliberately offset from
 # the PC's), and can delay its replies to imitate Wi-Fi.
-#   python3 tests/pretend-head.py --port 5678 [--legacy] [--delay-ms 3-15] [--blocked]
+#   python3 tests/pretend-head.py --port 5678 [--legacy] [--delay-ms 3-15] [--blocked] [--late N]
 import argparse, math, random, socket, struct, threading, time
 
 ap = argparse.ArgumentParser()
@@ -12,6 +12,9 @@ ap.add_argument('--legacy', action='store_true', help='an older head: does not k
 ap.add_argument('--delay-ms', default='2-12', help='reply delay range, like Wi-Fi')
 ap.add_argument('--blocked', action='store_true', help='tracking blocked on the head (state 1)')
 ap.add_argument('--log', default='', help='file to log received commands')
+ap.add_argument('--late', type=int, default=0,
+                help='answer N angle-report requests (from the 40th) 0.9 s late, after the plugin has stopped waiting '
+                     '(a Wi-Fi stall; on the church PC a few of these put the link out of step for hours)')
 args = ap.parse_args()
 dlo, dhi = [float(v) for v in args.delay_ms.split('-')]
 
@@ -122,6 +125,10 @@ def serve(conn):
             r = handle(pkt)
             if r:
                 time.sleep(random.uniform(dlo, dhi) / 1000.0)
+                with lock:
+                    nrep = state['n_report']
+                if args.late and len(r) > 20 and 40 <= nrep < 40 + args.late:
+                    time.sleep(0.9)
                 try: conn.sendall(r)
                 except OSError: return
 

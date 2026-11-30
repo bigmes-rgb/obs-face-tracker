@@ -118,6 +118,7 @@ private:
 	std::deque<float> auto_f, auto_d, auto_bp, auto_bt;
 	float auto_pending_f = 0.0f; // a different picture width seen once: waits for a second answer to agree
 	bool delay_known = false, play_known = false; // measured at least once (button, stored, or automatic)
+	bool stored_delay_warned = false;             // said once that a stored delay was impossible
 	double auto_block_until = 0.0;                // no automatic window over a button calibration or a time off air
 	int auto_tries = 0, auto_rejected = 0, auto_accepted = 0;
 	float notlive_t =

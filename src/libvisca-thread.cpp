@@ -9,6 +9,7 @@
 #include "libvisca-thread.hpp"
 #include "libvisca.h"
 #include <algorithm>
+#include <atomic>
 #include <string>
 #ifdef _WIN32
 #include <winsock.h>
@@ -101,6 +102,79 @@ static void tune_tcp_socket(struct _VISCA_interface *iface)
 #endif
 }
 
+// A reply that comes after the plugin stopped waiting (the 700 ms above) stays in the connection, and would be read as
+// the answer to the next request; from then on every answer would be one exchange old, and each further late reply
+// would add one more. The head's clock in the angle reports would then be fitted to answers that are already old,
+// so every angle would be stamped late by that much. On the church PC this went on for three hours after a few late
+// replies: the head's angles were about 150 ms old, the automatic calibration measured a video delay of 0 ms, and the
+// camera overshot. So before each request, whatever is still waiting in the connection is read and thrown away:
+// every answer belongs to the request just sent.
+static const VISCA_callback_t *tcp_callback_orig = nullptr;
+static VISCA_callback_t tcp_callback_drained;
+static std::atomic<long> stale_bytes_dropped{0}, stale_drops{0};
+
+static int drain_socket(struct _VISCA_interface *iface)
+{
+	if (!iface || !iface->ctx)
+		return 0;
+#ifdef _WIN32
+	SOCKET fd = *(SOCKET *)iface->ctx;
+#else
+	int fd = *(int *)iface->ctx;
+#endif
+	int total = 0;
+	for (int k = 0; k < 64; k++) {
+		fd_set rf;
+		FD_ZERO(&rf);
+		FD_SET(fd, &rf);
+		struct timeval tv;
+		tv.tv_sec = 0;
+		tv.tv_usec = 0;
+		if (select((int)fd + 1, &rf, NULL, NULL, &tv) <= 0)
+			break;
+		char b[256];
+		const int n = (int)recv(fd, b, sizeof b, 0);
+		if (n <= 0)
+			break; // closed or failed: the request that follows fails, and the link reconnects
+		total += n;
+	}
+	if (total > 0) {
+		stale_bytes_dropped += total;
+		stale_drops++;
+	}
+	return total;
+}
+
+static int drained_write(struct _VISCA_interface *iface, const void *buf, int length)
+{
+	drain_socket(iface);
+	return tcp_callback_orig->write(iface, buf, length);
+}
+
+static void use_drained_callback(struct _VISCA_interface *iface)
+{
+	if (!iface || !iface->callback)
+		return;
+	if (!tcp_callback_orig) {
+		tcp_callback_orig = iface->callback;
+		tcp_callback_drained = *iface->callback;
+		tcp_callback_drained.write = drained_write;
+	}
+	if (iface->callback == tcp_callback_orig)
+		iface->callback = &tcp_callback_drained;
+}
+
+void libvisca_thread::log_stale_drops()
+{
+	const long n = stale_drops.exchange(0);
+	const long bytes = stale_bytes_dropped.exchange(0);
+	if (n > 0)
+		blog(LOG_INFO,
+		     "camera link: %ld late %s (%ld bytes) came after the plugin had stopped waiting; thrown away, so "
+		     "every answer is the one to the request just sent",
+		     n, n == 1 ? "reply" : "replies", bytes);
+}
+
 void libvisca_thread::thread_connect()
 {
 	pthread_mutex_lock(&mutex);
@@ -122,6 +196,7 @@ void libvisca_thread::thread_connect()
 		return;
 	}
 	tune_tcp_socket(iface_new);
+	use_drained_callback(iface_new);
 
 	if (iface) {
 		VISCA_close(iface);

@@ -28,6 +28,17 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	if (set.f_per_width <= 0.0f && s.f_per_width > 0.0f && s.cal_source == "button")
 		delay_known = play_known = true; // the button's calibration, stored: all measured
 	set = s;
+	if (set.delay < x70::VIDEO_DELAY_MIN) {
+		// a delay no picture can have (stored while the camera link was out of step, 29 Nov): measured again
+		if (!stored_delay_warned)
+			blog(LOG_WARNING,
+			     "X70: the stored video delay (%.0f ms) cannot be right (a picture takes at least %.0f ms from "
+			     "the lens to OBS); measuring it again from the camera's movement",
+			     1000.0 * set.delay, 1000.0 * x70::VIDEO_DELAY_MIN);
+		stored_delay_warned = true;
+		set.delay = 0.12f; // a usual lens-to-OBS delay, until it is measured
+		delay_known = false;
+	}
 	if (w > 0 && h > 0) {
 		width = w;
 		height = h;
@@ -219,7 +230,7 @@ void x70v2_state::start_auto_calibration(double now)
 	auto_last_try = now;
 	auto_tries++;
 	autocal.width = (float)width;
-	autocal.known_delay = delay_known && geom.valid() ? set.delay : -1.0f;
+	autocal.known_delay = delay_known && geom.valid() && set.delay >= x70::VIDEO_DELAY_MIN ? set.delay : -1.0f;
 	autocal.begin(now);
 	for (const auto &h : head_recent)
 		if (h.t >= t0)
@@ -262,20 +273,30 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	solved = false;
 	if (!solving_auto) {
 		blog(result.ok ? LOG_INFO : LOG_WARNING, "X70 calibration: %s", result.message.c_str());
+		if (result.ok && result.delay_impossible)
+			blog(LOG_WARNING,
+			     "X70 calibration: the video delay came out at %.0f ms, which cannot be (a picture takes at least "
+			     "%.0f ms from the lens to OBS): %s",
+			     1000.0 * result.delay, 1000.0 * x70::VIDEO_DELAY_MIN,
+			     delay_known ? "the delay in use is kept"
+					 : "it will be measured from the camera's movement");
 		if (result.ok) {
 			x70v2_settings s2 = set;
 			s2.f_per_width = result.f_px / (float)width;
-			s2.delay = result.delay;
+			if (result.delay_measured)
+				s2.delay = result.delay;
 			s2.back_pan = result.backlash_pan;
 			s2.back_tilt = result.backlash_tilt;
 			s2.cal_source = "button";
 			// the button's answer starts the automatic refinement afresh
 			auto_f.assign(1, s2.f_per_width);
-			auto_d.assign(1, s2.delay);
+			if (result.delay_measured)
+				auto_d.assign(1, s2.delay);
 			auto_bp.assign(1, s2.back_pan);
 			auto_bt.assign(1, s2.back_tilt);
 			auto_pending_f = 0.0f;
-			delay_known = play_known = true;
+			delay_known = delay_known || result.delay_measured;
+			play_known = true;
 			apply(s2, width, height);
 			est.reset();
 			law.reset();
@@ -289,8 +310,8 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	     "pan %.2f (%s) / tilt %.2f (%s) degrees",
 	     result.ok && result.r2 >= 0.99f ? "accepted," : "not used,", 100.0 * result.r2,
 	     result.f_px > 0.0f ? 2.0 * std::atan(0.5 * width / result.f_px) / RADF : 0.0, 1000.0 * result.delay,
-	     result.delay_measured ? "measured" : "not measurable", result.backlash_pan,
-	     result.backlash_pan_measured ? "measured" : "not measurable", result.backlash_tilt,
+	     result.delay_measured ? "measured" : (result.delay_impossible ? "impossible: not used" : "not measurable"),
+	     result.backlash_pan, result.backlash_pan_measured ? "measured" : "not measurable", result.backlash_tilt,
 	     result.backlash_tilt_measured ? "measured" : "not measurable");
 	if (!result.ok || result.r2 < 0.99f) {
 		auto_rejected++;
@@ -303,7 +324,7 @@ void x70v2_state::finish_solve(bool &save_calibration)
 		 result.delay_measured ? "" : ", delay not measurable in this movement",
 		 result.backlash_pan_measured ? "" : ", gear play not measurable in this movement");
 	x70v2_settings s3 = set;
-	bool big_change = false;
+	bool big_change = false, width_waits = false;
 	if (!geom.valid()) {
 		auto_f.assign(1, f_new);
 		auto_d.clear();
@@ -315,17 +336,18 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	} else {
 		if (auto_f.empty()) // calibrated in an earlier session: the values in use are the reference
 			auto_f.assign(1, geom.f_px / (float)width);
-		if (auto_d.empty())
+		if (auto_d.empty() && delay_known)
 			auto_d.assign(1, set.delay);
 		if (auto_bp.empty())
 			auto_bp.assign(1, set.back_pan);
 		if (auto_bt.empty())
 			auto_bt.assign(1, set.back_tilt);
 		const float f_now = geom.f_px / (float)width; // with any zoom measured since
-		if (std::fabs(f_new / f_now - 1.0f) < 0.05f) {
+		// (zoomed in, answers for the same picture scatter by up to 5 %: 8 % is the same width)
+		if (std::fabs(f_new / f_now - 1.0f) < 0.08f) {
 			auto_pending_f = 0.0f;
 			push5(auto_f, f_new);
-		} else if (auto_pending_f > 0.0f && std::fabs(f_new / auto_pending_f - 1.0f) < 0.05f) {
+		} else if (auto_pending_f > 0.0f && std::fabs(f_new / auto_pending_f - 1.0f) < 0.08f) {
 			// two answers in a row agree on a different picture width: a zoom or a moved camera
 			auto_f.assign({auto_pending_f, f_new});
 			auto_pending_f = 0.0f;
@@ -334,8 +356,10 @@ void x70v2_state::finish_solve(bool &save_calibration)
 			     "X70: the picture's width changed (zoom or a moved camera?): recalibrated itself: %s",
 			     result.message.c_str());
 		} else {
-			auto_pending_f = f_new; // a single different answer: wait for a second one
-			return;
+			// a single different answer: the width waits for a second one (the delay and the play are still taken:
+			// a zoom does not change them, and on 29 Nov a good delay was thrown away here)
+			auto_pending_f = f_new;
+			width_waits = true;
 		}
 	}
 	if (result.delay_measured) {
@@ -348,7 +372,7 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	}
 	if (result.backlash_tilt_measured)
 		push5(auto_bt, result.backlash_tilt);
-	s3.f_per_width = median(auto_f, f_new);
+	s3.f_per_width = width_waits ? set.f_per_width : median(auto_f, f_new);
 	s3.delay = median(auto_d, set.delay);
 	s3.back_pan = median(auto_bp, set.back_pan);
 	s3.back_tilt = median(auto_bt, set.back_tilt);
@@ -564,6 +588,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 				want_calibration = true;
 			} else {
 				cal.width = (float)width;
+				cal.known_delay = delay_known && set.delay >= x70::VIDEO_DELAY_MIN ? set.delay : -1.0f;
 				cal.begin(now);
 				blog(LOG_INFO,
 				     "X70 calibration: started (the camera moves a few degrees and comes back, about 10 s)");

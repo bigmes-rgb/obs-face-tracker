@@ -57,6 +57,7 @@ class libvisca_thread : public ptz_backend {
 	bool trk_changed = false;
 	uint64_t trk_sent_ns = 0;
 	void v2_send_status_if_due();
+	void log_stale_drops(); // a line in the OBS log when late replies were thrown away (see drain_socket)
 	int ask_protocol();
 
 	static void *thread_main(void *);
@@ -121,6 +122,7 @@ public:
 	}
 	bool take_link_stats(link_stats &out) override
 	{
+		log_stale_drops();
 		pthread_mutex_lock(&rep_mutex);
 		out = link_stats();
 		out.exchanges = st_exchanges;

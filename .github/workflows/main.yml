@@ -440,7 +440,7 @@ jobs:
           - Ignores a detector box that suddenly jumps onto someone else (or takes in two people), and stops the tilt if the head point sticks to the edge of the picture
           - Session log of every service (Videos, X70 tracking recordings, sessions) for scoring and tuning
 
-          Settings for a service: Feel Calm, Tilt Calm, Tolerance box Medium, Head room Normal, Space in front of a walking person None; LOCK on the preacher at the start (LOCK also switches "Choosing the person" to Manual, so the camera stays with him).
+          Settings for a service: Feel Calm (or try the new Predictive), Tilt Calm, Tolerance box Medium, Head room Normal, Space in front of a walking person None; LOCK on the preacher at the start (LOCK also switches "Choosing the person" to Manual, so the camera stays with him).
           For less CPU: set the hidden X70 capture (Video Capture Device 2) to 1280x720 at 30 fps.
 
           Based on norihiro/obs-face-tracker (GPL-2.0). Person detection: YOLOX (Apache-2.0) run by ncnn (BSD-3-Clause). Source: the `low-cpu` branch of this repository.

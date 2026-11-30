@@ -224,6 +224,34 @@ detector's box covers head to waist. Normal feel, Medium box:
   the X70's own 1920x1080 picture at knee level he is 3-4 times larger and the knees show the stepping leg: to be
   tested on its recordings.
 
+**The Predictive feel (in the plugin).** The planner above, built into the framing law (`law_settings.predictive`,
+`feel_predictive`; Feel "Predictive (new)" in OBS and on the phone page).
+- **The rules still decide when the camera moves.** That keeps their proven guards: a sway, a box that jumps onto
+  someone else, the noise of slow detector looks. The planner decides how: the speed, and where the move ends.
+  It runs until it has brought the camera to rest itself; when it would stop before the rules have finished a
+  move, the rules finish it. A slow reframe of someone standing, and the turn after him when he is lost at the
+  edge, stay the rules'.
+- **Measured on the 54 min sermon, Normal against Predictive:**
+
+| | Off-centre overall | While walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, Medium, Normal | 4.1 % | 7 % / 15 % | 0 | 0.67 |
+| Full body, Medium, Predictive | 3.8 % | 7 % / 13 % | 0 | 0.84 |
+| Knee level, Medium, Normal | 4.9 % | 10 % / 20 % | 0.12 % | 1.71 |
+| Knee level, Medium, Predictive | 4.3 % | 9 % / 18 % | 0.07 % | 1.28 |
+
+- **28 Nov footage:** lag 0.77 s (Normal 0.81), worst off-centre 16.9 % (17.4 %), reversals 0.4/min (0.4).
+- **Tests:** the scenarios run with Predictive too, under the looser limits Calm, Lively and the Large box get (it
+  comes to rest about 1 s after he stops, against Normal's 0.8 s: it brakes more smoothly). The end-to-end test
+  runs a "predictive" mode. Its single step at 62 s now checks the rule whichever way the step falls (outside the
+  box: eased back; inside: still), because Predictive ends the walk before it better centred and the same step stays
+  inside the box.
+- **Tried and not kept:** finer slow speeds (the camera crept and hunted: 23-30 checks failed); a cost on where a
+  move ends (the camera kept creeping after he stopped); letting the planner start moves itself (it chased a box
+  that jumped onto someone else and reversed on slow, noisy looks).
+- The interface to the tracking core is unchanged, so "Update tracking now" brings the planner; the option in the
+  Feel list needs the new installer (or the phone page).
+
 **What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
 - 2 are him walking out and stepping back.
 - 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.

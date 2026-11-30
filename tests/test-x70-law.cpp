@@ -185,10 +185,36 @@ static void dump(const char *name, const trace &tr)
 	fclose(f);
 }
 
+static bool g_predictive = getenv("X70_PREDICTIVE") != nullptr; // the Predictive feel instead of Normal
 static x70::law_settings normal_settings()
 {
 	x70::law_settings s;
 	x70::feel_normal(s);
+	if (g_predictive)
+		x70::feel_predictive(s);
+	if (const char *v = getenv("X70_PLAN")) { // tuning aid: "plan_centre=0.6,plan_change=0.2"
+		std::stringstream ss(v);
+		std::string kv;
+		while (std::getline(ss, kv, ',')) {
+			const size_t q = kv.find('=');
+			if (q == std::string::npos)
+				continue;
+			const std::string k = kv.substr(0, q);
+			const float x = (float)atof(kv.c_str() + q + 1);
+			if (k == "plan_centre")
+				s.plan_centre = x;
+			else if (k == "plan_change")
+				s.plan_change = x;
+			else if (k == "plan_tau")
+				s.plan_tau = x;
+			else if (k == "plan_start")
+				s.plan_start = x;
+			else if (k == "plan_horizon")
+				s.plan_horizon = x;
+			else if (k == "plan_end")
+				s.plan_end = x;
+		}
+	}
 	// tuning aids: X70_START_FRAC, X70_HORIZON, X70_KP override the defaults
 	if (const char *v = getenv("X70_START_FRAC"))
 		s.start_frac = (float)atof(v);
@@ -617,6 +643,14 @@ int main(int argc, char **argv)
 		c2.follower = false;
 		scenarios(c2, "stress: detector looks only (4 a second, 90 ms each)", false);
 	}
+	if (!g_predictive) { // the Predictive feel: the planner chooses the pan speed
+		g_predictive = true;
+		scenarios(c, "Predictive feel (planner), Medium box, video path 100 ms, follower", false);
+		config c2 = c;
+		c2.follower = false;
+		scenarios(c2, "Predictive feel, detector looks only", false);
+		g_predictive = false;
+	}
 	std::vector<stage_path> shots;
 	const char *fn = argc > 1 ? argv[1] : "tests/data/footage-2026-11-28.csv";
 	if (!load_footage(fn, shots)) {
@@ -649,6 +683,9 @@ int main(int argc, char **argv)
 		footage(shots, c, "Calm feel", false, calm);
 		footage(shots, c, "Lively feel", false, lively);
 		footage(shots, c, "Large comfort box", false, large);
+		x70::law_settings pred = set;
+		x70::feel_predictive(pred);
+		footage(shots, c, "Predictive feel (planner)", false, pred);
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

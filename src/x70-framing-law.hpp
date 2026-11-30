@@ -53,6 +53,18 @@ struct law_settings
 	float v_max = 0.9f;          // widths / s, never faster than this
 	float pursuit = 2.0f;        // s to keep turning when he walks out of the picture while followed
 	float lookahead = 0.10f;     // s: the head needs about this long to act on a command
+	// Predictive feel: once the rules below decide the camera moves, a planner chooses the pan speed and where the
+	// move ends (model predictive control). Every frame it tries head speeds,
+	// rolls the head's own motion profile forward plan_horizon seconds against where he will be (his speed, fading
+	// over plan_tau: walks on a stage are short, so the camera plans to arrive where he stops), and keeps the speed
+	// whose path frames him best. His offset costs little inside the comfort box and a lot outside it; starting to
+	// move (plan_start) and changing speed (plan_change) cost a little, so a sway is not worth a move. Measured on the
+	// 29 Nov sermon (54 min, 314 walks), at the same camera activity it frames him better than the rules below.
+	bool predictive = false;
+	float plan_tau = 0.4f, plan_horizon = 1.2f, plan_start = 0.006f, plan_centre = 0.3f, plan_change = 0.5f,
+	      plan_effort = 0.002f;
+	float plan_end = 0.0f; // weight of where a move ends: near the framing point (0.3 of the comfort box); off: it
+			       // kept the camera creeping after he stopped
 	float tilt_reframe_speed = 0.025f; // heights / s
 	float tilt_reframe_after = 2.0f;   // s outside the band before a tilt reframe
 };
@@ -60,6 +72,7 @@ struct law_settings
 void feel_calm(law_settings &s);
 void feel_normal(law_settings &s);
 void feel_lively(law_settings &s);
+void feel_predictive(law_settings &s); // Normal, with the planner choosing the pan speed
 
 struct law_input
 {
@@ -101,6 +114,8 @@ public:
 	pan_mode mode() const { return pm; }
 
 private:
+	float plan_pan(const law_input &in, const profile_limits &lim, float W, float dt);
+	float plan_last_u = 0.0f; // the planner's last pan speed
 	pan_mode pm = pan_mode::rest;
 	tilt_mode tm = tilt_mode::rest;
 	float anchor = 0.0f;

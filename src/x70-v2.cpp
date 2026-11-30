@@ -46,6 +46,8 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	x70::law_settings ls;
 	if (set.feel == "calm")
 		x70::feel_calm(ls);
+	else if (set.feel == "predictive")
+		x70::feel_predictive(ls);
 	else if (set.feel == "lively")
 		x70::feel_lively(ls);
 	else

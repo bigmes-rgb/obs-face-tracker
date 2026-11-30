@@ -1,0 +1,335 @@
+// Replays a presenter's real walk, taken from a service clip, through the plugin's tracking (stage estimator,
+// framing law, motion profile) and a model of the head, with the calibration and settings of the day, and compares
+// the simulated camera with the camera in the clip.
+//
+// The walk comes from the clip itself: where he is in the picture (the plugin's own detector and body pose, run over
+// every frame by tools/footage_extract) plus how far the camera had turned (the background's shift, frame to frame).
+// So it is where he really walked, whatever the camera did.
+//
+// Build: g++ -O2 -std=c++17 -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
+// Use:   clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv [hfov]
+//        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
+//        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
+//   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
+//   camera file: t,aim (the clip's camera aim, same pixels)
+#include "../tests/x70-sim.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+using namespace x70sim;
+
+struct clip
+{
+	std::vector<double> t;
+	std::vector<float> body, box, top, h;
+	std::vector<double> ct;
+	std::vector<float> aim;
+};
+
+static bool load(const char *stage, const char *cam, clip &c)
+{
+	std::ifstream f(stage);
+	if (!f)
+		return false;
+	std::string line;
+	while (std::getline(f, line)) {
+		if (line.empty() || line[0] == '#' || line[0] == 't')
+			continue;
+		std::stringstream ss(line);
+		std::string v[6];
+		for (auto &x : v)
+			std::getline(ss, x, ',');
+		c.t.push_back(atof(v[0].c_str()));
+		c.body.push_back((float)atof(v[1].c_str()));
+		c.box.push_back((float)atof(v[2].c_str()));
+		c.top.push_back((float)atof(v[4].c_str()));
+		c.h.push_back((float)atof(v[5].c_str()));
+	}
+	std::ifstream g(cam);
+	while (std::getline(g, line)) {
+		if (line.empty() || line[0] == '#' || line[0] == 't')
+			continue;
+		std::stringstream ss(line);
+		std::string a, b;
+		std::getline(ss, a, ',');
+		std::getline(ss, b, ',');
+		c.ct.push_back(atof(a.c_str()));
+		c.aim.push_back((float)atof(b.c_str()));
+	}
+	return c.t.size() > 100 && c.ct.size() > 100;
+}
+
+// stage path in degrees; 'meas' = where the detector puts him: his body (pose) or the box centre
+static stage_path path_of(const clip &c, float hfov, bool box)
+{
+	const float ppd = 640.0f / hfov;
+	stage_path p;
+	const size_t n = c.t.size();
+	for (size_t i = 0; i < n; i++) {
+		float sx = 0, sm = 0, st = 0, sh = 0;
+		int k = 0;
+		for (size_t j = (i >= 2 ? i - 2 : 0); j <= std::min(n - 1, i + 2); j++, k++) {
+			sx += c.body[j];
+			sm += box ? c.box[j] : c.body[j];
+			st += c.top[j];
+			sh += c.h[j];
+		}
+		p.t.push_back(c.t[i] - c.t[0]);
+		p.pan.push_back((sx / k - 320.0f) / ppd);
+		p.meas.push_back((sm / k - 320.0f) / ppd);
+		p.head.push_back(-(st / k - 180.0f) / ppd);
+		p.body.push_back((sh / k) / ppd);
+	}
+	return p;
+}
+
+struct move_s
+{
+	double t0, t1;
+	float amount; // degrees
+};
+
+static std::vector<move_s> moves_of(const std::vector<double> &t, const std::vector<float> &cam, float thr)
+{
+	std::vector<move_s> m;
+	// camera speed over 0.2 s
+	size_t i = 0;
+	const size_t n = t.size();
+	auto speed = [&](size_t k) {
+		size_t a = k, b = k;
+		while (a > 0 && t[k] - t[a] < 0.1)
+			a--;
+		while (b + 1 < n && t[b] - t[k] < 0.1)
+			b++;
+		return (cam[b] - cam[a]) / (float)std::max(1e-6, t[b] - t[a]);
+	};
+	while (i < n) {
+		const float v = speed(i);
+		if (std::fabs(v) > thr) {
+			size_t j = i;
+			while (j < n && std::fabs(speed(j)) > thr && (speed(j) > 0) == (v > 0))
+				j++;
+			const float a = cam[std::min(j, n - 1)] - cam[i];
+			if (std::fabs(a) > 0.25f)
+				m.push_back({t[i], t[std::min(j, n - 1)], a});
+			i = j + 1;
+		} else {
+			i++;
+		}
+	}
+	return m;
+}
+
+static float interp(const std::vector<double> &t, const std::vector<float> &v, double x)
+{
+	if (x <= t.front())
+		return v.front();
+	if (x >= t.back())
+		return v.back();
+	size_t a = 0, b = t.size() - 1;
+	while (b - a > 1) {
+		const size_t m = (a + b) / 2;
+		(t[m] <= x ? a : b) = m;
+	}
+	const double u = (x - t[a]) / (t[b] - t[a]);
+	return (float)(v[a] + u * (v[b] - v[a]));
+}
+
+struct scores
+{
+	int moves = 0;
+	float past = 0, worst = 0, t_off20 = 0;
+};
+
+static scores score(const trace &tr, float hfov)
+{
+	scores s;
+	std::vector<float> cam(tr.cam.size());
+	for (size_t i = 0; i < cam.size(); i++)
+		cam[i] = tr.cam[i] - tr.cam[0];
+	const auto mv = moves_of(tr.t, cam, 0.35f);
+	s.moves = (int)mv.size();
+	for (const auto &m : mv) {
+		const float subj_end = interp(tr.t, tr.subj, m.t1 + 0.5) - tr.cam[0];
+		const float past = (interp(tr.t, cam, m.t1) - subj_end) * (m.amount > 0 ? 1.0f : -1.0f);
+		s.past = std::max(s.past, past / hfov);
+	}
+	for (size_t i = 0; i < tr.t.size(); i++) {
+		const float off = std::fabs(tr.subj[i] - tr.cam[i]) / hfov;
+		s.worst = std::max(s.worst, off);
+		if (off > 0.20f)
+			s.t_off20 += (float)tr.dt;
+	}
+	return s;
+}
+
+static void report(const char *label, const clip &c, const stage_path &p, const trace &tr, float hfov, bool compare)
+{
+	const float ppd = 640.0f / hfov;
+	// camera aim relative to its start, degrees; his body relative to the same start
+	std::vector<float> cam(tr.cam.size());
+	for (size_t i = 0; i < cam.size(); i++)
+		cam[i] = tr.cam[i] - tr.cam[0];
+	const auto mv = moves_of(tr.t, cam, 0.35f);
+	// off-centre: his body from the picture's middle, share of the width
+	double t_off20 = 0, worst = 0, tsum = 0;
+	for (size_t i = 0; i < tr.t.size(); i++) {
+		const float off = std::fabs(tr.subj[i] - tr.cam[i]) / hfov;
+		worst = std::max(worst, (double)off);
+		if (off > 0.20f)
+			t_off20 += tr.dt;
+		tsum += tr.dt;
+	}
+	// overshoot: after each move, how far the camera went past him (degrees -> share of the width), and whether
+	// it then came back
+	printf("\n== %s\n", label);
+	printf("   %zu camera moves:", mv.size());
+	float worst_over = 0.0f;
+	int reversals = 0;
+	for (size_t k = 0; k < mv.size(); k++) {
+		const auto &m = mv[k];
+		const float subj_end = interp(tr.t, tr.subj, m.t1 + 0.5) - tr.cam[0];
+		const float cam_end = interp(tr.t, cam, m.t1);
+		const float past = (cam_end - subj_end) * (m.amount > 0 ? 1.0f : -1.0f); // > 0: beyond him
+		worst_over = std::max(worst_over, past / hfov);
+		if (k > 0 && (m.amount > 0) != (mv[k - 1].amount > 0) && m.t0 - mv[k - 1].t1 < 2.0)
+			reversals++;
+		printf(" [%.1f-%.1f s %+.0f%%%s]", m.t0, m.t1, 100.0f * m.amount / hfov,
+		       past > 0.02f * hfov ? ", past him" : "");
+	}
+	printf("\n   went past him by up to %.0f%% of the width; quick turn-backs %d; he was more than 20%% off the "
+	       "middle %.1f s of %.0f s (worst %.0f%%)\n",
+	       100.0f * worst_over, reversals, t_off20, tsum, 100.0 * worst);
+	if (compare) {
+		// the clip's own camera, same start
+		double se = 0;
+		int n = 0;
+		for (size_t i = 0; i < tr.t.size(); i += 24) {
+			const float real = (interp(c.ct, c.aim, tr.t[i]) - c.aim.front()) / ppd;
+			const float e = cam[i] - real;
+			se += e * e;
+			n++;
+		}
+		printf("   against the camera in the clip: %.2f degrees apart on average (%.0f%% of the width)\n",
+		       std::sqrt(se / n), 100.0 * std::sqrt(se / n) / hfov);
+	}
+	(void)p;
+}
+
+static void dump(const trace &tr, float hfov, double t0, double t1)
+{
+	static const char *modes[] = {"rest", "follow", "hold", "reframe", "pursue", "catch", "6", "7"};
+	printf("   t      him    camera  past-him  cmd deg/s  believed  mode   (shares of the width)\n");
+	for (size_t i = 0; i < tr.t.size(); i += 24) {
+		if (tr.t[i] < t0 || tr.t[i] > t1)
+			continue;
+		printf("   %5.1f  %+5.2f  %+5.2f  %+5.2f    %+5.2f      %+5.2f    %s\n", tr.t[i],
+		       (tr.subj[i] - tr.cam[0]) / hfov, (tr.cam[i] - tr.cam[0]) / hfov, (tr.cam[i] - tr.subj[i]) / hfov,
+		       tr.cmd[i], (tr.est_p[i] - tr.cam[0]) / hfov, modes[std::max(0, std::min(7, tr.mode[i]))]);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	if (argc < 3) {
+		fprintf(stderr, "use: clip_sim clip-stage.csv camera.csv [hfov]\n");
+		return 1;
+	}
+	clip c;
+	if (!load(argv[1], argv[2], c)) {
+		fprintf(stderr, "could not read %s / %s\n", argv[1], argv[2]);
+		return 1;
+	}
+	const float hfov = argc > 3 ? (float)atof(argv[3]) : 9.5f;
+	const float ppd = 640.0f / hfov;
+	{
+		std::vector<float> aim(c.aim.size());
+		for (size_t i = 0; i < aim.size(); i++)
+			aim[i] = (c.aim[i] - c.aim.front()) / ppd;
+		const auto mv = moves_of(c.ct, aim, 0.35f);
+		printf("== The camera in the clip (picture %.1f degrees wide)\n   %zu camera moves:", hfov, mv.size());
+		for (const auto &m : mv)
+			printf(" [%.1f-%.1f s %+.0f%%]", m.t0, m.t1, 100.0f * m.amount / hfov);
+		printf("\n");
+	}
+
+	// the church on 29 Nov from 14:13: Calm feel, box 68 % (comfort 0.34), the video delay in use 16 ms where it
+	// is about 150 ms, and the camera link out of step (angles about 135 ms late); the follower on every frame
+	x70::law_settings church;
+	x70::feel_calm(church);
+	church.comfort = 0.34f;
+	x70::law_settings church59 = church;
+	x70::law_settings normal;
+	x70::feel_normal(normal);
+	normal.comfort = 0.10f;
+	x70::law_settings calm_medium;
+	x70::feel_calm(calm_medium);
+	calm_medium.comfort = 0.10f;
+
+	if (const char *o = getenv("CLIP_LEAD")) // lead room while walking, share of the width
+		church.lead = church59.lead = normal.lead = calm_medium.lead = (float)atof(o);
+	config day;
+	day.hfov = hfov;
+	day.video_delay = 0.15f;
+	day.delay_error = 0.016f - 0.15f;
+	day.report_stale = 0.135f;
+	config fixed = day; // build 59: link in step, delay measured
+	fixed.delay_error = 0.0f;
+	fixed.report_stale = 0.0f;
+	config fixed_120 = fixed; // build 59 before the delay is measured: 120 ms assumed
+	fixed_120.delay_error = 0.12f - 0.15f;
+
+	if (getenv("CLIP_GRID")) { // every combination of the service settings, build 59 (link in step, delay measured)
+		printf("\n   sees      feel    box    lead   moves  past him  worst off  >20%% off\n");
+		for (int box = 0; box < 2; box++)
+			for (int feel = 0; feel < 2; feel++)
+				for (float comfort : {0.10f, 0.16f, 0.34f})
+					for (float lead : {0.0f, 0.05f}) {
+						x70::law_settings s;
+						if (feel)
+							x70::feel_normal(s);
+						else
+							x70::feel_calm(s);
+						s.comfort = comfort;
+						s.lead = lead;
+						const stage_path p = path_of(c, hfov, box == 1);
+						const scores r = score(run(p, fixed, s), hfov);
+						printf("   %-8s  %-6s  %3.0f%%   %3.0f%%   %3d    %4.0f%%     %4.0f%%     %4.1f s\n",
+						       box ? "box" : "body", feel ? "Normal" : "Calm", 200.0f * comfort,
+						       100.0f * lead, r.moves, 100.0f * r.past, 100.0f * r.worst,
+						       r.t_off20);
+					}
+		return 0;
+	}
+	if (const char *w = getenv("CLIP_DUMP")) { // CLIP_DUMP=from,to: one run in detail (body, Calm, Medium)
+		double t0 = 0, t1 = 0;
+		sscanf(w, "%lf,%lf", &t0, &t1);
+		const stage_path p = path_of(c, hfov, getenv("CLIP_BOX") != nullptr);
+		x70::law_settings s = calm_medium;
+		if (const char *f = getenv("CLIP_COMFORT"))
+			s.comfort = (float)atof(f);
+		dump(run(p, getenv("CLIP_CHURCH") ? day : fixed, s), hfov, t0, t1);
+		return 0;
+	}
+	for (int box = 0; box < 2; box++) {
+		const stage_path p = path_of(c, hfov, box == 1);
+		const char *what = box ? "the detector box's middle (no body pose: an arm held out moves it)"
+				       : "his body (shoulders and hips, from the body pose)";
+		printf("\n######## The plugin sees %s\n", what);
+		char l[300];
+		snprintf(l, sizeof l, "As at the church (link out of step, delay 16 ms, Calm, box 68%%)");
+		report(l, c, p, run(p, day, church), hfov, true);
+		snprintf(l, sizeof l, "Build 59, same settings (link in step, delay measured)");
+		report(l, c, p, run(p, fixed, church59), hfov, false);
+		snprintf(l, sizeof l, "Build 59, same settings, before the delay is measured (120 ms assumed)");
+		report(l, c, p, run(p, fixed_120, church59), hfov, false);
+		snprintf(l, sizeof l, "Build 59, Calm feel, box Medium (20%%)");
+		report(l, c, p, run(p, fixed, calm_medium), hfov, false);
+		snprintf(l, sizeof l, "Build 59, Normal feel, box Medium (20%%)");
+		report(l, c, p, run(p, fixed, normal), hfov, false);
+	}
+	return 0;
+}

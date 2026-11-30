@@ -90,6 +90,49 @@ The "round trip" of 1 ms was the sign: the answer was already waiting when it wa
 
 **Not read in full:** the session log of 13:11 grew to 19.8 MB, over the 10 MB the Drive connector downloads. Its OBS log (the whole three hours) and its first hour were analysed.
 
+
+## Sermon clip (29 Nov, 91 s from the stream)
+
+The clip was replayed in the simulator (`tools/clip_sim.cpp`, data in `tests/data/clip-2026-11-29-*.csv`).
+
+**His walk comes from the clip itself.** The plugin's own detector and body pose ran on every frame, and the background's shift gave how far the camera had turned. So the walk is where he really went, whatever the camera did.
+
+**What the clip shows:**
+- **0:51 and 0:58:** two clean follows, each starting 1.5–2 s after he started walking and ending on him.
+- **1:23:** a swing of 21 % of the width that went past him and drifted back over 5 s. He held his arm far out to the left, and the detector box widened by about 120 px. The box middle moved, his body did not. The body pose (on by default) keeps that out of the tracking; a look without the pose falls back to the box middle.
+
+**It could not be placed in the session logs.**
+- Body size and the number of people place it between 14:19 and 14:32.
+- None of the tracker's logged moves then line up with the clip's four.
+- The clip's camera speeds up about a third as fast as the tracker commands.
+- So it was driven by hand, or it is from a time without logs.
+
+**The settings that afternoon (from the log):**
+- Feel Calm.
+- Tolerance box a custom 68 %, set at 14:13.
+- Video delay 16 ms, which build 59 refuses and measures again.
+
+**His walk through build 59, every combination:**
+
+| Feel | Tolerance box | Lead room | Camera ends past him | Worst off-centre |
+| --- | --- | --- | --- | --- |
+| Calm | 68 % | A little | 5–16 % | 28–36 % (more than 20 % off for 2–7 s) |
+| Calm | Medium | A little | 10–12 % | 16–21 % |
+| Normal | Large | None | 4–6 % | 18–20 % |
+
+The ranges cover the body pose and the box middle.
+
+- **Calm overshoots more than Normal:** it brakes more gently.
+- **Lead room adds to the overshoot when he stops:** the camera is already level with him.
+- **A 68 % box lets him get a third of the picture off-centre:** then one big late move follows.
+
+A brake on the whole follow command (never more than can be stopped before his last measured place) was tried. It changed little: with the lead room the camera is level with him when he stops, and no brake helps then. So it was not kept.
+
+One 91-s clip is not enough to change defaults. The recommendation (Normal, Large, no lead room) is a setting for the operator.
+
+The simulator gained two inputs for this:
+- `report_stale`: head angles arriving late, as with the camera link out of step.
+- `stage_path.meas`: where the detector puts him, when that is not his body.
 ## Updating the tracking while OBS runs
 
 OBS cannot unload or reload a plugin while it runs. I checked libobs at 30.0, 32.0 and master:
@@ -354,6 +397,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | `tools/check_status_words.py` | The head's pages say exactly what the plugin says |
 | `src/frame-worker.*` | Frame scaling off OBS's video thread |
 | `src/libvisca-thread.*` | Camera link, protocol 2, link telemetry |
+| `tools/clip_sim.cpp` | A presenter's real walk from a service clip through the tracking, with the day's calibration and settings |
 | `tests/` | Closed-loop law tests, calibration tests (scripted and ordinary movement), link test with a pretend head, end-to-end test of the glue, footage fixture |
 | `tools/score_recording.py` | Stream numbers from a flight recording or session log |
 | x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |

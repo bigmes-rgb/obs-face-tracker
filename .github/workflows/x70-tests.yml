@@ -17,6 +17,11 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
           ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: The 29 Nov sermon clip through the tracking (his real walk; report, every setting)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
+          ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          CLIP_GRID=1 ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
       - name: Camera calibration and background shift (rendered pictures with known values)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration

@@ -91,46 +91,61 @@ The "round trip" of 1 ms was the sign: the answer was already waiting when it wa
 **Not read in full:** the session log of 13:11 grew to 19.8 MB, over the 10 MB the Drive connector downloads. Its OBS log (the whole three hours) and its first hour were analysed.
 
 
-## Sermon clip (29 Nov, 91 s from the stream)
+## The preacher's real walking through the tracking (29 Nov stream, and a clip)
 
-The clip was replayed in the simulator (`tools/clip_sim.cpp`, data in `tests/data/clip-2026-11-29-*.csv`).
+`tools/clip_sim.cpp` replays a presenter's real walk through build 59's estimator, law and a model of the head, with
+the X70's real calibration (picture about 9.5 degrees wide, video delay 150 ms, follower on every frame).
 
-**His walk comes from the clip itself.** The plugin's own detector and body pose ran on every frame, and the background's shift gave how far the camera had turned. So the walk is where he really went, whatever the camera did.
+**Where the walk comes from.** The plugin's own detector and body pose ran over the stream, and the background's shift
+gave how far the on-air camera turned. So the walk is where he really went, whatever that camera did.
 
-**What the clip shows:**
-- **0:51 and 0:58:** two clean follows, each starting 1.5–2 s after he started walking and ending on him.
-- **1:23:** a swing of 21 % of the width that went past him and drifted back over 5 s. He held his arm far out to the left, and the detector box widened by about 120 px. The box middle moved, his body did not. The body pose (on by default) keeps that out of the tracking; a look without the pose falls back to the box middle.
+**Data:**
+- `tests/data/sermon-2026-11-29-*.csv.gz`: the 29 Nov sermon, 54 min in one shot (stream 1:02:50-1:56:42).
+  He walked 314 times: median 0.7 s, longest 2.7 s, across 0.9 of the picture's width.
+- `tests/data/clip-2026-11-29-*.csv`: a 91 s clip sent the same evening. It is from another service (the preacher
+  wears a different suit; it is not in the 29 Nov stream), so there are no logs for it.
 
-**It could not be placed in the session logs.**
-- Body size and the number of people place it between 14:19 and 14:32.
-- None of the tracker's logged moves then line up with the clip's four.
-- The clip's camera speeds up about a third as fast as the tracker commands.
-- So it was driven by hand, or it is from a time without logs.
+**The stream does not show the X70 tracking.**
+- From 1:02:50 to 1:56:42 the on-air shot has no cut and moved twice.
+- In the same minutes the OBS log has more than 20 tracker follows (14:28-14:31).
+- So the camera on air was not the one being tracked. Judging the X70 itself needs its own pictures: the plugin's
+  "Record 5 minutes for analysis", or a recording of the hidden X70 feed.
+- After 14:32 the tracker never moved the head again (tracker_secs 0 to the end): the X70 capture's settings were
+  changed at 14:32:56 and no X70 status followed.
 
-**The settings that afternoon (from the log):**
-- Feel Calm.
-- Tolerance box a custom 68 %, set at 14:13.
-- Video delay 16 ms, which build 59 refuses and measures again.
+**The settings, over the 54 min (body pose; the box middle gives the same order):**
 
-**His walk through build 59, every combination:**
+| Feel | Box | Lead room | Moves/min | Moves ending >5 % past him | Turn-backs/min | Off-centre, 99 % | >20 % off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Calm | Medium | None | 3.96 | 11 % | 0.43 | 17 % | 0.4 % |
+| Calm | Medium | A little | 4.11 | 17 % | 0.41 | 19 % | 0.9 % |
+| **Calm** | **Large** | **None** | **2.16** | **7 %** | **0.13** | **19 %** | **0.8 %** |
+| Calm | Large | A little | 2.03 | 18 % | 0.13 | 20 % | 1.1 % |
+| Calm | custom 68 % | None | 0.74 | 5 % | 0.06 | 26 % | 9.1 % |
+| Normal | Medium | None | 5.22 | 15 % | 0.67 | 16 % | 0.5 % |
+| Normal | Medium | A little | 5.57 | 21 % | 0.71 | 16 % | 0.4 % |
+| Normal | Large | None | 2.49 | 14 % | 0.28 | 18 % | 0.6 % |
 
-| Feel | Tolerance box | Lead room | Camera ends past him | Worst off-centre |
-| --- | --- | --- | --- | --- |
-| Calm | 68 % | A little | 5–16 % | 28–36 % (more than 20 % off for 2–7 s) |
-| Calm | Medium | A little | 10–12 % | 16–21 % |
-| Normal | Large | None | 4–6 % | 18–20 % |
+- **Lead room adds overshoot in every combination.** The camera is already level with him when he stops (his walks
+  are short), so it ends past him. On the 28 Nov footage it makes no real difference. The default is now "None".
+- **Calm with the Large box suits this preacher:** half the moves of Medium, a third of the turn-backs, the fewest
+  moves past him. He stays within 19 % of the middle 99 % of the time.
+- **On the 28 Nov footage the Large box lets the presenter get up to 25 % off-centre** (Medium: 17 %). So feel and box
+  stay a choice for the church, not a new default.
+- **The custom 68 % box leaves him more than 20 % off-centre 9 % of the time.**
 
-The ranges cover the body pose and the box middle.
+**What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
+- 2 are him walking out and stepping back.
+- 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.
+- None is the law.
 
-- **Calm overshoots more than Normal:** it brakes more gently.
-- **Lead room adds to the overshoot when he stops:** the camera is already level with him.
-- **A 68 % box lets him get a third of the picture off-centre:** then one big late move follows.
+**The 91 s clip.** At 1:23 he held an arm far out and the detector box widened by about 120 px. The body pose (on by
+default) keeps that out of the tracking; a look without the pose falls back to the box middle.
 
-A brake on the whole follow command (never more than can be stopped before his last measured place) was tried. It changed little: with the lead room the camera is level with him when he stops, and no brake helps then. So it was not kept.
+**A brake on the whole follow command was tried and not kept** (never more speed than can be stopped before his last
+measured place). With lead room the camera is level with him when he stops, and no brake helps then.
 
-One 91-s clip is not enough to change defaults. The recommendation (Normal, Large, no lead room) is a setting for the operator.
-
-The simulator gained two inputs for this:
+The simulator gained two inputs for this, both off by default:
 - `report_stale`: head angles arriving late, as with the camera link out of step.
 - `stage_path.meas`: where the detector puts him, when that is not his body.
 ## Updating the tracking while OBS runs

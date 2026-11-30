@@ -8,6 +8,8 @@
 //
 // Build: g++ -O2 -std=c++17 -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
 // Use:   clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv [hfov]
+//        (or the 29 Nov sermon, 54 min: gunzip -k tests/data/sermon-2026-11-29-*.csv.gz)
+//        CLIP_EVENTS=1 clip_sim ...     the moves that end past him, and the quick turn-backs
 //        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
 //        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
 //   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
@@ -140,8 +142,8 @@ static float interp(const std::vector<double> &t, const std::vector<float> &v, d
 
 struct scores
 {
-	int moves = 0;
-	float past = 0, worst = 0, t_off20 = 0;
+	int moves = 0, past5 = 0, past10 = 0, turnbacks = 0;
+	float past = 0, worst = 0, t_off20 = 0, minutes = 0, calm = 0, p99 = 0;
 };
 
 static scores score(const trace &tr, float hfov)
@@ -152,17 +154,28 @@ static scores score(const trace &tr, float hfov)
 		cam[i] = tr.cam[i] - tr.cam[0];
 	const auto mv = moves_of(tr.t, cam, 0.35f);
 	s.moves = (int)mv.size();
-	for (const auto &m : mv) {
+	for (size_t k = 0; k < mv.size(); k++) {
+		const auto &m = mv[k];
 		const float subj_end = interp(tr.t, tr.subj, m.t1 + 0.5) - tr.cam[0];
-		const float past = (interp(tr.t, cam, m.t1) - subj_end) * (m.amount > 0 ? 1.0f : -1.0f);
-		s.past = std::max(s.past, past / hfov);
+		const float past = (interp(tr.t, cam, m.t1) - subj_end) * (m.amount > 0 ? 1.0f : -1.0f) / hfov;
+		s.past = std::max(s.past, past);
+		s.past5 += past > 0.05f;
+		s.past10 += past > 0.10f;
+		if (k > 0 && (m.amount > 0) != (mv[k - 1].amount > 0) && m.t0 - mv[k - 1].t1 < 2.0)
+			s.turnbacks++;
 	}
-	for (size_t i = 0; i < tr.t.size(); i++) {
+	std::vector<float> offs;
+	for (size_t i = 0; i < tr.t.size(); i += 8) {
 		const float off = std::fabs(tr.subj[i] - tr.cam[i]) / hfov;
+		offs.push_back(off);
 		s.worst = std::max(s.worst, off);
 		if (off > 0.20f)
-			s.t_off20 += (float)tr.dt;
+			s.t_off20 += (float)(8 * tr.dt);
 	}
+	std::sort(offs.begin(), offs.end());
+	s.p99 = offs.empty() ? 0.0f : offs[(size_t)(0.99 * (double)(offs.size() - 1))];
+	s.minutes = (float)((tr.t.back() - tr.t.front()) / 60.0);
+	s.calm = measure(tr, tr.body_deg).calm;
 	return s;
 }
 
@@ -283,7 +296,8 @@ int main(int argc, char **argv)
 	fixed_120.delay_error = 0.12f - 0.15f;
 
 	if (getenv("CLIP_GRID")) { // every combination of the service settings, build 59 (link in step, delay measured)
-		printf("\n   sees      feel    box    lead   moves  past him  worst off  >20%% off\n");
+		printf("\n   sees  feel    box   lead  moves/min  past him >5%%  >10%%  turn-backs/min  off-centre 99%%  >20%% off  "
+		       "moving while he stands\n");
 		for (int box = 0; box < 2; box++)
 			for (int feel = 0; feel < 2; feel++)
 				for (float comfort : {0.10f, 0.16f, 0.34f})
@@ -297,11 +311,46 @@ int main(int argc, char **argv)
 						s.lead = lead;
 						const stage_path p = path_of(c, hfov, box == 1);
 						const scores r = score(run(p, fixed, s), hfov);
-						printf("   %-8s  %-6s  %3.0f%%   %3.0f%%   %3d    %4.0f%%     %4.0f%%     %4.1f s\n",
+						printf("   %-4s  %-6s  %3.0f%%  %3.0f%%   %5.2f      %3.0f%%  %3.0f%%      %5.2f          %3.0f%%"
+						       "          %4.1f%%       %4.1f%%\n",
 						       box ? "box" : "body", feel ? "Normal" : "Calm", 200.0f * comfort,
-						       100.0f * lead, r.moves, 100.0f * r.past, 100.0f * r.worst,
-						       r.t_off20);
+						       100.0f * lead, r.moves / r.minutes,
+						       r.moves ? 100.0f * r.past5 / r.moves : 0.0f,
+						       r.moves ? 100.0f * r.past10 / r.moves : 0.0f,
+						       r.turnbacks / r.minutes, 100.0f * r.p99,
+						       100.0f * r.t_off20 / (60.0f * r.minutes), 100.0f * r.calm);
 					}
+		return 0;
+	}
+	if (getenv("CLIP_EVENTS")) { // the moves that end past him, and the quick turn-backs (Calm, Large, no lead)
+		x70::law_settings s;
+		x70::feel_calm(s);
+		s.comfort = 0.16f;
+		s.lead = 0.0f;
+		if (const char *f = getenv("CLIP_COMFORT"))
+			s.comfort = (float)atof(f);
+		if (getenv("CLIP_NORMAL"))
+			x70::feel_normal(s),
+				s.comfort = getenv("CLIP_COMFORT") ? (float)atof(getenv("CLIP_COMFORT")) : 0.16f,
+				s.lead = 0.0f;
+		const stage_path p = path_of(c, hfov, getenv("CLIP_BOX") != nullptr);
+		const trace tr = run(p, fixed, s);
+		std::vector<float> cam(tr.cam.size());
+		for (size_t i = 0; i < cam.size(); i++)
+			cam[i] = tr.cam[i] - tr.cam[0];
+		const auto mv = moves_of(tr.t, cam, 0.35f);
+		for (size_t k = 0; k < mv.size(); k++) {
+			const auto &m = mv[k];
+			const float subj_end = interp(tr.t, tr.subj, m.t1 + 0.5) - tr.cam[0];
+			const float past = (interp(tr.t, cam, m.t1) - subj_end) * (m.amount > 0 ? 1.0f : -1.0f) / hfov;
+			const bool tb = k > 0 && (m.amount > 0) != (mv[k - 1].amount > 0) && m.t0 - mv[k - 1].t1 < 2.0;
+			if (past > 0.10f || tb) {
+				const float sb = interp(tr.t, tr.subj, m.t0 - 1.0) - tr.cam[0];
+				printf("   %7.1f s  move %+4.0f%%  past him %3.0f%%%s  (he went %+4.0f%% from 1 s before to 0.5 s after)\n",
+				       m.t0, 100.0f * m.amount / hfov, 100.0f * past, tb ? "  TURN-BACK" : "",
+				       100.0f * (subj_end - sb) / hfov);
+			}
+		}
 		return 0;
 	}
 	if (const char *w = getenv("CLIP_DUMP")) { // CLIP_DUMP=from,to: one run in detail (body, Calm, Medium)

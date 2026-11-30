@@ -1149,7 +1149,8 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, "pursuit_s", 2.0);
 	obs_data_set_default_double(settings, "lead_pct", 5.0);
 	obs_data_set_default_string(settings, "headroom", "normal");
-	obs_data_set_default_string(settings, "lead", "some");
+	// none: on the 29 Nov sermon (54 min, 314 short walks) lead room made more moves end past him in every setting
+	obs_data_set_default_string(settings, "lead", "off");
 	obs_data_set_default_string(settings, "sensitivity", "medium");
 	obs_data_set_default_string(settings, "seats", "medium");
 	obs_data_set_default_string(settings, "scope", "pt");

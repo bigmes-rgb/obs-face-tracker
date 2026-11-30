@@ -15,6 +15,7 @@
 // as the third argument, a switch to it while tracking (as "Update tracking now" does)
 #include "../src/x70-brain-host.hpp"
 #include "../src/presenter-tracker.hpp" // its states, by name
+#include "../src/x70-calibration.hpp"   // VIDEO_DELAY_MIN
 #else
 #include "../src/x70-v2.hpp"
 #endif
@@ -205,6 +206,9 @@ int main(int argc, char **argv)
 	// slow-looks: as on the church PC while it streams: a detector look every half second, each taking 0.45 s
 	// (the follower runs on every picture meanwhile)
 	const bool slow_looks = argc > 2 && strcmp(argv[2], "slow-looks") == 0;
+	// stored-delay: the filter's stored calibration holds the 16 ms the church PC measured while its camera link was out
+	// of step (29 Nov); it must not be used, and the real delay is measured from the camera's movement
+	const bool stored_delay = argc > 2 && strcmp(argv[2], "stored-delay") == 0;
 	const double LOOK_TAKES = slow_looks ? 0.45 : 0.0;
 	strict = follower;
 	std::mt19937 rng(5);
@@ -226,6 +230,13 @@ int main(int argc, char **argv)
 #endif
 	v2.session_dir = dir;
 	x70v2_settings set;
+	if (stored_delay) {
+		set.f_per_width = F_TRUE / W;
+		set.delay = 0.016f;
+		set.back_pan = BACK_PAN;
+		set.back_tilt = BACK_TILT;
+		set.cal_source = "button";
+	}
 	v2.apply(set, (uint32_t)W, (uint32_t)H);
 #ifdef X70_VIA_BRAIN
 	pt.set_cam_shift([&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); });
@@ -259,6 +270,7 @@ int main(int argc, char **argv)
 	int m_unsure = 0;                             // shown as "lost sight of him" or "lost him" while he is in view
 	int m_status_changes = 0, m_status_last = -1; // what the dock shows, changes in the minute
 	double cal_at = -1.0;
+	float min_delay_used = 1.0f; // the smallest video delay the tracking used
 	float f_auto = 0, d_auto = 0, bp_auto = 0, f_before_offair = 0, off_88 = 1.0f;
 	std::string src_auto;
 	bool held_offair = false;
@@ -406,6 +418,8 @@ int main(int argc, char **argv)
 				usleep(1000); // the solver's thread (in OBS it runs while the ticks go on)
 			if (cal_at < 0.0 && v2.calibrated())
 				cal_at = t;
+			if (v2.calibrated())
+				min_delay_used = std::min(min_delay_used, v2.geom.video_delay);
 			// what the dock and the phone pages show, at moments of the script
 			for (auto &w : watch)
 				if (t >= w.t && w.id < 0) {
@@ -470,12 +484,21 @@ int main(int argc, char **argv)
 	}
 
 	printf(" 1. self-calibration from the joystick\n");
-	check(cal_at > 0.0 && cal_at < 20.0, "calibrated itself before the service (s from the start)", cal_at, "< 20");
+	if (stored_delay) {
+		check(logged("stored video delay (16 ms) cannot be right"), "the stored 16 ms delay is not used (log)",
+		      1, "1");
+		check(min_delay_used >= x70::VIDEO_DELAY_MIN, "the delay in use is never below 50 ms (s)",
+		      min_delay_used, ">= 0.05");
+	} else {
+		check(cal_at > 0.0 && cal_at < 20.0, "calibrated itself before the service (s from the start)", cal_at,
+		      "< 20");
+	}
 	check(src_auto == "automatic", "source: automatic", src_auto == "automatic", "1");
 	check(std::fabs(f_auto / F_TRUE - 1.0f) < 0.03f, "focal length / true", f_auto / F_TRUE, "1 +/- 0.03");
 	check(std::fabs(d_auto - DELAY) < 0.02f, "video delay (s), true 0.120", d_auto, "+/- 0.02");
 	check(std::fabs(bp_auto - BACK_PAN) < 0.10f, "pan gear play (deg), true 0.30", bp_auto, "+/- 0.10");
-	check(logged("calibrated itself from the camera's movement"), "the OBS log says so", 1, "1");
+	if (!stored_delay)
+		check(logged("calibrated itself from the camera's movement"), "the OBS log says so", 1, "1");
 
 	printf(" 2. following him (60 s: stands, walks, stands, walks back, a single step)\n");
 	{
@@ -582,6 +605,8 @@ int main(int argc, char **argv)
 	for (const auto &w : watch) {
 		printf("    %6.1f s  %-9s %s | %s\n", w.t, x70::level_name((x70::status_level)w.level),
 		       w.headline.c_str(), w.detail.c_str());
+		if (&w == &watch[0] && stored_delay) // calibrated from the start: not "getting to know the camera"
+			continue;
 		if (&w == &watch[5]) // a framing decision: looser by design without the follower
 			framing(w.id == w.want, w.what, w.id, "the right state");
 		else

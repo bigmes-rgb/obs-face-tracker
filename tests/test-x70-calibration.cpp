@@ -63,6 +63,7 @@ struct truth_s
 	// 1: joystick, back and forth with rests; 2: tracking, one way with stops; 3: a steady pan already under way.
 	int motion = 0;
 	float known_delay = -1.0f; // the delay the automatic calibration already knows (s; < 0 none)
+	float head_late = 0.0f;    // s: the head's angles stamped this late (a camera link out of step, 29 Nov)
 };
 
 // Wanted head speeds (degrees / s) of the ordinary movements.
@@ -145,7 +146,8 @@ static x70::calib_result run_calibration(const truth_s &tr, float &gm_ratio)
 			cam_t = head_t + 0.5f * tr.back_tilt;
 		if (t >= next_report) {
 			next_report += 0.025;
-			cal.add_head(t + (ud(rng) - 0.5) * 0.002, head_p, head_t); // the head reports its motor angle
+			cal.add_head(t + tr.head_late + (ud(rng) - 0.5) * 0.002, head_p,
+				     head_t); // the head reports its motor angle
 		}
 		if (t >= next_frame) {
 			next_frame += 1.0 / 30.0;
@@ -317,6 +319,26 @@ int main()
 			snprintf(what, sizeof what, "steady pan, delay known: the delay used is the known one");
 			check(!r.delay_measured && std::fabs(r.delay - tr.delay) < 0.001f, what, r.delay,
 			      "0.120, not measured");
+		}
+	}
+	{
+		// the camera link out of step: the head's angles stamped 150 ms late, so the delay fits below anything a
+		// picture can take (it came out at 0 ms on 29 Nov, and the camera overshot for hours): never taken
+		printf("\n== The head's angles arriving late (camera link out of step)\n");
+		for (int motion : {0, 1}) {
+			truth_s tr;
+			tr.motion = motion;
+			tr.head_late = 0.15f;
+			float ratio = 0;
+			auto r = run_calibration(tr, ratio);
+			const float f_true = 960.0f / std::tan(0.5f * tr.hfov * 3.14159265f / 180.0f);
+			char what[120];
+			snprintf(what, sizeof what, "%s: the delay below %.0f ms is not taken",
+				 motion ? "joystick" : "button", 1000.0 * x70::VIDEO_DELAY_MIN);
+			check(r.delay_impossible && !r.delay_measured, what, r.delay, "impossible, not measured");
+			snprintf(what, sizeof what, "%s: the picture width is still right",
+				 motion ? "joystick" : "button");
+			check(!r.ok || std::fabs(r.f_px / f_true - 1.0f) < 0.05f, what, r.f_px / f_true, "1 +/- 0.05");
 		}
 	}
 	{

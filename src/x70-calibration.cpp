@@ -254,8 +254,12 @@ calib_result camera_calibrator::solve() const
 	// pan: delay and backlash
 	fit_s fp = fit_axis(ht, hp, pt, X, use, 0.0, 0.40, 0.002, 1.5);
 	bool delay_clear = clear_minimum(fp, 0.0, 0.40, 0.03, true, 0.0, 0.40, 1.5, ht, hp, pt, X, use);
+	// a delay shorter than a picture can take is not a measurement of it (VIDEO_DELAY_MIN)
+	r.delay_impossible = fp.d < VIDEO_DELAY_MIN;
+	if (r.delay_impossible)
+		delay_clear = false;
 	bool delay_given = false;
-	if (!delay_clear && known_delay >= 0.0f && known_delay < 0.395f) {
+	if (!delay_clear && known_delay >= VIDEO_DELAY_MIN && known_delay < 0.395f) {
 		// this movement cannot tell the delay: the one already known, and the picture width with it
 		fp = fit_axis(ht, hp, pt, X, use, known_delay, known_delay, 1.0, 1.5);
 		delay_given = true;

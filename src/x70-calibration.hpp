@@ -15,6 +15,11 @@
 
 namespace x70 {
 
+// The shortest video delay that can be real: the camera's own output, the capture card and OBS's decoding take at
+// least two or three frames. A shorter one means the head's angles reached the plugin late (on 29 Nov the camera link
+// was out of step for hours and the delay came out at 0 ms); it is never taken.
+constexpr float VIDEO_DELAY_MIN = 0.05f;
+
 struct calib_result
 {
 	bool ok = false;
@@ -31,6 +36,7 @@ struct calib_result
 	// moves always have both; ordinary movement (automatic calibration) often has neither, and then the value found
 	// means nothing and the one in use is kept.
 	bool delay_measured = false;
+	bool delay_impossible = false; // the fit put it below VIDEO_DELAY_MIN (see there): not measured
 	bool backlash_pan_measured = false;
 	bool backlash_tilt_measured = false;
 	std::string message; // plain-language result or reason for failure

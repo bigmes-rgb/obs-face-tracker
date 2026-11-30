@@ -26,7 +26,7 @@ static double now_s()
 int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
-	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked
+	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "address", "127.0.0.1");
 	obs_data_set_int(d, "port", port);
@@ -59,6 +59,24 @@ int main(int argc, char **argv)
 		link->set_tracker_status(ts);
 	}
 	check(link->link_up(), "the camera answers (link up)", link->link_up(), "1");
+	const bool late = strcmp(mode, "late") == 0;
+	if (late) {
+		// The pretend head answers two requests 0.9 s late, after the plugin has stopped waiting (700 ms). Without
+		// care those answers stay in the connection and every later answer is read one request late; once the head's
+		// clock is fitted only to such answers (after 10 s), every angle is stamped late (the church PC, 29 Nov:
+		// a "round trip" of 1 ms, angles about 150 ms old, a video delay measured as 0 ms, and overshoot).
+		const double w0 = now_s();
+		while (now_s() - w0 < 12.0) {
+			link->set_speed_deg(0, 0);
+			std::vector<ptz_backend::head_report> r;
+			link->take_reports(r);
+			os_sleep_ms(15);
+		}
+		ptz_backend::link_stats before;
+		link->take_link_stats(before);
+		check(before.failures >= 1, "the late answers were noticed (requests given up)", before.failures,
+		      ">= 1");
+	}
 	// script: still 0.5 s, pan +4 deg/s 1.5 s, still 1.2 s, tilt -2 deg/s 1.0 s, still 1.2 s
 	struct seg
 	{
@@ -126,6 +144,9 @@ int main(int argc, char **argv)
 	check(ls.rtt_p95_ms >= ls.rtt_median_ms && ls.rtt_max_ms >= ls.rtt_p95_ms,
 	      "link telemetry: p95 and max in order", ls.rtt_p95_ms, ">= median, <= max");
 	check(ls.failures == 0 && ls.reconnects == 0, "link telemetry: no failures or reconnects", ls.failures, "0");
+	if (late) // each answer belongs to the request just sent: the head takes 2-12 ms, so a real round trip is >= 2 ms
+		check(ls.rtt_median_ms >= 2.0f, "after late answers, still a real round trip (median ms)",
+		      ls.rtt_median_ms, ">= 2");
 	if (strcmp(mode, "blocked") == 0) {
 		// (in this mode the pretend head refuses to move and says so)
 	}

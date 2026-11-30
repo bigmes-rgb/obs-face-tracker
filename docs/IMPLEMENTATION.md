@@ -200,6 +200,30 @@ detector's box covers head to waist. Normal feel, Medium box:
 - `clip_sim`: `CLIP_CAM_HFOV` (the camera's picture width), `CLIP_BODY` (the share of him the box covers), and
   "out of the picture" (more than 40 % of the width off the middle).
 
+**A predictive planner (model predictive control), prototype in `tools/clip_sim.cpp` (`CLIP_MPC`).**
+- Every frame it tries 49 head speeds, rolls the head's own motion profile forward 1.2 s, and keeps the speed whose
+  path frames him best. His path comes from his speed, fading over tau (0.4 s: his walks are short), so the camera
+  plans to arrive where he will stop.
+- Costs: little inside the tolerance zone, a lot outside it, a small cost for starting to move and for changing
+  speed (so a sway is not worth a move). Tilt, the head limits and the lost-him cases stay with the law.
+- The same family of methods plans the camera in drone cinematography (Nägeli et al. 2017, CineMPC 2024).
+
+| Normal, Medium (tau 0.4 s, start 0.006, centre 0.3) | Off-centre overall | While walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, law | 4.1 % | 7 % / 15 % | 0 | 0.67 |
+| Full body, planner | 3.8 % | 7 % / 13 % | 0 | 0.72 |
+| Knee level (6.5 degrees, box head to knees), law | 4.9 % | 10 % / 20 % | 0.12 % | 1.71 |
+| Knee level, planner | 4.0 % | 9 % / 17 % | 0.05 % | 1.38 |
+| Knee level, planner, 0.3 s foresight | 3.4 % | 6 % / 11 % | 0.03 % | 1.38 |
+
+- At the same number of moves the planner keeps him better framed (full body, small box: 2.5 % overall at 8.9
+  moves/min against the law's 3.3 % at 8.4).
+- **A step's first sign in the upper body.** Averaged over his 210 walks, 0.4-0.2 s before a walk the shoulders
+  move back slightly (-1 to -3 px of 640) while the hips lead them (+1 to +2 px): the lean into a step. But while he
+  stands the same measure varies by 3.3 px, so in this 640x360 stream it cannot tell a single step from a sway. In
+  the X70's own 1920x1080 picture at knee level he is 3-4 times larger and the knees show the stepping leg: to be
+  tested on its recordings.
+
 **What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
 - 2 are him walking out and stepping back.
 - 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.

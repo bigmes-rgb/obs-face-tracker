@@ -15,7 +15,8 @@
 //                                       another video delay; CLIP_SET="accel=1.5,t_on=0.05": law settings to try;
 //                                       CLIP_FORESIGHT=s: the detector sees him s seconds ahead; CLIP_CAM_HFOV=deg:
 //                                       the camera's own picture width (4.8 = waist level); CLIP_BODY=0.55: the share
-//                                       of him the box covers)
+//                                       of him the box covers; CLIP_MPC="tau=0.4,start=0.006,centre=0.3": the
+//                                       predictive planner instead of the law for pan)
 //        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
 //        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
 //   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
@@ -159,6 +160,103 @@ static float interp(const std::vector<double> &t, const std::vector<float> &v, d
 	return (float)(v[a] + u * (v[b] - v[a]));
 }
 
+// A predictive planner for pan (model predictive control), as a prototype beside the plugin's law: every frame it
+// tries a range of head speeds, rolls the head's own motion profile forward over the next horizon seconds, and keeps
+// the speed whose path keeps him best framed. Where he will be comes from his speed, fading out over tau seconds (his
+// walks are short), so the camera plans to arrive where he will stop. Inside the tolerance zone his offset costs
+// little; outside it costs a lot; starting to move and changing speed cost a little, so a sway is not worth a move.
+// Tilt, the head limits and the not-found cases stay with the plugin's law.
+struct mpc_law
+{
+	x70::law_settings set;
+	x70::framing_law base;
+	float tau = 0.4f, horizon = 1.2f, k_centre = 0.03f, k_start = 0.02f, k_change = 0.5f, k_effort = 0.002f;
+	float last_u = 0.0f;
+	bool init = false;
+	x70::law_output step(const x70::law_input &in, float dt)
+	{
+		if (!init) {
+			base.set = set;
+			init = true;
+		}
+		x70::law_output o = base.step(in, dt);
+		if (!in.obeyed || !in.found) {
+			last_u = o.vpan;
+			return o;
+		}
+		const float W = std::max(0.5f, in.width_deg);
+		const float v = in.subj_vpan, vq = in.subj_vpan_quick;
+		// the cautious speed (as the law): the quick estimate when he slows, nothing when the two disagree
+		const float vdec = (v * vq <= 0.0f) ? 0.0f : (std::fabs(vq) < std::fabs(v) ? vq : v);
+		const float p0 = in.subj_pan - in.frame_x_deg; // where the camera should point for him now
+		const float z = set.comfort * W;
+		const float vmax = set.v_max * W;
+		const int N = 24;
+		const float hstep = 0.05f;
+		float best = 1e30f, bu = 0.0f;
+		for (int k = -N; k <= N; k++) {
+			const float u = vmax * (float)k / (float)N;
+			x70::profile_state hs;
+			hs.v = in.cam_vpan;
+			hs.a = 0.0f;
+			float c = in.cam_pan, cost = 0.0f;
+			// the command reaches the head after the link and the head's reaction (lookahead): until then it keeps
+			// its present speed
+			float t = 0.0f;
+			for (; t < set.lookahead; t += hstep)
+				c += hs.v * hstep;
+			for (; t <= horizon; t += hstep) {
+				x70::profile_step(hs, u, o.pan_lim, hstep);
+				c += hs.v * hstep;
+				const float p = p0 + vdec * tau * (1.0f - std::exp(-t / tau));
+				const float e = (p - c) / W;
+				const float out = std::max(0.0f, std::fabs(e) - z / W);
+				cost += (out * out + k_centre * e * e) * hstep;
+			}
+			const float un = u / W, lu = last_u / W;
+			cost += k_effort * un * un + k_change * (un - lu) * (un - lu) * dt;
+			if (std::fabs(u) > 1e-4f && std::fabs(last_u) < 1e-4f)
+				cost += k_start;
+			if (cost < best) {
+				best = cost;
+				bu = u;
+			}
+		}
+		o.vpan = bu;
+		last_u = bu;
+		o.pmode = bu != 0.0f ? x70::pan_mode::follow : x70::pan_mode::rest;
+		return o;
+	}
+};
+
+static void mpc_env(mpc_law &m)
+{
+	const char *e = getenv("CLIP_MPC");
+	if (!e)
+		return;
+	std::stringstream ss(e);
+	std::string kv;
+	while (std::getline(ss, kv, ',')) {
+		const size_t q = kv.find('=');
+		if (q == std::string::npos)
+			continue;
+		const std::string k = kv.substr(0, q);
+		const float v = (float)atof(kv.c_str() + q + 1);
+		if (k == "tau")
+			m.tau = v;
+		else if (k == "horizon")
+			m.horizon = v;
+		else if (k == "centre")
+			m.k_centre = v;
+		else if (k == "start")
+			m.k_start = v;
+		else if (k == "change")
+			m.k_change = v;
+		else if (k == "effort")
+			m.k_effort = v;
+	}
+}
+
 // law settings from the environment, for trying values: CLIP_SET="name=value,name=value"
 static void apply_env(x70::law_settings &s)
 {
@@ -189,8 +287,10 @@ static void apply_env(x70::law_settings &s)
 		X70_SET(heading_far)
 		X70_SET(v_off)
 		X70_SET(t_off)
-		X70_SET(far_off) X70_SET(reframe_after) X70_SET(drift_dist) X70_SET(walk_grace) X70_SET(reframe_speed)
-			X70_SET(v_max) X70_SET(lookahead) X70_SET(lead) X70_SET(comfort)
+		X70_SET(far_off)
+		X70_SET(reframe_after)
+		X70_SET(drift_dist) X70_SET(walk_grace) X70_SET(reframe_speed) X70_SET(v_max) X70_SET(lookahead)
+			X70_SET(lead) X70_SET(comfort)
 #undef X70_SET
 	}
 }
@@ -438,7 +538,16 @@ int main(int argc, char **argv)
 				s.lead = 0.0f;
 				apply_env(s);
 				const stage_path p = path_of(c, hfov, false);
-				const scores r = score(run(p, getenv("CLIP_DAY") ? day : fixed, s), cam_hfov);
+				const config &cf = getenv("CLIP_DAY") ? day : fixed;
+				scores r;
+				if (getenv("CLIP_MPC")) { // the predictive planner instead of the law (pan)
+					mpc_law m;
+					m.set = s;
+					mpc_env(m);
+					r = score(run_law(p, cf, m), cam_hfov);
+				} else {
+					r = score(run(p, cf, s), cam_hfov);
+				}
 				printf("   %-6s  %3.0f%%   %5.2f        %4.2f s                  %3.0f%%  %3.0f%%"
 				       "                          %3.0f%%                    %5.2f          %4.1f%%      standing "
 				       "%3.1f%%  overall %3.1f%%  out of the picture %4.2f%%\n",

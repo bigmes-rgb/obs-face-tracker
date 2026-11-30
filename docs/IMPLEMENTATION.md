@@ -176,6 +176,30 @@ foresight (`CLIP_FORESIGHT`):
 - Predicting where he stops from the smooth-walk speed curve was also tried. It was worse than keeping his present
   speed, which the estimator already does.
 
+**Waist-level shots (the goal), simulated on the same 54 min.** Picture 4.8 degrees wide instead of 9.5; the
+detector's box covers head to waist. Normal feel, Medium box:
+
+| | Starts after he walks | Off-centre while walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, today | 0.60 s | 7 % / 15 % | 0 | 0.67 |
+| Waist level, today | 0.52 s | 12 % / 24 % | 0.4 % (about 15 s an hour) | 2.9 |
+| Waist level, 0.4 s foresight | 0.12 s | 8 % / 14 % | 0.2 % | 2.7 |
+| Waist level, 0.4 s foresight, head limits in real degrees | 0.10 s | 6 % / 11 % | 0.15 % | 2.7 |
+
+- **Every decision now scales with the picture or with the box.** The head's acceleration and top speed are shares of
+  the picture width, so zoomed in to waist level the head is half as agile in real terms while he walks just as
+  fast. The walk thresholds are in body heights taken from the box, which at waist level is half his height, so
+  sways and gestures start moves.
+- **Judging his size as a whole person** (not the box) calms the camera (turn-backs 2.9 -> 1.8/min) but lets him get
+  further off-centre before it follows (15 % while walking).
+- **So waist level needs:** foresight (a view with his feet: the fixed wide camera), decisions in real units (head
+  limits in degrees, his size from something the zoom does not cut, such as his shoulders or the wide camera), and
+  the wide camera to know where he is when he steps out of the tight picture. The remaining chasing of gestures in
+  a tight shot is what a step predictor (step or sway?) and an operator-style smoother learned from human
+  operators are for.
+- `clip_sim`: `CLIP_CAM_HFOV` (the camera's picture width), `CLIP_BODY` (the share of him the box covers), and
+  "out of the picture" (more than 40 % of the width off the middle).
+
 **What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
 - 2 are him walking out and stepping back.
 - 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.

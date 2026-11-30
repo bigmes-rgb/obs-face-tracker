@@ -13,7 +13,9 @@
 //        CLIP_OPERATOR=1 clip_sim ...   how far the camera trails him: start delay, off-centre while walking / after
 //                                       he stops / standing (CLIP_DAY=1: the church's setup of 29 Nov; CLIP_DELAY=s:
 //                                       another video delay; CLIP_SET="accel=1.5,t_on=0.05": law settings to try;
-//                                       CLIP_FORESIGHT=s: the detector sees him s seconds ahead)
+//                                       CLIP_FORESIGHT=s: the detector sees him s seconds ahead; CLIP_CAM_HFOV=deg:
+//                                       the camera's own picture width (4.8 = waist level); CLIP_BODY=0.55: the share
+//                                       of him the box covers)
 //        CLIP_GRID=1 clip_sim ...       every combination of feel, tolerance box and lead room, build 59
 //        CLIP_DUMP=48,62 clip_sim ...   one run second by second (CLIP_BOX=1: the detector box's middle)
 //   stage file: t,x_body,x_box,x_fallback,top,h (640x360 picture pixels, stage coordinates)
@@ -68,6 +70,13 @@ static bool load(const char *stage, const char *cam, clip &c)
 	return c.t.size() > 100 && c.ct.size() > 100;
 }
 
+// share of his body the detector's box covers (CLIP_BODY: 0.55 for a waist-level shot, head to waist)
+static float body_scale()
+{
+	const char *b = getenv("CLIP_BODY");
+	return b ? (float)atof(b) : 1.0f;
+}
+
 // stage path in degrees; 'meas' = where the detector puts him: his body (pose) or the box centre
 static stage_path path_of(const clip &c, float hfov, bool box)
 {
@@ -87,7 +96,7 @@ static stage_path path_of(const clip &c, float hfov, bool box)
 		p.pan.push_back((sx / k - 320.0f) / ppd);
 		p.meas.push_back((sm / k - 320.0f) / ppd);
 		p.head.push_back(-(st / k - 180.0f) / ppd);
-		p.body.push_back((sh / k) / ppd);
+		p.body.push_back((sh / k) / ppd * body_scale());
 	}
 	// foresight: the detector sees him this many seconds ahead (what reading a step before it is taken would give)
 	if (const char *f = getenv("CLIP_FORESIGHT")) {
@@ -178,9 +187,10 @@ static void apply_env(x70::law_settings &s)
 		X70_SET(start_frac)
 		X70_SET(confirm)
 		X70_SET(heading_far)
-		X70_SET(v_off) X70_SET(t_off) X70_SET(far_off) X70_SET(reframe_after) X70_SET(drift_dist)
-			X70_SET(walk_grace) X70_SET(reframe_speed) X70_SET(v_max) X70_SET(lookahead) X70_SET(lead)
-				X70_SET(comfort)
+		X70_SET(v_off)
+		X70_SET(t_off)
+		X70_SET(far_off) X70_SET(reframe_after) X70_SET(drift_dist) X70_SET(walk_grace) X70_SET(reframe_speed)
+			X70_SET(v_max) X70_SET(lookahead) X70_SET(lead) X70_SET(comfort)
 #undef X70_SET
 	}
 }
@@ -191,7 +201,8 @@ struct scores
 	float past = 0, worst = 0, t_off20 = 0, minutes = 0, calm = 0, p99 = 0;
 	// operator measures: while he walks, how far off the middle; after he starts walking, how long before the
 	// camera moves; 1.5 s after he stops, how far off the middle he is left
-	float walk_off = 0, walk_off90 = 0, start_delay = 0, after_off = 0, sway_moves = 0, stand_off = 0, all_off = 0;
+	float walk_off = 0, walk_off90 = 0, start_delay = 0, after_off = 0, sway_moves = 0, stand_off = 0, all_off = 0,
+	      t_out = 0;
 	int walks = 0;
 };
 
@@ -220,6 +231,8 @@ static scores score(const trace &tr, float hfov)
 		s.worst = std::max(s.worst, off);
 		if (off > 0.20f)
 			s.t_off20 += (float)(8 * tr.dt);
+		if (off > 0.40f)
+			s.t_out += (float)(8 * tr.dt);
 	}
 	std::sort(offs.begin(), offs.end());
 	s.p99 = offs.empty() ? 0.0f : offs[(size_t)(0.99 * (double)(offs.size() - 1))];
@@ -394,7 +407,9 @@ int main(int argc, char **argv)
 	if (const char *o = getenv("CLIP_LEAD")) // lead room while walking, share of the width
 		church.lead = church59.lead = normal.lead = calm_medium.lead = (float)atof(o);
 	config day;
-	day.hfov = hfov;
+	// the camera's own picture width (CLIP_CAM_HFOV: a tighter shot than the stream's scale, e.g. waist level)
+	const float cam_hfov = getenv("CLIP_CAM_HFOV") ? (float)atof(getenv("CLIP_CAM_HFOV")) : hfov;
+	day.hfov = cam_hfov;
 	day.video_delay = 0.15f;
 	day.delay_error = 0.016f - 0.15f;
 	day.report_stale = 0.135f;
@@ -423,14 +438,14 @@ int main(int argc, char **argv)
 				s.lead = 0.0f;
 				apply_env(s);
 				const stage_path p = path_of(c, hfov, false);
-				const scores r = score(run(p, getenv("CLIP_DAY") ? day : fixed, s), hfov);
+				const scores r = score(run(p, getenv("CLIP_DAY") ? day : fixed, s), cam_hfov);
 				printf("   %-6s  %3.0f%%   %5.2f        %4.2f s                  %3.0f%%  %3.0f%%"
 				       "                          %3.0f%%                    %5.2f          %4.1f%%      standing "
-				       "%3.1f%%  overall %3.1f%%\n",
+				       "%3.1f%%  overall %3.1f%%  out of the picture %4.2f%%\n",
 				       feels[f], 200.0f * comfort, r.moves / r.minutes, r.start_delay,
 				       100.0f * r.walk_off, 100.0f * r.walk_off90, 100.0f * r.after_off,
 				       r.turnbacks / r.minutes, 100.0f * r.calm, 100.0f * r.stand_off,
-				       100.0f * r.all_off);
+				       100.0f * r.all_off, 100.0f * r.t_out / (60.0f * r.minutes));
 			}
 		return 0;
 	}

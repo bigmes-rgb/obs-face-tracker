@@ -1,0 +1,112 @@
+name: X70 tracking tests
+# The operator law, the stage estimator, the motion profile and the camera calibration in closed loop against the
+# 28 Nov 2026 service footage and standard moves (docs/AUDIT.md pass conditions), the camera link against a pretend
+# X70 head, and the plugin's X70 glue end to end with a simulated head, picture and presenter. Fast (about a minute);
+# runs on every push and pull request.
+on:
+  push:
+  pull_request:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Law, estimator and motion profile (closed loop, footage and scenarios)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
+          ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: The preacher's real walking through the tracking (a clip, and the 29 Nov sermon; report, every setting)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
+          ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          CLIP_GRID=1 ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          # the 29 Nov sermon: 54 min of his real walking, every setting
+          gunzip -k tests/data/sermon-2026-11-29-stage.csv.gz tests/data/sermon-2026-11-29-camera.csv.gz
+          CLIP_GRID=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          # the Predictive feel against the rules on the same 54 min, full body and knee level
+          CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_CAM_HFOV=6.5 CLIP_BODY=0.75 CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+      - name: Camera calibration and background shift (rendered pictures with known values)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration
+          ./test-x70-calibration
+      - name: Camera link against a pretend X70 head
+        run: |
+          git clone --depth 1 https://github.com/norihiro/libvisca-ip.git libvisca-src
+          git clone --depth 1 --branch 31.0.0 --filter=blob:none --sparse https://github.com/obsproject/obs-studio.git obs-src
+          (cd obs-src && git sparse-checkout set libobs)
+          mkdir -p stub
+          printf '#pragma once\n#define OBS_DATA_PATH ""\n#define OBS_PLUGIN_PATH ""\n#define OBS_PLUGIN_DESTINATION ""\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n' > stub/obsconfig.h
+          sed 's/^#cmakedefine \(\w*\).*/#define \1 1/' src/plugin-macros.h.in > stub/plugin-macros.generated.h
+          INC="-Istub -Iobs-src/libobs -Isrc -Ilibvisca-src/visca"
+          gcc -c -O2 $INC libvisca-src/visca/libvisca.c -o libvisca.o
+          gcc -c -O2 $INC libvisca-src/visca/libvisca_tcp.c -o libvisca_tcp.o
+          g++ -O2 -std=c++17 -DWITH_PTZ_TCP $INC tests/test-x70-link.cpp tests/obs-stubs.cpp src/libvisca-thread.cpp src/ptz-backend.cpp libvisca.o libvisca_tcp.o -lpthread -o test-x70-link
+          for mode in v2 legacy late; do
+            port=$((5700 + RANDOM % 200))
+            extra=""; [ "$mode" = legacy ] && extra="--legacy"
+            # late: the pretend head answers two requests after the plugin has stopped waiting (a Wi-Fi stall)
+            [ "$mode" = late ] && extra="--late 2"
+            python3 tests/pretend-head.py --port $port $extra --log head-$mode.log & HP=$!
+            sleep 0.7
+            ./test-x70-link $port $mode; rc=$?
+            kill $HP || true
+            [ $rc -eq 0 ] || exit $rc
+          done
+          # the head received the tracker's status for its phone pages, exactly as sent
+          grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
+          echo "the status for the phone pages reached the head exactly as sent"
+      - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry)
+        run: |
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          ./test-x70-v2 sessions
+          ./test-x70-v2 sessions-detector detector-only
+          ./test-x70-v2 sessions-own-feed own-feed
+          ./test-x70-v2 sessions-slow-looks slow-looks
+          ./test-x70-v2 sessions-stored-delay stored-delay
+          ./test-x70-v2 sessions-predictive predictive
+          python3 tools/score_recording.py sessions/*.csv
+      - name: Updating the tracking while it runs ("Update tracking now")
+        run: |
+          set -e
+          # the interface between the plugin and its tracking core must not change unnoticed
+          python3 tools/brain_abi.py
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp"
+          # the tracking core as the release ships it, in two builds
+          for b in 101 102; do
+            g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden -Wall -Wextra -Werror -DX70_BRAIN_LIBRARY -DX70_BUILD=$b $INC src/x70-brain-core.cpp $CORE -o x70-brain-$b.so
+          done
+          nm -D --defined-only x70-brain-102.so | grep -q " T x70_brain_module_v1"
+          # the checksum that guards a download agrees with sha256sum
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-sha256.cpp src/sha256.cpp -o test-sha256
+          [ "$(./test-sha256 x70-brain-102.so)" = "$(sha256sum x70-brain-102.so | cut -d' ' -f1)" ]
+          # the plugin's side with its own core (build 100), running the whole end-to-end test through its handles
+          g++ -O2 -std=c++17 -rdynamic -Wall -Wextra -Werror -DX70_VIA_BRAIN -DX70_BUILD=100 $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp tests/obs-stubs-brain.cpp src/x70-brain-host.cpp src/x70-brain-core.cpp $CORE src/ptz-backend.cpp -ldl -lpthread -o test-x70-brain
+          mkdir -p brains-none
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain
+          # ...switching to build 102 at 75 s, while tracking him
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain-switch swap $PWD/x70-brain-102.so
+          # at start, the newest core already downloaded is taken (and a core of another interface is not)
+          mkdir -p brains
+          cp x70-brain-101.so brains/x70-brain-101-linux-x86_64-abi1.so
+          cp x70-brain-102.so brains/x70-brain-102-linux-x86_64-abi1.so
+          touch brains/x70-brain-999-linux-x86_64-abi2.so
+          X70_V2_LOG=1 X70_BRAIN_DIR=$PWD/brains ./test-x70-brain sessions-brain-start > start.log
+          grep -q "tracking: build 102 is now in use" start.log
+          grep -q "tracking build 102" sessions-brain-start/*.csv
+          echo "at start the newest downloaded tracking (build 102) was taken"
+      - name: The head's phone pages say exactly what the plugin says (every tracker status)
+        run: |
+          # the x70-head branch of the same name when there is one (a pair of pull requests), else its main
+          git clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" https://github.com/bigmes-rgb/x70-head.git head-src \
+            || git clone --depth 1 https://github.com/bigmes-rgb/x70-head.git head-src
+          if grep -q "function trkWords" head-src/x70_head/pages.h; then
+            python3 tools/check_status_words.py head-src/x70_head/pages.h
+          else
+            echo "this head firmware does not show the tracker's status yet: nothing to compare"
+          fi

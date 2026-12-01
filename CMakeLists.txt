@@ -15,6 +15,12 @@ option(ENABLE_MONITOR_USER "Enable monitor source for user" OFF)
 option(ENABLE_DEBUG_DATA "Enable property to save error and control data" OFF)
 option(WITH_DOCK "Enable dock" ON)
 option(ENABLE_DATAGEN "Enable generating data" OFF)
+if(WIN32)
+	set(_with_ncnn_default ON)
+else()
+	set(_with_ncnn_default OFF)
+endif()
+option(WITH_NCNN "Whole-person detection with a presenter lock (downloads and builds the ncnn library)" ${_with_ncnn_default})
 
 set(CMAKE_PREFIX_PATH "${QTDIR}")
 
@@ -54,6 +60,11 @@ else()
 	add_library(dlib ALIAS dlib::dlib)
 endif()
 
+# The build number (the release is "x70-<build>"); the tracking core reports it, and "Update tracking now" compares it.
+set(X70_BUILD 0 CACHE STRING "Build number of this X70 build (0 for a local build)")
+# (only on the two files that use it, so a new number does not rebuild everything)
+set_source_files_properties(src/x70-brain-core.cpp src/x70-v2.cpp PROPERTIES COMPILE_DEFINITIONS "X70_BUILD=${X70_BUILD}")
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 
@@ -67,6 +78,19 @@ set(PLUGIN_SOURCES
 	src/face-tracker.cpp
 	src/source_list.cc
 	src/face-tracker-preset.cpp
+	src/presenter-tracker.cpp
+	src/x70-stage-estimator.cpp
+	src/x70-framing-law.cpp
+	src/x70-global-motion.cpp
+	src/x70-calibration.cpp
+	src/x70-status.cpp
+	src/x70-v2.cpp
+	src/x70-brain-core.cpp
+	src/x70-brain-host.cpp
+	src/x70-update.cpp
+	src/sha256.cpp
+	src/frame-worker.cpp
+	src/flight-recorder.cpp
 	src/face-tracker-manager.cpp
 	src/face-tracker-ptz.cpp
 	src/face-tracker-monitor.cpp
@@ -93,6 +117,13 @@ if (WITH_DOCK)
 	)
 endif()
 
+if (WITH_NCNN)
+	include(cmake/ncnn.cmake)
+	set(PLUGIN_SOURCES ${PLUGIN_SOURCES} src/face-detector-person.cpp src/body-follower.cpp src/follower-thread.cpp)
+	set(plugin_additional_libs ${plugin_additional_libs} ncnn)
+	add_definitions("-DWITH_NCNN")
+endif()
+
 add_library(${PROJECT_NAME} MODULE ${PLUGIN_SOURCES})
 
 if (WITH_DOCK)
@@ -112,7 +143,9 @@ include_directories(
 	${plugin_additional_incs}
 )
 
+find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME}
+	Threads::Threads
 	OBS::libobs
 	OBS::obs-frontend-api
 	dlib
@@ -173,6 +206,33 @@ if(OS_MACOS)
 	endif()
 endif()
 
+# The tracking core on its own (x70-brain.hpp), for "Update tracking now": a running plugin downloads it from the
+# release and switches to it. Not installed with the plugin (OBS would try to load it as a plugin of its own).
+add_library(x70-brain MODULE
+	src/x70-brain-core.cpp
+	src/presenter-tracker.cpp
+	src/x70-stage-estimator.cpp
+	src/x70-framing-law.cpp
+	src/x70-global-motion.cpp
+	src/x70-calibration.cpp
+	src/x70-status.cpp
+	src/x70-v2.cpp
+)
+target_compile_definitions(x70-brain PRIVATE X70_BRAIN_LIBRARY)
+target_include_directories(x70-brain PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(x70-brain Threads::Threads OBS::libobs)
+# only the entry point is visible, so its own code is always the code it runs
+set_target_properties(x70-brain PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(OS_WINDOWS)
+	target_link_libraries(x70-brain OBS::w32-pthreads)
+endif()
+if(OS_MACOS)
+	set_target_properties(x70-brain PROPERTIES SUFFIX ".dylib")
+endif()
+if(OS_LINUX)
+	target_link_options(x70-brain PRIVATE -Wl,-z,defs -Wl,-Bsymbolic)
+endif()
+
 file(GENERATE OUTPUT .gitignore CONTENT "*\n")
 
 setup_plugin_target(${PROJECT_NAME})
@@ -187,6 +247,13 @@ if(INSTALL_LICENSE_FILES)
 		install(FILES
 			dlib/LICENSE.txt
 			RENAME LICENSE-dlib.txt
+			DESTINATION ${LICENSE_DESTINATION}
+		)
+	endif()
+	if (WITH_NCNN)
+		install(FILES
+			${ncnn_SOURCE_DIR}/LICENSE.txt
+			RENAME LICENSE-ncnn.txt
 			DESTINATION ${LICENSE_DESTINATION}
 		)
 	endif()

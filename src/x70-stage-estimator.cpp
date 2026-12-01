@@ -226,12 +226,17 @@ bool stage_estimator::predict(double t, float &pan, float &vpan, float &tilt, fl
 {
 	if (!st.valid)
 		return false;
-	float dt = (float)(t - st.t);
-	dt = std::max(0.0f, std::min(0.5f, dt));
+	// Moved forward with his speed for up to 0.5 s without a new picture; after that where he is is held, and so is
+	// the speed reported: 0. (The place used to stop moving at 0.5 s while the speed stayed until the estimate
+	// expired, and the law's feed-forward kept the camera turning past him through a gap in the pictures:
+	// independent audit, 1 Dec. Gaps up to 0.5 s, as between slow detector looks, are as before.)
+	const float dt_raw = std::max(0.0f, (float)(t - st.t));
+	const float dt = std::min(0.5f, dt_raw);
+	const bool held = dt_raw > 0.5f;
 	pan = st.pan.p + st.pan.v * dt;
-	vpan = st.pan.v;
+	vpan = held ? 0.0f : st.pan.v;
 	tilt = st.tilt.p + st.tilt.v * dt;
-	vtilt = st.tilt.v;
+	vtilt = held ? 0.0f : st.tilt.v;
 	return true;
 }
 

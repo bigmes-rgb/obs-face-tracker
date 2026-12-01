@@ -195,9 +195,10 @@ static void apply_env(x70::law_settings &s)
 		X70_SET(drift_dist)
 		X70_SET(walk_grace)
 		X70_SET(reframe_speed)
-		X70_SET(v_max) X70_SET(lookahead) X70_SET(predictive) X70_SET(plan_tau) X70_SET(plan_horizon)
-			X70_SET(plan_start) X70_SET(plan_centre) X70_SET(plan_change) X70_SET(plan_effort)
-				X70_SET(plan_end) X70_SET(lead) X70_SET(comfort)
+		X70_SET(v_max)
+		X70_SET(lookahead) X70_SET(predictive) X70_SET(plan_tau) X70_SET(plan_horizon) X70_SET(plan_start)
+			X70_SET(plan_centre) X70_SET(plan_change) X70_SET(plan_effort) X70_SET(plan_end) X70_SET(lead)
+				X70_SET(comfort)
 #undef X70_SET
 	}
 }
@@ -428,6 +429,23 @@ int main(int argc, char **argv)
 	config fixed_120 = fixed; // build 59 before the delay is measured: 120 ms assumed
 	fixed_120.delay_error = 0.12f - 0.15f;
 
+	if (const char *tp =
+		    getenv("CLIP_TRACE")) { // one run's trace, for analysis elsewhere: t, his place, camera aim
+		x70::law_settings s;
+		x70::feel_normal(s);
+		s.lead = 0.0f;
+		apply_env(s);
+		const stage_path p = path_of(c, hfov, false);
+		const trace tr = run(p, fixed, s);
+		FILE *f = fopen(tp, "w");
+		if (!f)
+			return 1;
+		fprintf(f, "t,subj,cam,width\n");
+		for (size_t i = 0; i < tr.t.size(); i += 8)
+			fprintf(f, "%.4f,%.4f,%.4f,%.3f\n", tr.t[i], tr.subj[i], tr.cam[i], cam_hfov);
+		fclose(f);
+		return 0;
+	}
 	if (getenv("CLIP_OPERATOR")) { // the operator measures, for the feels and boxes (body pose, no lead room)
 		printf("\n   feel    box   moves/min  start after he walks  off-centre while walking (mean, 90%%)  "
 		       "left off-centre 1.5 s after he stops  turn-backs/min  moving while he stands\n");

@@ -224,7 +224,53 @@ detector's box covers head to waist. Normal feel, Medium box:
   the X70's own 1920x1080 picture at knee level he is 3-4 times larger and the knees show the stepping leg: to be
   tested on its recordings.
 
-**The Predictive feel (in the plugin).** The planner above, built into the framing law (`law_settings.predictive`,
+**Independent audit (1 Dec) and the fixes that followed.** An auditor given the code and the data (not these notes)
+ran the plugin's estimator, law and profile on the 54 min sermon and the 28 Nov footage. Confirmed here and fixed:
+- **Following aimed level with him** (`gap = e + lead`): the camera learns he stopped only a reaction time later
+  (the picture's age, `t_off`, the lookahead), so at his speed it ran past him by that much. Now it trails by that
+  reaction time (at most 0.45 s; not when catching up with someone far off, whose move still ends on him).
+  Sermon, Normal, Medium: moves ending more than 5 % past him 15 % -> 7 %, turn-backs 0.67 -> 0.56 a minute, worst
+  while walking 15 % -> 13 %; knee level 4.9 % -> 4.3 % overall, 20 % -> 18 %, turn-backs 1.71 -> 1.28;
+  28 Nov footage: camera moving while he stands 4.0 % -> 2.2 %, reversals 0.4 -> 0.2 a minute.
+- **The braking cap on the catch-up trim never acted** (`kp * gap` stays under `sqrt(2 * 0.7 * decel * gap)` for any
+  gap under about one picture width). The trailing above does its job.
+- **Coasting:** after 0.5 s without a picture the estimate held his place but kept reporting his speed until it
+  expired, and the feed-forward turned the camera past him. Now the speed reported is 0 once the place is held.
+  Audit's test (0.25 W/s walk, he stops in a 1.2-1.4 s gap): 18-20 % past him and a swing back -> never past him,
+  4.7 % short, no swing back. Gaps up to 0.5 s (slow detector looks) are as before.
+- **The Predictive feel is off the Feel list** until it is rebuilt: its planner and the rules took turns (the planner
+  lost track of the speed the rules sent), reversals cost nothing, its speed-change cost was too small, its roll-
+  forward assumed the head was not accelerating, and it crept while he stood. The two fixes above give the rules
+  the gains Predictive had. A stored "predictive" still works.
+
+Found and not fixed yet (next):
+- **Tilt runs on the pan's limits**: the head has one profile for both axes, so tilt corrections start and stop
+  about 3x harder than the law's tilt limits (`x70-v2.cpp`, `x70_head.ino`). Needs separate limits per axis in the
+  protocol (plugin and head).
+- **A turn-back can restart from hold** with no walk-grace guard (97 command blips under 0.25 s in 54 min). A guard
+  tried by the auditor needs tuning (it raised the 28 Nov 99th-percentile off-centre to 21 %).
+- **Zoomed in, the thresholds shrink**: v_on, disp, drift and the estimator's noise are in box heights, which a
+  knee-level box cuts to 0.75 of him. A size reference that zooming does not change (shoulders or stature from the
+  pose, or stage distance) and a minimum comfort width in degrees.
+- **Steps against walks**: for his short steps the camera moves after the step is over (95 % of a walk's travel
+  after he stops). Not following steps that stay inside the box, one eased settle move after a step that leaves
+  it, and following only sustained walks cut multi-surge moves 12 % -> 1 % and reversals about 60 % in the
+  auditor's prototype, for about 1 point more off-centre until foresight comes.
+- **Gestures through the follower** (its box between detector looks) may move the camera; the X70's own recordings
+  will tell.
+- The head is not told to take up the gear play quickly on a reversal; reframes start and stop abruptly for their
+  speed; the estimator's speed noise depends on the frame rate.
+
+**Research (1 Dec): keeping him centred in a tight shot.** No reactive tracker (homemade or commercial) can stay with
+a 0.7 s step: seeing it and getting the head to his speed takes longer than the step. The route the evidence
+supports is a hybrid: the head for the big moves, and a digital crop of a slightly wider picture for the fine
+centring, on program video delayed by up to 0.5 s so the crop knows where he goes before the viewer sees it
+(Disney's hybrid robotic/virtual camera, Microsoft iCam2). Simulated on the sermon at knee level (head 1.3x wider,
+crop 6.5 degrees): worst off-centre while walking 20 % -> about 7 % with a simple look-ahead crop, but with too many
+small corrections (about 8 a minute) for now; it needs a planner that holds still and then moves once per step. On
+the 1080p feed a 1.3x crop is slightly soft; a 4K source would not be.
+
+**The Predictive feel (in the plugin, now off the list).** The planner above, built into the framing law (`law_settings.predictive`,
 `feel_predictive`; Feel "Predictive (new)" in OBS and on the phone page).
 - **The rules still decide when the camera moves.** That keeps their proven guards: a sway, a box that jumps onto
   someone else, the noise of slow detector looks. The planner decides how: the speed, and where the move ends.

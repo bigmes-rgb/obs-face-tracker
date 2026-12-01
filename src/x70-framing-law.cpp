@@ -286,7 +286,12 @@ law_output framing_law::step(const law_input &in, float dt)
 		lead_now += (want - lead_now) * std::min(1.0f, dt / 0.6f);
 		// Catch up with him at most as fast as the head can still brake before the framing point: the trim never
 		// asks for a speed the camera cannot stop from in time (the braking curve the head uses at its limits).
-		const float gap = e + lead_now;
+		// Aim where the camera can stop with him, not level with him: it learns he stopped only a reaction time later
+		// (the picture's age, the time to call him stopped, the head's lookahead), and at his speed it would run past
+		// him by that much. (Independent audit, 1 Dec: moves ending more than 3 % past him 27 % -> 10 % on the sermon.)
+		// (catching up with someone far off, the move ends on him, as before)
+		const float react = catching ? 0.0f : std::min(0.45f, in.subj_age + set.t_off + look);
+		const float gap = e + lead_now - vff * react;
 		float trim = set.kp * gap;
 		const float brake = 0.7f * o.pan_lim.decel; // a margin for the jerk-limited start of the braking
 		const float trim_cap = std::sqrt(2.0f * brake * std::fabs(gap));

@@ -209,6 +209,8 @@ int main(int argc, char **argv)
 	// stored-delay: the filter's stored calibration holds the 16 ms the church PC measured while its camera link was out
 	// of step (29 Nov); it must not be used, and the real delay is measured from the camera's movement
 	const bool stored_delay = argc > 2 && strcmp(argv[2], "stored-delay") == 0;
+	// predictive: the Predictive feel (the planner chooses the pan speed)
+	const bool predictive = argc > 2 && strcmp(argv[2], "predictive") == 0;
 	const double LOOK_TAKES = slow_looks ? 0.45 : 0.0;
 	strict = follower;
 	std::mt19937 rng(5);
@@ -237,6 +239,8 @@ int main(int argc, char **argv)
 		set.back_tilt = BACK_TILT;
 		set.cal_source = "button";
 	}
+	if (predictive)
+		set.feel = "predictive";
 	v2.apply(set, (uint32_t)W, (uint32_t)H);
 #ifdef X70_VIA_BRAIN
 	pt.set_cam_shift([&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); });
@@ -266,6 +270,7 @@ int main(int argc, char **argv)
 	// measures while the plugin frames him (phase 2)
 	std::vector<double> m_t;
 	std::vector<float> m_vs, m_vc, m_off;
+	bool step_out = true; // his single step at 62 s ended outside the comfort box (set from the measures)
 	int m_locked = 0, m_n = 0;
 	int m_unsure = 0;                             // shown as "lost sight of him" or "lost him" while he is in view
 	int m_status_changes = 0, m_status_last = -1; // what the dock shows, changes in the minute
@@ -563,8 +568,19 @@ int main(int argc, char **argv)
 			std::max(std::fabs(at(31.25, m_vc)), std::fabs(at(51.25, m_vc))), "< 0.08");
 		framing(moving_in(62.0, 64.5) == 0.0f, "a single step out of the box: not chased",
 			moving_in(62.0, 64.5), "0");
-		framing(at(70.0, m_off) < 0.05f, "...then eased back within 7 s (off-centre, share of the width)",
-			at(70.0, m_off), "< 0.05");
+		// The rule, whichever way his step falls: ended outside the comfort box, he is eased back; ended inside it,
+		// the camera stays still. (Where the step ends depends on where the camera stopped after the walk before
+		// it: with the rules his step leaves the box; the Predictive feel ends that walk better centred, and the
+		// same step stays inside.)
+		step_out = at(64.5, m_off) > 0.10f;
+		if (step_out)
+			framing(at(70.0, m_off) < 0.05f,
+				"...then eased back within 7 s (off-centre, share of the width)", at(70.0, m_off),
+				"< 0.05");
+		else
+			framing(moving_in(64.5, 70.0) == 0.0f && at(70.0, m_off) < 0.10f,
+				"...it ended inside the box: the camera stays still, him inside the box",
+				at(70.0, m_off), "< 0.10, no move");
 		printf("    (camera moving while he stands, all of this minute, slow reframe included: %.1f %%; the audit's "
 		       "6 %% is an average over a service)\n",
 		       100.0f * still_mv / still);
@@ -607,9 +623,13 @@ int main(int argc, char **argv)
 		       w.headline.c_str(), w.detail.c_str());
 		if (&w == &watch[0] && stored_delay) // calibrated from the start: not "getting to know the camera"
 			continue;
-		if (&w == &watch[5]) // a framing decision: looser by design without the follower
-			framing(w.id == w.want, w.what, w.id, "the right state");
-		else
+		if (&w == &watch[5]) { // a framing decision: looser by design without the follower
+			if (step_out)
+				framing(w.id == w.want, w.what, w.id, "the right state");
+			else // his step stayed inside the box (see above): on him, holding steady
+				framing(w.id == x70::st_framed, "after his step (inside the box): holding steady", w.id,
+					"the right state");
+		} else
 			check(w.id == w.want, w.what, w.id, "the right state");
 	}
 	{

@@ -59,6 +59,12 @@ void feel_lively(law_settings &s)
 	s.tilt_reframe_speed = 0.035f;
 }
 
+void feel_predictive(law_settings &s)
+{
+	feel_normal(s);
+	s.predictive = true;
+}
+
 void framing_law::reset()
 {
 	pm = pan_mode::rest;
@@ -78,6 +84,7 @@ void framing_law::reset()
 	out_conf = 0.0f;
 	lead_now = 0.0f;
 	pursue_left = pursue_v = 0.0f;
+	plan_last_u = 0.0f;
 	last_vpan = 0.0f;
 	tilt_out_t = tilt_on_t = 0.0f;
 	tilt_f_ok = false;
@@ -144,6 +151,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		o.pmode = pm;
 		o.tmode = tm;
 		last_vpan = o.vpan;
+		plan_last_u = o.vpan;
 		return o;
 	}
 	if (pm == pan_mode::pursue)
@@ -311,6 +319,24 @@ law_output framing_law::step(const law_input &in, float dt)
 	last_err = e;
 	last_vpan = o.vpan;
 	was_found = true;
+	// Predictive feel: the rules above decide when the camera moves (they keep a sway, a box that jumps onto someone
+	// else, and the noise of slow detector looks from starting a move); the planner chooses how: the speed, and where
+	// the move ends. It carries on until it has brought the camera to rest itself. A reframe of someone standing
+	// stays the rules' slow one. When he is lost at the edge of the picture, the turn after him is the rules'.
+	bool planned = false;
+	if (set.predictive) {
+		if (pm == pan_mode::follow || pm == pan_mode::hold || plan_last_u != 0.0f) {
+			const float u = plan_pan(in, o.pan_lim, W, dt);
+			// when the plan would stop but the rules have not finished the move (bringing him back near the framing
+			// point), the rules finish it
+			if (u != 0.0f) {
+				o.vpan = u;
+				planned = true;
+			}
+		} else {
+			plan_last_u = 0.0f;
+		}
+	}
 
 	// ---------------- tilt ----------------
 	if (set.pan_only) {
@@ -436,9 +462,56 @@ law_output framing_law::step(const law_input &in, float dt)
 		o.vtilt = clampf(o.vtilt, -0.5f * set.v_max * H, 0.5f * set.v_max * H);
 	}
 
-	o.pmode = pm;
+	o.pmode = planned ? (o.vpan != 0.0f ? pan_mode::follow : pan_mode::rest) : pm;
 	o.tmode = tm;
 	return o;
+}
+
+float framing_law::plan_pan(const law_input &in, const profile_limits &lim, float W, float dt)
+{
+	const float v = in.subj_vpan, vq = in.subj_vpan_quick;
+	// his speed for the plan: the cautious one (the quick estimate when he slows, none while the two disagree)
+	const float vdec = (v * vq <= 0.0f) ? 0.0f : (std::fabs(vq) < std::fabs(v) ? vq : v);
+	const float p0 = in.subj_pan - in.frame_x_deg; // where the camera should point for him now
+	const float z = set.comfort;                   // the comfort box half-width, share of the width
+	const float vmax = set.v_max * W;
+	const int N = 24;          // speeds tried each way
+	const float hstep = 0.05f; // s, steps of the roll-forward
+	float best = 1e30f, bu = 0.0f;
+	for (int k = -N; k <= N; k++) {
+		// (evenly spaced: the smallest step, 4 % of the top speed, keeps it from creeping at the end of a move)
+		const float u = vmax * (float)k / (float)N;
+		profile_state hs;
+		hs.v = in.cam_vpan;
+		hs.a = 0.0f;
+		float c = in.cam_pan, cost = 0.0f;
+		// a command reaches the head after the link and its reaction (lookahead): until then it keeps its speed
+		float t = 0.0f;
+		for (; t < set.lookahead; t += hstep)
+			c += hs.v * hstep;
+		float e = 0.0f;
+		for (; t <= set.plan_horizon; t += hstep) {
+			profile_step(hs, u, lim, hstep);
+			c += hs.v * hstep;
+			const float p = p0 + vdec * set.plan_tau * (1.0f - std::exp(-t / set.plan_tau));
+			e = (p - c) / W;
+			const float out = std::max(0.0f, std::fabs(e) - z);
+			cost += (out * out + set.plan_centre * e * e) * hstep;
+		}
+		// where the move ends: near the framing point (a camera that is still moving there is fine)
+		const float end_off = std::max(0.0f, std::fabs(e) - 0.3f * z);
+		cost += set.plan_end * end_off * end_off;
+		const float un = u / W, lu = plan_last_u / W;
+		cost += set.plan_effort * un * un + set.plan_change * (un - lu) * (un - lu) * dt;
+		if (std::fabs(u) > 1e-4f && std::fabs(plan_last_u) < 1e-4f)
+			cost += set.plan_start;
+		if (cost < best) {
+			best = cost;
+			bu = u;
+		}
+	}
+	plan_last_u = bu;
+	return bu;
 }
 
 } // namespace x70

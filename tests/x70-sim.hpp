@@ -36,8 +36,10 @@ struct config
 	bool looks_too = false; // with the follower, also detector looks (every 'look' s) that see the right person
 	float slide_t0 = -1.0f, slide_len = 0.0f, slide_deg = 0.0f; // the follower slides onto someone else this far
 	float slide_v = 0.0f; // ... at this many degrees a second (0: it jumps there), then snaps back after slide_len
-	float stuck_t0 = -1.0f; // from here the measured head height stays where it was in the picture, at the
-				// top edge (the follower's box stuck there while he moves on)
+	float stuck_t0 = -1.0f;    // from here the measured head height stays where it was in the picture, at the
+				   // top edge (the follower's box stuck there while he moves on)
+	float report_stale = 0.0f; // s: the head's angle reports carry where it was this long ago (a camera link out
+				   // of step, 29 Nov 2026: every answer read one or more requests late)
 };
 
 struct trace
@@ -57,11 +59,24 @@ struct stage_path
 {
 	std::vector<double> t;
 	std::vector<float> pan, head, body;
+	std::vector<float> meas; // optional: where the detector puts him (pan, degrees) when that is not his body (an
+				 // arm held out widens the box); empty: where he is
 	bool visible(size_t) const { return true; }
 };
 
+// Any law with a 'set' (x70::law_settings) and step(law_input, dt) -> law_output can drive the simulated head.
+template<class Law> inline trace run_law(const stage_path &path, const config &c, Law law);
+
 inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 {
+	x70::framing_law law;
+	law.set = set;
+	return run_law(path, c, law);
+}
+
+template<class Law> inline trace run_law(const stage_path &path, const config &c, Law law)
+{
+	const x70::law_settings set = law.set;
 	const double dt = 1.0 / 240.0;
 	std::mt19937 rng(c.seed);
 	std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -77,8 +92,6 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 	g.f_px *= 1.0f + c.fpx_error;
 	g.video_delay = c.video_delay + c.delay_error;
 
-	x70::framing_law law;
-	law.set = set;
 	x70::stage_estimator est;
 	x70::head_history hist;
 	x70::profile_state hp, ht; // head pan / tilt profile states
@@ -103,7 +116,8 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 		float x, y_top, body;
 		bool precise;
 	};
-	std::deque<frame_msg> frames; // pictures on their way to / through the follower
+	std::deque<frame_msg> frames;               // pictures on their way to / through the follower
+	std::deque<x70::head_history::sample> past; // the head's own angles, for reports that come late
 	double next_frame = 0.0, next_tick = 0.0, next_report = 0.0, next_send = 0.0, spike_until = -1.0;
 	double next_look = 0.0;
 	bool stuck_set = false;
@@ -125,6 +139,7 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 		while (k + 1 < path.t.size() && path.t[k + 1] <= now)
 			k++;
 		const float sp = path.pan[k], sh = path.head[k], sb = path.body[k];
+		const float sm = path.meas.empty() ? sp : path.meas[k]; // what the detector sees of him
 
 		// the lens takes a picture every frame; it reaches the plugin video_delay later
 		const double period = c.follower ? 1.0 / c.frame_rate : c.look;
@@ -136,7 +151,7 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 		}
 		if (now >= next_frame) {
 			next_frame += period;
-			float xp = truth.x_of(sp - cam_p) + nd(rng) * c.noise * truth.width;
+			float xp = truth.x_of(sm - cam_p) + nd(rng) * c.noise * truth.width;
 			float yt = truth.y_of(sh - cam_t) + nd(rng) * c.noise * truth.width;
 			if (sliding && c.follower) {
 				float off = c.slide_deg;
@@ -156,7 +171,7 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 		if (c.follower && c.looks_too &&
 		    now >= next_look) { // a detector look: the right person (slower, noisier)
 			next_look += c.look;
-			const float xp = truth.x_of(sp - cam_p) + nd(rng) * 2.0f * c.noise * truth.width;
+			const float xp = truth.x_of(sm - cam_p) + nd(rng) * 2.0f * c.noise * truth.width;
 			float yt = truth.y_of(sh - cam_t) + nd(rng) * 2.0f * c.noise * truth.width;
 			if (stuck)
 				yt = stuck_y; // the box is cut at the top edge in the looks too
@@ -178,9 +193,13 @@ inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 		}
 
 		// the head reports its angle (timestamped; the plugin knows the clock offset)
+		past.push_back({now, cam_p, cam_t, hp.v, ht.v});
+		while (past.size() > 1 && past[1].t <= now - c.report_stale)
+			past.pop_front();
 		if (now >= next_report) {
 			next_report += c.head_report;
-			hist.add({now, cam_p, cam_t, hp.v, ht.v});
+			const auto &r = past.front(); // where the head was report_stale ago, stamped now
+			hist.add({now, r.pan, r.tilt, r.vpan, r.vtilt});
 		}
 
 		// OBS tick: the law

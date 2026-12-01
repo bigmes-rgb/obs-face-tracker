@@ -90,6 +90,182 @@ The "round trip" of 1 ms was the sign: the answer was already waiting when it wa
 
 **Not read in full:** the session log of 13:11 grew to 19.8 MB, over the 10 MB the Drive connector downloads. Its OBS log (the whole three hours) and its first hour were analysed.
 
+
+## The preacher's real walking through the tracking (29 Nov stream, and a clip)
+
+`tools/clip_sim.cpp` replays a presenter's real walk through build 59's estimator, law and a model of the head, with
+the X70's real calibration (picture about 9.5 degrees wide, video delay 150 ms, follower on every frame).
+
+**Where the walk comes from.** The plugin's own detector and body pose ran over the stream, and the background's shift
+gave how far the on-air camera turned. So the walk is where he really went, whatever that camera did.
+
+**Data:**
+- `tests/data/sermon-2026-11-29-*.csv.gz`: the 29 Nov sermon, 54 min in one shot (stream 1:02:50-1:56:42).
+  He walked 314 times: median 0.7 s, longest 2.7 s, across 0.9 of the picture's width.
+- `tests/data/clip-2026-11-29-*.csv`: a 91 s clip sent the same evening. It is from another service (the preacher
+  wears a different suit; it is not in the 29 Nov stream), so there are no logs for it.
+
+**The stream does not show the X70 tracking.**
+- From 1:02:50 to 1:56:42 the on-air shot has no cut and moved twice.
+- In the same minutes the OBS log has more than 20 tracker follows (14:28-14:31).
+- So the camera on air was not the one being tracked. Judging the X70 itself needs its own pictures: the plugin's
+  "Record 5 minutes for analysis", or a recording of the hidden X70 feed.
+- After 14:32 the tracker never moved the head again (tracker_secs 0 to the end): the X70 capture's settings were
+  changed at 14:32:56 and no X70 status followed.
+
+**The settings, over the 54 min (body pose; the box middle gives the same order):**
+
+| Feel | Box | Lead room | Moves/min | Moves ending >5 % past him | Turn-backs/min | Off-centre, 99 % | >20 % off |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Calm | Medium | None | 3.96 | 11 % | 0.43 | 17 % | 0.4 % |
+| Calm | Medium | A little | 4.11 | 17 % | 0.41 | 19 % | 0.9 % |
+| **Calm** | **Large** | **None** | **2.16** | **7 %** | **0.13** | **19 %** | **0.8 %** |
+| Calm | Large | A little | 2.03 | 18 % | 0.13 | 20 % | 1.1 % |
+| Calm | custom 68 % | None | 0.74 | 5 % | 0.06 | 26 % | 9.1 % |
+| Normal | Medium | None | 5.22 | 15 % | 0.67 | 16 % | 0.5 % |
+| Normal | Medium | A little | 5.57 | 21 % | 0.71 | 16 % | 0.4 % |
+| Normal | Large | None | 2.49 | 14 % | 0.28 | 18 % | 0.6 % |
+
+- **Lead room adds overshoot in every combination.** The camera is already level with him when he stops (his walks
+  are short), so it ends past him. On the 28 Nov footage it makes no real difference. The default is now "None".
+- **Calm with the Large box is the calmest camera for this preacher:** half the moves of Medium, a third of the
+  turn-backs, the fewest moves past him. But it leaves him further off-centre (below).
+- **On the 28 Nov footage the Large box lets the presenter get up to 25 % off-centre** (Medium: 17 %). So feel and box
+  stay a choice for the church, not a new default.
+- **The custom 68 % box leaves him more than 20 % off-centre 9 % of the time.**
+
+**Keeping him in the middle (the camera trailing him).** Measured over the same 54 min, build 59, no lead room:
+
+| Setup | Starts after he walks | Off-centre while walking (mean / 90 %) | Left off-centre 1.5 s after he stops | Off-centre overall | Turn-backs/min |
+| --- | --- | --- | --- | --- | --- |
+| As at the church that day (Calm, custom 68 %, link out of step, delay 16 ms) | mostly not at all | 10 % / 23 % | 11 % | 9.3 % | 0.07 |
+| Calm, Large | mostly not at all | 8 % / 17 % | 8 % | 6.4 % | 0.13 |
+| **Calm, Medium** | **0.75 s** | **7 % / 15 %** | **5 %** | **4.6 %** | **0.43** |
+| Normal, Medium | 0.60 s | 7 % / 15 % | 4 % | 4.1 % | 0.67 |
+
+- **The custom 68 % box doubled how far off-centre he was.** He walks in short steps (median 0.7 s) that rarely
+  leave such a box, so the camera seldom moved with him and left him where he stopped.
+- **The rest is reacting, not the law.** An ideal reacting system (40 ms video path, no time to confirm a walk, a
+  head three times faster) gets 5-6 % / 10-11 % while he walks, with twice the turn-backs: a 0.7 s step is mostly
+  over before any reaction. An operator beats this by seeing the step coming (weight shift, a turn of the shoulders
+  or head), which needs the X70's own pictures of him to learn.
+- **Two law changes were tried and not kept.**
+  - Follow as soon as he walks 0.15-0.35 body heights, wherever he is, and finish each move centred: no better
+    while walking, 1.5-2 times the moves and 2-3 times the turn-backs.
+  - Creep to the middle once he has stood 2 s: 1 % closer on average, with the camera drifting 17-26 % of the time
+    he stands.
+- **For keeping him in the middle, the Medium box.** The release notes recommend Calm, Medium, no lead room.
+
+**What would close the gap: seeing the step coming.** The same 54 min, Normal, Medium, with the detector given
+foresight (`CLIP_FORESIGHT`):
+
+| Foresight | Camera starts after he does | Off-centre while walking (mean / 90 %) | Turn-backs/min |
+| --- | --- | --- | --- |
+| none (today) | 0.60 s | 7 % / 15 % | 0.67 |
+| 0.2 s | 0.43 s | 6 % / 12 % | 0.69 |
+| 0.4 s | 0.19 s | 5 % / 9 % | 0.63 |
+| 0.6 s | 0.03 s | 3 % / 7 % | 0.69 |
+
+- Foresight halves the worst trailing and adds no movement.
+- The body prepares a step about 0.3-0.5 s before the heel leaves the floor (anticipatory postural adjustments).
+- In this stream the upper body gives no early cue: hips and shoulders show a walk at the same time as today's
+  detection (about 0.4 s after it starts). The legs, where the cue is, are under the stream's banner or behind the
+  pulpit.
+- So the next step needs pictures with the feet in them (the X70's own feed, or a fixed wide camera's clean feed)
+  of several people walking. A step predictor trained on them can label itself from what each person did next.
+- Predicting where he stops from the smooth-walk speed curve was also tried. It was worse than keeping his present
+  speed, which the estimator already does.
+
+**Waist-level shots (the goal), simulated on the same 54 min.** Picture 4.8 degrees wide instead of 9.5; the
+detector's box covers head to waist. Normal feel, Medium box:
+
+| | Starts after he walks | Off-centre while walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, today | 0.60 s | 7 % / 15 % | 0 | 0.67 |
+| Waist level, today | 0.52 s | 12 % / 24 % | 0.4 % (about 15 s an hour) | 2.9 |
+| Waist level, 0.4 s foresight | 0.12 s | 8 % / 14 % | 0.2 % | 2.7 |
+| Waist level, 0.4 s foresight, head limits in real degrees | 0.10 s | 6 % / 11 % | 0.15 % | 2.7 |
+
+- **Every decision now scales with the picture or with the box.** The head's acceleration and top speed are shares of
+  the picture width, so zoomed in to waist level the head is half as agile in real terms while he walks just as
+  fast. The walk thresholds are in body heights taken from the box, which at waist level is half his height, so
+  sways and gestures start moves.
+- **Judging his size as a whole person** (not the box) calms the camera (turn-backs 2.9 -> 1.8/min) but lets him get
+  further off-centre before it follows (15 % while walking).
+- **So waist level needs:** foresight (a view with his feet: the fixed wide camera), decisions in real units (head
+  limits in degrees, his size from something the zoom does not cut, such as his shoulders or the wide camera), and
+  the wide camera to know where he is when he steps out of the tight picture. The remaining chasing of gestures in
+  a tight shot is what a step predictor (step or sway?) and an operator-style smoother learned from human
+  operators are for.
+- `clip_sim`: `CLIP_CAM_HFOV` (the camera's picture width), `CLIP_BODY` (the share of him the box covers), and
+  "out of the picture" (more than 40 % of the width off the middle).
+
+**A predictive planner (model predictive control), prototype in `tools/clip_sim.cpp` (`CLIP_MPC`).**
+- Every frame it tries 49 head speeds, rolls the head's own motion profile forward 1.2 s, and keeps the speed whose
+  path frames him best. His path comes from his speed, fading over tau (0.4 s: his walks are short), so the camera
+  plans to arrive where he will stop.
+- Costs: little inside the tolerance zone, a lot outside it, a small cost for starting to move and for changing
+  speed (so a sway is not worth a move). Tilt, the head limits and the lost-him cases stay with the law.
+- The same family of methods plans the camera in drone cinematography (Nägeli et al. 2017, CineMPC 2024).
+
+| Normal, Medium (tau 0.4 s, start 0.006, centre 0.3) | Off-centre overall | While walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, law | 4.1 % | 7 % / 15 % | 0 | 0.67 |
+| Full body, planner | 3.8 % | 7 % / 13 % | 0 | 0.72 |
+| Knee level (6.5 degrees, box head to knees), law | 4.9 % | 10 % / 20 % | 0.12 % | 1.71 |
+| Knee level, planner | 4.0 % | 9 % / 17 % | 0.05 % | 1.38 |
+| Knee level, planner, 0.3 s foresight | 3.4 % | 6 % / 11 % | 0.03 % | 1.38 |
+
+- At the same number of moves the planner keeps him better framed (full body, small box: 2.5 % overall at 8.9
+  moves/min against the law's 3.3 % at 8.4).
+- **A step's first sign in the upper body.** Averaged over his 210 walks, 0.4-0.2 s before a walk the shoulders
+  move back slightly (-1 to -3 px of 640) while the hips lead them (+1 to +2 px): the lean into a step. But while he
+  stands the same measure varies by 3.3 px, so in this 640x360 stream it cannot tell a single step from a sway. In
+  the X70's own 1920x1080 picture at knee level he is 3-4 times larger and the knees show the stepping leg: to be
+  tested on its recordings.
+
+**The Predictive feel (in the plugin).** The planner above, built into the framing law (`law_settings.predictive`,
+`feel_predictive`; Feel "Predictive (new)" in OBS and on the phone page).
+- **The rules still decide when the camera moves.** That keeps their proven guards: a sway, a box that jumps onto
+  someone else, the noise of slow detector looks. The planner decides how: the speed, and where the move ends.
+  It runs until it has brought the camera to rest itself; when it would stop before the rules have finished a
+  move, the rules finish it. A slow reframe of someone standing, and the turn after him when he is lost at the
+  edge, stay the rules'.
+- **Measured on the 54 min sermon, Normal against Predictive:**
+
+| | Off-centre overall | While walking (mean / 90 %) | Out of the picture | Turn-backs/min |
+| --- | --- | --- | --- | --- |
+| Full body, Medium, Normal | 4.1 % | 7 % / 15 % | 0 | 0.67 |
+| Full body, Medium, Predictive | 3.8 % | 7 % / 13 % | 0 | 0.84 |
+| Knee level, Medium, Normal | 4.9 % | 10 % / 20 % | 0.12 % | 1.71 |
+| Knee level, Medium, Predictive | 4.3 % | 9 % / 18 % | 0.07 % | 1.28 |
+
+- **28 Nov footage:** lag 0.77 s (Normal 0.81), worst off-centre 16.9 % (17.4 %), reversals 0.4/min (0.4).
+- **Tests:** the scenarios run with Predictive too, under the looser limits Calm, Lively and the Large box get (it
+  comes to rest about 1 s after he stops, against Normal's 0.8 s: it brakes more smoothly). The end-to-end test
+  runs a "predictive" mode. Its single step at 62 s now checks the rule whichever way the step falls (outside the
+  box: eased back; inside: still), because Predictive ends the walk before it better centred and the same step stays
+  inside the box.
+- **Tried and not kept:** finer slow speeds (the camera crept and hunted: 23-30 checks failed); a cost on where a
+  move ends (the camera kept creeping after he stopped); letting the planner start moves itself (it chased a box
+  that jumped onto someone else and reversed on slow, noisy looks).
+- The interface to the tracking core is unchanged, so "Update tracking now" brings the planner; the option in the
+  Feel list needs the new installer (or the phone page).
+
+**What is left, with Calm, Large and no lead room.** 4 moves in 54 min end more than 10 % past him:
+- 2 are him walking out and stepping back.
+- 2 are the detector jumping about 150 px in 0.2 s, at stream 1:24:48 and 1:53:24.
+- None is the law.
+
+**The 91 s clip.** At 1:23 he held an arm far out and the detector box widened by about 120 px. The body pose (on by
+default) keeps that out of the tracking; a look without the pose falls back to the box middle.
+
+**A brake on the whole follow command was tried and not kept** (never more speed than can be stopped before his last
+measured place). With lead room the camera is level with him when he stops, and no brake helps then.
+
+The simulator gained two inputs for this, both off by default:
+- `report_stale`: head angles arriving late, as with the camera link out of step.
+- `stage_path.meas`: where the detector puts him, when that is not his body.
 ## Updating the tracking while OBS runs
 
 OBS cannot unload or reload a plugin while it runs. I checked libobs at 30.0, 32.0 and master:
@@ -354,6 +530,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | `tools/check_status_words.py` | The head's pages say exactly what the plugin says |
 | `src/frame-worker.*` | Frame scaling off OBS's video thread |
 | `src/libvisca-thread.*` | Camera link, protocol 2, link telemetry |
+| `tools/clip_sim.cpp` | A presenter's real walk from a service clip through the tracking, with the day's calibration and settings |
 | `tests/` | Closed-loop law tests, calibration tests (scripted and ordinary movement), link test with a pretend head, end-to-end test of the glue, footage fixture |
 | `tools/score_recording.py` | Stream numbers from a flight recording or session log |
 | x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |

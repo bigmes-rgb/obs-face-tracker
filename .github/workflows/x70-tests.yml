@@ -17,6 +17,18 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
           ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: The preacher's real walking through the tracking (a clip, and the 29 Nov sermon; report, every setting)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
+          ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          CLIP_GRID=1 ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          # the 29 Nov sermon: 54 min of his real walking, every setting
+          gunzip -k tests/data/sermon-2026-11-29-stage.csv.gz tests/data/sermon-2026-11-29-camera.csv.gz
+          CLIP_GRID=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          # the Predictive feel against the rules on the same 54 min, full body and knee level
+          CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_CAM_HFOV=6.5 CLIP_BODY=0.75 CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
       - name: Camera calibration and background shift (rendered pictures with known values)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration
@@ -56,6 +68,7 @@ jobs:
           ./test-x70-v2 sessions-own-feed own-feed
           ./test-x70-v2 sessions-slow-looks slow-looks
           ./test-x70-v2 sessions-stored-delay stored-delay
+          ./test-x70-v2 sessions-predictive predictive
           python3 tools/score_recording.py sessions/*.csv
       - name: Updating the tracking while it runs ("Update tracking now")
         run: |

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <deque>
 #include <random>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace x70sim {
@@ -65,7 +67,13 @@ struct stage_path
 };
 
 // Any law with a 'set' (x70::law_settings) and step(law_input, dt) -> law_output can drive the simulated head.
+// A law that also has on_frame(now, x, cam, width) sees every analysed picture as it arrives: where he is in it
+// (share of the width from the left) and the head's pan when it was taken (for laws that work in the picture, as
+// other trackers do).
 template<class Law> inline trace run_law(const stage_path &path, const config &c, Law law);
+template<class L, class = void> struct has_on_frame : std::false_type {};
+template<class L>
+struct has_on_frame<L, std::void_t<decltype(std::declval<L &>().on_frame(0.0, 0.0f, 0.0f, 0.0f))>> : std::true_type {};
 
 inline trace run(const stage_path &path, const config &c, x70::law_settings set)
 {
@@ -115,6 +123,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 		double arrival;
 		float x, y_top, body;
 		bool precise;
+		float cam; // the head's pan when the picture was taken
 	};
 	std::deque<frame_msg> frames;               // pictures on their way to / through the follower
 	std::deque<x70::head_history::sample> past; // the head's own angles, for reports that come late
@@ -166,7 +175,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			const float body_px = sb / truth.deg_per_px();
 			const double arrival = now + c.video_delay;
 			frames.push_back({arrival + (c.follower ? c.follower_ms * 1e-3 : c.look_proc), arrival, xp, yt,
-					  body_px, c.follower});
+					  body_px, c.follower, cam_p});
 		}
 		if (c.follower && c.looks_too &&
 		    now >= next_look) { // a detector look: the right person (slower, noisier)
@@ -176,7 +185,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			if (stuck)
 				yt = stuck_y; // the box is cut at the top edge in the looks too
 			const double arrival = now + c.video_delay;
-			frames.push_back({arrival + c.look_proc, arrival, xp, yt, sb / truth.deg_per_px(), false});
+			frames.push_back({arrival + c.look_proc, arrival, xp, yt, sb / truth.deg_per_px(), false, cam_p});
 		}
 		std::stable_sort(frames.begin(), frames.end(),
 				 [](const frame_msg &a, const frame_msg &b) { return a.ready < b.ready; });
@@ -190,6 +199,8 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			m.body_h = f.body;
 			m.precise = f.precise;
 			est.update(m, g, hist);
+			if constexpr (has_on_frame<Law>::value)
+				law.on_frame(now, f.x / truth.width, f.cam, g.width_deg());
 		}
 
 		// the head reports its angle (timestamped; the plugin knows the clock offset)

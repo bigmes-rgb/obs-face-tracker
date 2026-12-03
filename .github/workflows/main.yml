@@ -449,8 +449,16 @@ jobs:
             echo "" >> notes.md
             echo "(The Mac build did not succeed this time; the Mac installer of an earlier release still works.)" >> notes.md
           fi
-          gh release create "x70-${{ github.run_number }}" --repo ${{ github.repository }} \
-            --target "${{ github.event.pull_request.head.sha }}" \
-            --title "Face Tracker for the X70 head (build ${{ github.run_number }})" \
-            --notes-file notes.md --latest \
-            "${files[@]}"
+          tag="x70-${{ github.run_number }}"
+          if gh release view "$tag" --repo ${{ github.repository }} > /dev/null 2>&1; then
+            # A re-run (for example after the Mac build got no machine): add the files to the release of this build
+            # and refresh its notes, rather than failing because the release already exists.
+            gh release upload "$tag" --repo ${{ github.repository }} --clobber "${files[@]}"
+            gh release edit "$tag" --repo ${{ github.repository }} --notes-file notes.md
+          else
+            gh release create "$tag" --repo ${{ github.repository }} \
+              --target "${{ github.event.pull_request.head.sha }}" \
+              --title "Face Tracker for the X70 head (build ${{ github.run_number }})" \
+              --notes-file notes.md --latest \
+              "${files[@]}"
+          fi

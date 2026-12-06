@@ -33,7 +33,7 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration
           ./test-x70-calibration
-      - name: The Record button's files (flight recorder: whole video, index, tables; stop; no overwrite)
+      - name: The Record button's files (the flight recorder's whole video, index and tables; stop; no overwrite)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror -pthread tests/test-flight-recorder.cpp src/flight-recorder.cpp -o test-flight-recorder
           ./test-flight-recorder

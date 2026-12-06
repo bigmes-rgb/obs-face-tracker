@@ -50,8 +50,9 @@ class libvisca_thread : public ptz_backend {
 	unsigned st_rtt_hist[256] = {0}; // round trip, 2 ms bins
 	float st_rtt_max = 0.0f;
 	bool v2_send_profile();
-	// the camera answered at the last connection (link_up)
+	// the camera answers (link_up): set when a connection is made, and again when the connection in use answers
 	volatile long link_state = 0;
+	void link_answers(); // a request on the connection in use was answered
 	// the tracker's status for the head's phone pages (under rep_mutex)
 	tracker_status trk_st;
 	bool trk_changed = false;

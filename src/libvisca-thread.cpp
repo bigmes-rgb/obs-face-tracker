@@ -192,7 +192,11 @@ void libvisca_thread::thread_connect()
 	pthread_mutex_unlock(&mutex);
 	if (!iface_new) {
 		os_atomic_set_long(&link_state, 0);
-		os_sleep_ms(500); // do not retry in a tight loop while the camera is unreachable
+		// The connection in use (if there is one) carries on: it may still answer, and then the link is up again
+		// (link_answers). Only with no connection at all wait here, so as not to retry in a tight loop; with one,
+		// waiting would only stop the head being driven.
+		if (!iface)
+			os_sleep_ms(500);
 		return;
 	}
 	tune_tcp_socket(iface_new);
@@ -531,6 +535,19 @@ bool libvisca_thread::v2_exchange(bool with_speeds)
 	return true;
 }
 
+void libvisca_thread::link_answers()
+{
+	// The connection in use answered, so the camera is there. This puts the link back up when it was marked down
+	// although that connection carried on: on 6 Dec 2026 a new connection could not be opened during a slow Wi-Fi
+	// spell, the plugin kept driving the head on the old one (the camera followed him), and the dock said "No camera
+	// connection" for 16 minutes. Not for an X70 head that has not said it speaks protocol 2: that one is asked
+	// again (a new connection every 2 s while the link is down), so it is not left on the older protocol.
+	if (os_atomic_load_long(&link_state) != 0)
+		return;
+	if (os_atomic_load_long(&proto) >= 2 || !fine_ok)
+		os_atomic_set_long(&link_state, 1);
+}
+
 void libvisca_thread::thread_loop()
 {
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
@@ -570,10 +587,12 @@ void libvisca_thread::thread_loop()
 			if (os_atomic_set_bool(&prof_changed, false))
 				ok = v2_send_profile();
 			ok = ok && v2_exchange(true);
-			if (ok)
+			if (ok) {
 				n_fail = 0;
-			else
+				link_answers();
+			} else {
 				n_fail++;
+			}
 			if (os_atomic_set_bool(&preset_changed, false)) {
 				VISCA_memory_recall(iface, camera, preset_rsvd);
 			}
@@ -606,6 +625,7 @@ void libvisca_thread::thread_loop()
 				tilt_prev = tilt;
 				ptz_changed = true;
 				n_fail = 0;
+				link_answers();
 			} else {
 				n_fail++;
 			}
@@ -615,6 +635,7 @@ void libvisca_thread::thread_loop()
 				zoom_prev = zoom;
 				ptz_changed = true;
 				n_fail = 0;
+				link_answers();
 			} else {
 				n_fail++;
 			}
@@ -643,6 +664,7 @@ void libvisca_thread::thread_loop()
 			// a head that stops answering is noticed (and the link made again) also while nothing moves
 			if (v2_exchange(false)) {
 				n_fail = 0;
+				link_answers();
 				v2_send_status_if_due();
 			} else {
 				n_fail++;

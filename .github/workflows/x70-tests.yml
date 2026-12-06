@@ -49,13 +49,15 @@ jobs:
           gcc -c -O2 $INC libvisca-src/visca/libvisca.c -o libvisca.o
           gcc -c -O2 $INC libvisca-src/visca/libvisca_tcp.c -o libvisca_tcp.o
           g++ -O2 -std=c++17 -DWITH_PTZ_TCP $INC tests/test-x70-link.cpp tests/obs-stubs.cpp src/libvisca-thread.cpp src/ptz-backend.cpp libvisca.o libvisca_tcp.o -lpthread -o test-x70-link
-          for mode in v2 legacy late outage; do
+          for mode in v2 legacy late outage refuse; do
             port=$((5700 + RANDOM % 200))
             extra=""; [ "$mode" = legacy ] && extra="--legacy"
             # late: the pretend head answers two requests after the plugin has stopped waiting (a Wi-Fi stall)
             [ "$mode" = late ] && extra="--late 2"
             # outage: the head answers nothing for 12 s (a Wi-Fi drop); the link must come back by itself when idle
             [ "$mode" = outage ] && extra="--outage 2:12"
+            # refuse: replies stop for 6 s and no new connection can be made for 30 s; the old one answers again
+            [ "$mode" = refuse ] && extra="--outage 2:6 --refuse 2:30"
             python3 tests/pretend-head.py --port $port $extra --log head-$mode.log & HP=$!
             sleep 0.7
             ./test-x70-link $port $mode; rc=$?

@@ -229,7 +229,6 @@ void libvisca_thread::thread_connect()
 	} else {
 		fine_ok = x70_at == where;
 	}
-	os_atomic_set_long(&link_state, answered ? 1 : 0);
 	os_atomic_set_long(&head_st, -1);
 	// An X70 head with protocol 2 (firmware of Dec 2026 on) answers the protocol question with 2: degrees per second, its own S-curve, and angle
 	// reports. Older heads do not know the question and keep the exact-speed command.
@@ -241,6 +240,9 @@ void libvisca_thread::thread_connect()
 		pr = v >= 2 ? 2 : 1;
 	}
 	os_atomic_set_long(&proto, pr);
+	// up only now, with the protocol known: otherwise the tracker could take a head that is back for an older one
+	// for a moment after a reconnect
+	os_atomic_set_long(&link_state, answered ? 1 : 0);
 	os_atomic_set_bool(&prof_changed, true);
 	clock_offsets.clear();
 	if (connected_once) {

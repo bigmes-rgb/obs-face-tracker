@@ -214,25 +214,26 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	connect(statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
 	statusTimer->start(250);
 
-	// ---- the tracking build in use, and the update without restarting OBS
+	// ---- Calibrate and Record, right under the status line (which answers them)
 	{
-		auto *row = new QHBoxLayout();
-		updateLabel = new QLabel(this);
-		updateLabel->setWordWrap(true);
-		updateLabel->setStyleSheet("color: #9aa0ab; font-size: 11px;");
-		updateButton = new QPushButton(obs_module_text("Update tracking now"), this);
-		updateButton->setToolTip(obs_module_text(
-			"Fetches the newest tracking from GitHub and switches to it while OBS runs (the stream goes on). "
-			"Tracking pauses for a moment and picks the presenter up again."));
-		row->addWidget(updateLabel, 1);
-		row->addWidget(updateButton, 0);
-		mainLayout->addLayout(row);
-		connect(updateButton, &QPushButton::clicked, this, [this]() {
-			x70update::start();
-			updateStatus();
-		});
-		updateLabel->hide();
-		updateButton->hide();
+		x70Row = new QWidget(this);
+		auto *row = new QHBoxLayout(x70Row);
+		row->setContentsMargins(0, 0, 0, 0);
+		calButton = new QPushButton(obs_module_text("Calibrate"), x70Row);
+		calButton->setToolTip(obs_module_text(
+			"Measures how the camera moves: it turns a few degrees and comes back (about 10 s). Do it with the "
+			"presenter standing still in the picture, before the service. The line above says whether it "
+			"started, and why not."));
+		recButton = new QPushButton(obs_module_text("Record 5 min"), x70Row);
+		recButton->setToolTip(obs_module_text(
+			"Records what the tracker sees and does for 5 minutes (press again to stop sooner), for analysis "
+			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected."));
+		row->addWidget(calButton, 1);
+		row->addWidget(recButton, 1);
+		mainLayout->addWidget(x70Row);
+		connect(calButton, &QPushButton::clicked, this, [this]() { x70Press("calibrate"); });
+		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
+		x70Row->hide();
 	}
 
 	targetSelector = new QComboBox(this);
@@ -265,6 +266,28 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 
 	notrackButton = new QCheckBox(obs_module_text("Show all region"), this);
 	mainLayout->addWidget(notrackButton);
+
+	// ---- at the bottom, small: the tracking build in use, and the update without restarting OBS
+	{
+		auto *row = new QHBoxLayout();
+		updateLabel = new QLabel(this);
+		updateLabel->setWordWrap(false);
+		updateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // one line, never widens
+		updateLabel->setStyleSheet("color: #9aa0ab; font-size: 10px;");
+		updateButton = new QPushButton(obs_module_text("Update tracking now"), this);
+		updateButton->setToolTip(obs_module_text(
+			"Fetches the newest tracking from GitHub and switches to it while OBS runs (the stream goes on). "
+			"Tracking pauses for a moment and picks the presenter up again."));
+		row->addWidget(updateLabel, 1);
+		row->addWidget(updateButton, 0);
+		mainLayout->addLayout(row);
+		connect(updateButton, &QPushButton::clicked, this, [this]() {
+			x70update::start();
+			updateStatus();
+		});
+		updateLabel->hide();
+		updateButton->hide();
+	}
 	connect(notrackButton,
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 		&QCheckBox::stateChanged,
@@ -461,6 +484,7 @@ void FTDock::updateStatus()
 	if (!ok || !head || !*head) {
 		calldata_free(&cd);
 		statusCard->hide();
+		x70Row->hide();
 		if (updateLabel) {
 			updateLabel->hide();
 			updateButton->hide();
@@ -473,18 +497,63 @@ void FTDock::updateStatus()
 	const int level = (int)calldata_int(&cd, "level");
 	const int progress = (int)calldata_int(&cd, "progress");
 	const int countdown = (int)calldata_int(&cd, "countdown");
+	const int id = (int)calldata_int(&cd, "id");
+	const char *said = calldata_string(&cd, "notice");
+	const QString notice = said ? QString::fromUtf8(said) : QString();
+	const int notice_level = (int)calldata_int(&cd, "notice_level");
+	// seconds of recording left, -1 not recording (an older filter does not say: also -1)
+	long long left = -1;
+	calldata_get_int(&cd, "recording_left", &left);
 	calldata_free(&cd);
 
-	statusCard->show_status(h, detail, cal, level, progress, countdown);
+	statusCard->show_status(h, detail, cal, level, progress, countdown, notice, notice_level);
 	statusCard->show();
+
+	// the buttons say what they are doing
+	const bool calibrating = id == 5; // x70::st_calibrating
+	calButton->setEnabled(!calibrating);
+	calButton->setText(calibrating ? QString(obs_module_text("Calibrating... %1%")).arg(progress < 0 ? 0 : progress)
+				       : QString(obs_module_text("Calibrate")));
+	const QString rec_text = left >= 0 ? QString::fromUtf8("\xe2\x96\xa0 ") +
+						     QString(obs_module_text("Stop recording")) +
+						     QString(" %1:%2").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
+					   : QString(obs_module_text("Record 5 min"));
+	if (recButton->text() != rec_text)
+		recButton->setText(rec_text);
+	const bool recording = left >= 0;
+	if (recButton->property("rec").toBool() != recording) {
+		recButton->setProperty("rec", recording);
+		recButton->setStyleSheet(recording ? "QPushButton{background:#a3261d;color:white;font-weight:bold}"
+						   : QString());
+	}
+	x70Row->show();
+
 	if (updateLabel) {
-		updateLabel->setText(QString::fromStdString(x70update::status_line()));
+		const QString line = QString::fromStdString(x70update::status_line());
+		updateLabel->setText(line);
+		updateLabel->setToolTip(line);
 		updateButton->setEnabled(!x70update::busy());
 		updateButton->setText(x70update::busy() ? obs_module_text("Checking...")
 							: obs_module_text("Update tracking now"));
 		updateLabel->show();
 		updateButton->show();
 	}
+}
+
+// Calibrate or Record pressed in the dock: the filter does it (or says why not) and its answer shows on the status
+// line within a quarter of a second.
+void FTDock::x70Press(const char *what)
+{
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	if (!ph)
+		return;
+	calldata_t cd;
+	uint8_t stack[128];
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_bool(&cd, what, true);
+	proc_handler_call(ph, "set_state", &cd);
+	updateStatus();
 }
 
 void FTDock::updateWidget()

@@ -7,6 +7,7 @@
 namespace x70brain {
 class v2_handle;
 }
+struct x70_ui_state; // what the dock shows for a moment after Calibrate or Record was pressed (face-tracker-ptz.cpp)
 
 struct face_tracker_ptz
 {
@@ -31,6 +32,7 @@ struct face_tracker_ptz
 	class ft_manager_for_ftptz *ftm;
 	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
 	x70brain::v2_handle *v2; // X70 head protocol 2: stage estimator, operator law, calibration (in the tracking core)
+	struct x70_ui_state *ui; // the buttons' answers for the dock and the filter's window
 
 	float track_z, track_x, track_y;
 

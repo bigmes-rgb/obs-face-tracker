@@ -24,6 +24,8 @@ int main(int argc, char **argv)
 		x70::status_level level;
 		int dir, countdown, progress;
 		uint8_t flags;
+		const char *notice; // a button's answer, or nullptr
+		int notice_level;
 	};
 	const state states[] = {
 		{"following", x70::st_following, x70::status_level::good, 1, -1, -1, 15},
@@ -33,6 +35,13 @@ int main(int argc, char **argv)
 		{"learning", x70::st_learning, x70::status_level::attention, 0, -1, -1, 0},
 		{"blocked", x70::st_blocked, x70::status_level::problem, 0, -1, -1, 15},
 		{"off", x70::st_off, x70::status_level::off, 0, -1, -1, 15},
+		// the Calibrate and Record buttons' answers
+		{"cal-refused", x70::st_following, x70::status_level::good, 1, -1, -1, 15,
+		 "Calibrate did not start: the joystick is in hand. Let go, wait 2 seconds, press again.", 3},
+		{"cal-done", x70::st_framed, x70::status_level::good, 0, -1, -1, 15,
+		 "Calibration finished. Measured: 13.1 deg wide, 0.12 s delay, 0.30 deg play.", 1},
+		{"rec-saved", x70::st_framed, x70::status_level::good, 0, -1, -1, 15,
+		 "Recording saved: x70-rec-20261206-101500 (.avi, .csv) in Videos\\X70 tracking recordings", 1},
 	};
 	for (const auto &s : states) {
 		QWidget dock; // the dock's own background, as in OBS's default (Yami) theme
@@ -54,7 +63,8 @@ int main(int argc, char **argv)
 		std::string h, d, c;
 		x70::status_words(st, h, d, c);
 		card->show_status(QString::fromStdString(h), QString::fromStdString(d), QString::fromStdString(c),
-				  (int)s.level, s.progress, s.countdown);
+				  (int)s.level, s.progress, s.countdown, s.notice ? QString(s.notice) : QString(),
+				  s.notice_level);
 		dock.setFixedWidth(width);
 		lay->activate();
 		dock.setFixedHeight(lay->heightForWidth(width) > 0 ? lay->heightForWidth(width)

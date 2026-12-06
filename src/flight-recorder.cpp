@@ -62,6 +62,10 @@ bool flight_recorder::start(const std::string &dir, const std::string &header, d
 	struct tm *lt = localtime(&tt);
 	strftime(name, sizeof(name), "x70-rec-%Y%m%d-%H%M%S", lt);
 	base = dir + "/" + name;
+	// never write over an earlier recording (two started within the same second): -2, -3...
+	struct stat st_old;
+	for (int n = 2; n < 100 && stat((base + ".csv").c_str(), &st_old) == 0; n++)
+		base = dir + "/" + name + "-" + std::to_string(n);
 	csv = fopen((base + ".csv").c_str(), "wb");
 	det = fopen((base + ".det.csv").c_str(), "wb");
 	if (!csv || !det) {

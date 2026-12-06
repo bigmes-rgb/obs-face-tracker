@@ -6,6 +6,8 @@
 #include "plugin-macros.generated.h"
 #include "texture-object.h"
 #include <algorithm>
+#include <mutex>
+#include <string>
 #include <graphics/matrix4.h>
 #include <media-io/video-scaler.h>
 #include "helper.hpp"
@@ -90,6 +92,7 @@ static const choice_s ch_seats[] = {{"none", 0.0}, {"low", 15.0}, {"medium", 28.
 
 static bool pairs_apply_names(obs_data_t *settings);
 static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *data);
+static void x70_request_calibration(struct face_tracker_ptz *s);
 
 static double choice_value(obs_data_t *settings, const char *choice_key, const choice_s *table, const char *number_key)
 {
@@ -325,7 +328,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		// the phone page asks for a calibration by changing this number
 		const long long cal_request = obs_data_get_int(settings, "calibrate_request");
 		if (s->cal_request_seen >= 0 && cal_request != s->cal_request_seen)
-			s->v2->want_calibration = true;
+			x70_request_calibration(s);
 		s->cal_request_seen = cal_request;
 	}
 	s->e_deadband.v[0] = (float)obs_data_get_double(settings, "e_deadband_x") * 1e-2;
@@ -416,6 +419,175 @@ static std::string x70_recordings_dir()
 	return places[0] + "/X70 tracking recordings";
 }
 
+// ---- The buttons' answers: what the dock (and the filter's window) shows for a moment after Calibrate or Record was
+// pressed, so a press never looks as if nothing happened. Calibrate either starts (the dock then shows "Calibrating:
+// n %") or says why it cannot; Record shows a countdown, then where the files went.
+struct x70_ui_state
+{
+	std::mutex m;
+	std::string notice;       // the answer shown on the dock's second line, empty: none
+	int level = 2;            // its colour: 1 good, 2 attention, 3 problem
+	double until = 0.0;       // shown until then (s, os_gettime_ns clock)
+	double cal_asked = -1.0;  // when Calibrate was pressed and has not started yet
+	int last_id = -1;         // the status shown on the last tick (to see a calibration end)
+	double saved_at = -100.0; // when a calibration was last stored (the core's sign that it measured something)
+
+	void say(const std::string &text, int lvl, double now, double seconds)
+	{
+		std::lock_guard<std::mutex> lk(m);
+		notice = text;
+		level = lvl;
+		until = now + seconds;
+	}
+	void clear()
+	{
+		std::lock_guard<std::mutex> lk(m);
+		notice.clear();
+	}
+	// Calibrate was pressed (any thread) and the core was asked for it
+	void asked(double now)
+	{
+		std::lock_guard<std::mutex> lk(m);
+		cal_asked = now;
+		notice = "Calibrate: starting. The camera turns a few degrees and comes back (about 10 s).";
+		level = 2;
+		until = now + 4.0;
+	}
+	// for the tick: when Calibrate was asked for (-1: not waiting)
+	double waiting()
+	{
+		std::lock_guard<std::mutex> lk(m);
+		return cal_asked;
+	}
+	void done_waiting()
+	{
+		std::lock_guard<std::mutex> lk(m);
+		cal_asked = -1.0;
+	}
+	bool get(double now, std::string &text, int &lvl)
+	{
+		std::lock_guard<std::mutex> lk(m);
+		if (notice.empty() || now > until)
+			return false;
+		text = notice;
+		lvl = level;
+		return true;
+	}
+};
+
+static double x70_now()
+{
+	return (double)os_gettime_ns() * 1e-9;
+}
+
+// Why the head cannot calibrate right now, in words for the operator; empty: it can.
+static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
+{
+	ptz_backend *dev = s->ftm ? s->ftm->dev : nullptr;
+	if (!s->v2)
+		return "Calibrate is only for the X70 head.";
+	if (!dev)
+		return "Calibrate did not start: no camera connection is set up in this filter.";
+	if (!dev->link_up())
+		return "Calibrate did not start: OBS cannot reach the head. Check its power and Wi-Fi.";
+	if (dev->protocol() < 2)
+		return "Calibrate did not start: the head runs older software. On the head's page: System, Update both now.";
+	if (s->ftm->detector_engine != face_tracker_manager::engine_person)
+		return "Calibrate did not start: set the detector to follow people (Person) in this filter.";
+	if (s->known_width == 0)
+		return "Calibrate did not start: no picture from the X70 capture. Is the capture device active?";
+	x70::status st;
+	std::string h, d, c;
+	s->v2->get_status(st, h, d, c);
+	if (st.id == x70::st_head_setup)
+		return "Calibrate did not start: the head does not know its gear ratios yet. Run the guided setup on the "
+		       "head's page first.";
+	if (st.id == x70::st_calibrating)
+		return "Already calibrating.";
+	for (int a = 0; a < 2; a++) {
+		switch (dev->head_state(a)) {
+		case 1:
+			return "Calibrate did not start: tracking is blocked on the head's page or the joystick box. Allow "
+			       "tracking, then press again.";
+		case 2:
+			return "Calibrate did not start: the joystick is in hand. Let go, wait 2 seconds, press again.";
+		case 4:
+			return "Calibrate did not start: the head's motors are off. Switch them on on the head's page.";
+		case 5:
+			return "Calibrate did not start: the head is going to a preset. Press again when it has arrived.";
+		case -1:
+			return "Calibrate did not start: the head has not said yet whether it is free. Wait a few seconds and "
+			       "press again.";
+		default:
+			break;
+		}
+	}
+	return std::string();
+}
+
+// Calibrate (the filter's button, the dock's button or the phone page): start it, or say why not.
+static void x70_request_calibration(struct face_tracker_ptz *s)
+{
+	const double now = x70_now();
+	const std::string why = x70_cannot_calibrate(s);
+	if (!why.empty()) {
+		if (s->ui)
+			s->ui->say(why, why == "Already calibrating." ? 2 : 3, now, 12.0);
+		blog(LOG_WARNING, "X70 calibration: %s", why.c_str());
+		return;
+	}
+	if (s->ui)
+		s->ui->asked(now);
+	s->v2->want_calibration = true;
+	blog(LOG_INFO, "X70 calibration: asked for (button)");
+}
+
+// Every tick: did the calibration asked for start, and has one just ended? saved: the core stored a calibration on
+// this tick (it does so only when the measurement worked).
+static void x70_ui_tick(struct face_tracker_ptz *s, bool saved)
+{
+	if (!s->v2 || !s->ui)
+		return;
+	const double now = x70_now();
+	if (saved)
+		s->ui->saved_at = now;
+	x70::status st;
+	std::string h, d, c;
+	s->v2->get_status(st, h, d, c);
+	x70_ui_state &ui = *s->ui;
+	const double asked = ui.waiting();
+	if (asked > 0.0) {
+		if (st.id == x70::st_calibrating) {
+			ui.done_waiting();
+			ui.clear();
+		} else if (now - asked > 3.0) {
+			ui.done_waiting();
+			const std::string why = x70_cannot_calibrate(s);
+			ui.say(why.empty()
+				       ? "Calibrate did not start. The OBS log says why (search it for \"X70 calibration\")."
+				       : why,
+			       3, now, 12.0);
+		}
+	}
+	if (ui.last_id == x70::st_calibrating && st.id != x70::st_calibrating) {
+		if (st.id == x70::st_driving || st.id == x70::st_blocked || st.id == x70::st_motors_off ||
+		    st.id == x70::st_preset)
+			ui.say("Calibration stopped: the head was taken over (joystick, blocked, motors off or a preset).",
+			       3, now, 12.0);
+		else if (now - ui.saved_at < 1.5)
+			ui.say("Calibration done. " + c, 1, now, 15.0);
+		else
+			ui.say("Calibration finished without a usable measurement (the picture or the head moved). Keep him "
+			       "still in the picture and press again. The OBS log has the details (search \"X70 calibration\").",
+			       3, now, 15.0);
+	}
+	ui.last_id = (int)st.id;
+}
+
+// Record (the filter's button or the dock's): start five minutes, or stop the recording that is running.
+static void x70_record_toggle(struct face_tracker_ptz *s);
+static void x70_record_saved(struct face_tracker_ptz *s, const std::string &base);
+
 static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 {
 	auto *s = (struct face_tracker_ptz *)bzalloc(sizeof(struct face_tracker_ptz));
@@ -430,6 +602,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->lock_request_seen = -1;
 	s->cal_request_seen = -1;
 	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
+	s->ui = new x70_ui_state;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 
 	obs_source_update(context, settings);
@@ -438,10 +611,12 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	proc_handler_add(ph, "void render_info()", cb_render_info, s);
 	proc_handler_add(ph, "void get_state()", cb_get_state, s);
 	proc_handler_add(ph, "void set_state()", cb_set_state, s);
-	proc_handler_add(ph,
-			 "void get_x70_status(out string headline, out string detail, out string calibration, "
-			 "out int level, out int id, out int progress, out int countdown, out int dir)",
-			 cb_get_x70_status, s);
+	proc_handler_add(
+		ph,
+		"void get_x70_status(out string headline, out string detail, out string calibration, "
+		"out int level, out int id, out int progress, out int countdown, out int dir, out string notice, "
+		"out int notice_level, out int recording_left)",
+		cb_get_x70_status, s);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
 	signal_handler_add_array(sh, ftptz_signals);
@@ -476,6 +651,8 @@ static void ftptz_destroy(void *data)
 	s->fw = nullptr;
 	delete s->v2;
 	s->v2 = nullptr;
+	delete s->ui;
+	s->ui = nullptr;
 	video_scaler_destroy(s->scaler);
 	bfree(s->scaler_buffer);
 
@@ -697,9 +874,8 @@ static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, ob
 static bool ftptz_calibrate_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	auto *s = (struct face_tracker_ptz *)data;
-	if (s->v2)
-		s->v2->want_calibration = true;
-	return false;
+	x70_request_calibration(s);
+	return true; // the window is drawn again with the answer in its status line
 }
 
 static obs_properties_t *ftptz_properties(void *data)
@@ -727,6 +903,10 @@ static obs_properties_t *ftptz_properties(void *data)
 			status = h.empty() ? s->v2->status_text()
 					   : h + ". " + d + (c.empty() ? std::string() : " " + c) +
 						     " (as the window opened; the Face Tracker dock shows it live)";
+			std::string said;
+			int lvl = 0;
+			if (s->ui && s->ui->get(x70_now(), said, lvl))
+				status = said + "\n\n" + status;
 		}
 		p = obs_properties_add_text(pp, "x70_status", status.c_str(), OBS_TEXT_INFO);
 		obs_properties_add_button(pp, "x70_calibrate",
@@ -1058,8 +1238,11 @@ static obs_properties_t *ftptz_properties(void *data)
 					    "few times a second, that it is on the right person. Costs a few ms a "
 					    "frame. Turn off only if OBS reports overload."));
 		obs_properties_add_bool(pp, "debug_faces", "Show the coloured boxes in this window");
+		const bool recording = s && s->ftm && s->ftm->rec.on();
 		obs_property_t *pr = obs_properties_add_button(
-			pp, "ftptz_record", obs_module_text("Record 5 minutes for analysis (press again to stop)"),
+			pp, "ftptz_record",
+			recording ? obs_module_text("RECORDING NOW: press to stop and save")
+				  : obs_module_text("Record 5 minutes for analysis (press again to stop)"),
 			ftptz_record_clicked);
 		obs_property_set_long_description(
 			pr,
@@ -1876,8 +2059,7 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 	if (rec.on()) {
 		rec.poll(now);
 		if (!rec.on())
-			blog(LOG_INFO, "flight recorder: finished. Files: %s.avi / .csv / .det.csv",
-			     rec.path().c_str());
+			x70_record_saved(s, rec.path());
 	}
 	if (!rec.on())
 		return;
@@ -1930,12 +2112,42 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 // Button: start a five-minute recording, or stop the one that is running.
 static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
-	auto *s = (struct face_tracker_ptz *)data;
+	x70_record_toggle((struct face_tracker_ptz *)data);
+	return true; // the window is drawn again: the button says whether it is recording
+}
+
+static void x70_record_saved(struct face_tracker_ptz *s, const std::string &base)
+{
+	blog(LOG_INFO, "flight recorder: saved. Files: %s.avi / .csv / .det.csv", base.c_str());
+	if (!s->ui)
+		return;
+	// "x70-rec-20261206-101500 (.avi, .csv) in Videos\X70 tracking recordings": the name and its last two folders
+	std::string p = base;
+	for (auto &ch : p)
+		if (ch == '\\')
+			ch = '/';
+	const size_t f = p.find_last_of('/');
+	const std::string name = f == std::string::npos ? p : p.substr(f + 1);
+	std::string where = f == std::string::npos ? std::string() : p.substr(0, f);
+	const size_t g = where.find_last_of('/');
+	const size_t g2 = g == std::string::npos || g == 0 ? std::string::npos : where.find_last_of('/', g - 1);
+	if (g2 != std::string::npos)
+		where = where.substr(g2 + 1);
+#ifdef _WIN32
+	for (auto &ch : where)
+		if (ch == '/')
+			ch = '\\';
+#endif
+	s->ui->say("Recording saved: " + name + " (.avi, .csv) in " + where, 1, x70_now(), 30.0);
+}
+
+static void x70_record_toggle(struct face_tracker_ptz *s)
+{
 	flight_recorder &rec = s->ftm->rec;
 	if (rec.on()) {
 		rec.stop();
-		blog(LOG_INFO, "flight recorder: stopped. Files: %s.avi / .csv / .det.csv", rec.path().c_str());
-		return false;
+		x70_record_saved(s, rec.path());
+		return;
 	}
 	obs_data_t *settings = obs_source_get_settings(s->context);
 	std::string header = std::string("plugin ") + PLUGIN_VERSION + " settings " + obs_data_get_json(settings);
@@ -1957,12 +2169,17 @@ static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *dat
 		if (rec.start(place + "/X70 tracking recordings", header, now, 300.0)) {
 			blog(LOG_INFO, "flight recorder: recording 5 minutes to %s (.avi, .csv, .det.csv)",
 			     rec.path().c_str());
-			return false;
+			if (s->ui)
+				s->ui->clear();
+			return;
 		}
 	}
 	blog(LOG_ERROR,
 	     "flight recorder: could not create the recording files in Videos, Documents or the user folder");
-	return false;
+	if (s->ui)
+		s->ui->say("Could not start the recording: no folder to write to in Videos, Documents or your user "
+			   "folder.",
+			   3, x70_now(), 15.0);
 }
 
 static inline void send_ptz_cmd_immediate(struct face_tracker_ptz *s)
@@ -2095,6 +2312,7 @@ static void ftptz_tick(void *data, float second)
 				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused, extra, save);
 		if (save)
 			x70v2_store_calibration(s);
+		x70_ui_tick(s, save);
 		if (v2_drove && s->v2->calibrated()) {
 			x70brain::v2_handle *v = s->v2;
 			s->ftm->presenter.set_cam_shift([v](double a, double b, float &dx, float &dy) {
@@ -2564,6 +2782,19 @@ static void cb_get_x70_status(void *data, calldata_t *cd)
 	calldata_set_int(cd, "progress", st.progress);
 	calldata_set_int(cd, "countdown", st.countdown);
 	calldata_set_int(cd, "dir", st.dir);
+	// the buttons' answers, and the recording's time left (-1: not recording)
+	std::string said;
+	int lvl = 0;
+	const double now = x70_now();
+	if (s->ui && s->ui->get(now, said, lvl)) {
+		calldata_set_string(cd, "notice", said.c_str());
+		calldata_set_int(cd, "notice_level", lvl);
+	} else {
+		calldata_set_string(cd, "notice", "");
+		calldata_set_int(cd, "notice_level", 0);
+	}
+	const flight_recorder &rec = s->ftm->rec;
+	calldata_set_int(cd, "recording_left", rec.on() ? (long long)std::max(0.0, 300.0 - rec.elapsed(now)) : -1);
 }
 
 static void cb_set_state(void *data, calldata_t *cd)
@@ -2580,6 +2811,16 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "reset", &reset);
 	if (reset)
 		ftptz_reset_tracking(NULL, NULL, s);
+
+	// the dock's Calibrate and Record buttons
+	bool calibrate = false;
+	calldata_get_bool(cd, "calibrate", &calibrate);
+	if (calibrate)
+		x70_request_calibration(s);
+	bool record = false;
+	calldata_get_bool(cd, "record", &record);
+	if (record)
+		x70_record_toggle(s);
 }
 
 static void emit_state_changed(struct face_tracker_ptz *s)

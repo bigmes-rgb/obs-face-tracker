@@ -31,6 +31,11 @@ public:
 	// which tracking build is in use, and "Update tracking now" (x70-update.hpp): no OBS restart needed
 	class QLabel *updateLabel = nullptr;
 	class QPushButton *updateButton = nullptr;
+	// the X70's Calibrate and Record (5 minutes for analysis), under the status line; their answers show in it
+	class QWidget *x70Row = nullptr;
+	class QPushButton *calButton = nullptr;
+	class QPushButton *recButton = nullptr;
+	void x70Press(const char *what);
 
 	bool updating_widget = false;
 	bool in_updateState = false;

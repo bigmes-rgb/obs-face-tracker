@@ -534,10 +534,17 @@ void libvisca_thread::thread_loop()
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
 	int n_fail = 0;
 	uint64_t pantilt_sent_ns = 0;
+	uint64_t connect_ns = 0;
 
 	while (get_ref() > 1) {
-		if (data_changed || n_fail > TH_FAIL) {
+		// While the camera does not answer, try again every 2 s on our own. Before, only a failed movement command
+		// led to a new try, so a link lost while the tracker was not moving the camera (he stood still, or was lost)
+		// stayed down after the head was back, until something moved it (6 Dec 2026: until LOCK was pressed).
+		const bool retry = os_atomic_load_long(&link_state) == 0 &&
+				   os_gettime_ns() - connect_ns > 2000000000ULL;
+		if (data_changed || n_fail > TH_FAIL || retry) {
 			thread_connect();
+			connect_ns = os_gettime_ns();
 			n_fail = 0;
 			pan_prev = INT_MIN;
 			tilt_prev = INT_MIN;
@@ -631,8 +638,13 @@ void libvisca_thread::thread_loop()
 		if (os_atomic_load_long(&proto) >= 2 && os_gettime_ns() - head_ask_ns > 25000000ULL) {
 			// a protocol-2 head driven by the older law: its angle reports (the new path needs them to calibrate)
 			head_ask_ns = os_gettime_ns();
-			if (v2_exchange(false))
+			// a head that stops answering is noticed (and the link made again) also while nothing moves
+			if (v2_exchange(false)) {
+				n_fail = 0;
 				v2_send_status_if_due();
+			} else {
+				n_fail++;
+			}
 			ptz_changed = true; // come round again soon for the next report
 		} else if (fine_ok && os_atomic_load_long(&proto) < 2 && os_gettime_ns() - head_ask_ns > 250000000ULL) {
 			head_ask_ns = os_gettime_ns();

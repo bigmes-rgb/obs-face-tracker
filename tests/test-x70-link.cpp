@@ -26,7 +26,7 @@ static double now_s()
 int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
-	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late
+	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "address", "127.0.0.1");
 	obs_data_set_int(d, "port", port);
@@ -59,6 +59,32 @@ int main(int argc, char **argv)
 		link->set_tracker_status(ts);
 	}
 	check(link->link_up(), "the camera answers (link up)", link->link_up(), "1");
+	if (strcmp(mode, "outage") == 0) {
+		// The head stops answering (pretend-head --outage 2:12) while the tracker drives it: the link gives up and
+		// asks again, gets no answer and is marked down ("No camera connection"). Then the tracker stops asking for
+		// movement (he stands still, or is lost). When the head answers again, the link must come back by itself,
+		// without a movement command and without touching the settings (6 Dec 2026: it stayed down until LOCK made
+		// the tracker move).
+		const double w0 = now_s();
+		while (now_s() - w0 < 14.0 && link->link_up()) {
+			link->set_speed_deg(1.0f, 0.0f);
+			os_sleep_ms(20);
+		}
+		const double t_down = now_s() - w0;
+		check(!link->link_up(), "head silent while driven: link marked down (s)", t_down, "< 14");
+		// idle from here: no speeds are set any more
+		const double w1 = now_s();
+		while (now_s() - w1 < 20.0 && !link->link_up())
+			os_sleep_ms(50);
+		const double t_back = now_s() - w0;
+		check(link->link_up(), "idle, head answering again: link back by itself (s after drive start)", t_back,
+		      "< 20 + down time");
+		check(link->protocol() == 2, "back on protocol 2", link->protocol(), "2");
+		link->release();
+		os_sleep_ms(200);
+		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+		return failures;
+	}
 	const bool late = strcmp(mode, "late") == 0;
 	if (late) {
 		// The pretend head answers two requests 0.9 s late, after the plugin has stopped waiting (700 ms). Without

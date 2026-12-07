@@ -3,6 +3,7 @@
 #include <obs-module.h>
 #include "plugin-macros.generated.h"
 #include "face-tracker-manager.hpp"
+#include "help-tip.hpp"
 #include "face-detector-dlib-hog.h"
 #include "face-detector-dlib-cnn.h"
 #ifdef WITH_NCNN
@@ -829,10 +830,9 @@ void face_tracker_manager::get_properties(obs_properties_t *pp)
 	obs_property_list_add_string(p, obs_module_text("Automatic: the biggest person in the search area"), "auto");
 	obs_property_list_add_string(p, obs_module_text("Manual: only the person I lock on, never anybody else"),
 				     "manual");
-	obs_property_set_long_description(
-		p, obs_module_text("Manual: aim the camera so the person is on the yellow cross and press the Lock "
-				   "button (or its hotkey). The camera then stays with that person. If they leave "
-				   "the picture it waits for them, and never picks somebody else by itself."));
+	set_help(p, obs_module_text("Manual: aim the camera so the person is on the yellow cross and press the Lock "
+				    "button (or its hotkey). The camera then stays with that person. If they leave "
+				    "the picture it waits for them, and never picks somebody else by itself."));
 	p = obs_properties_add_list(pp, "person_model", obs_module_text("Person detection quality"),
 				    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(p, obs_module_text("Accurate (default)"), "tiny");
@@ -853,9 +853,8 @@ void face_tracker_manager::get_properties(obs_properties_t *pp)
 				    "Data Files (*.dat);;"
 				    "All Files (*.*)",
 				    (data_path + "/" DIR_DLIB_LANDMARK).c_str());
-	obs_property_set_long_description(
-		p, obs_module_text("You can get the shape_predictor_68_face_landmarks.dat file from: "
-				   "http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2"));
+	set_help(p, obs_module_text("You can get the shape_predictor_68_face_landmarks.dat file from: "
+				    "http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2"));
 	p = obs_properties_add_bool(pp, "tracking_th_en", obs_module_text("Set tracking threshold"));
 	obs_property_set_modified_callback(p, tracking_th_en_modified);
 	p = obs_properties_add_float(pp, "tracking_th_dB", obs_module_text("Tracking threshold"), -120.0, -20.0, 5.0);

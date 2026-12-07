@@ -16,6 +16,7 @@
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
 #include "x70-status-card.hpp"
+#include "tip-text.hpp"
 
 #define SAVE_DATA_NAME "face-tracker-dock"
 #define OBJ_NAME_SUFFIX "_ft_dock"
@@ -220,14 +221,14 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		auto *row = new QHBoxLayout(x70Row);
 		row->setContentsMargins(0, 0, 0, 0);
 		calButton = new QPushButton(obs_module_text("Calibrate"), x70Row);
-		calButton->setToolTip(obs_module_text(
+		calButton->setToolTip(wrapped_tip(obs_module_text(
 			"Measures how the camera moves: it turns a few degrees and comes back (about 10 s). Do it with the "
 			"presenter standing still in the picture, before the service. The line above says whether it "
-			"started, and why not."));
+			"started, and why not.")));
 		recButton = new QPushButton(obs_module_text("Record 5 min"), x70Row);
-		recButton->setToolTip(obs_module_text(
+		recButton->setToolTip(wrapped_tip(obs_module_text(
 			"Records what the tracker sees and does for 5 minutes (press again to stop sooner), for analysis "
-			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected."));
+			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected.")));
 		row->addWidget(calButton, 1);
 		row->addWidget(recButton, 1);
 		// its own height only: a plain QWidget takes a share of the dock's spare height, and the two buttons then
@@ -279,9 +280,9 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		updateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // one line, never widens
 		updateLabel->setStyleSheet("color: #9aa0ab; font-size: 10px;");
 		updateButton = new QPushButton(obs_module_text("Update tracking now"), this);
-		updateButton->setToolTip(obs_module_text(
+		updateButton->setToolTip(wrapped_tip(obs_module_text(
 			"Fetches the newest tracking from GitHub and switches to it while OBS runs (the stream goes on). "
-			"Tracking pauses for a moment and picks the presenter up again."));
+			"Tracking pauses for a moment and picks the presenter up again.")));
 		row->addWidget(updateLabel, 1);
 		row->addWidget(updateButton, 0);
 		mainLayout->addLayout(row);
@@ -535,7 +536,7 @@ void FTDock::updateStatus()
 	if (updateLabel) {
 		const QString line = QString::fromStdString(x70update::status_line());
 		updateLabel->setText(line);
-		updateLabel->setToolTip(line);
+		updateLabel->setToolTip(wrapped_tip(line));
 		updateButton->setEnabled(!x70update::busy());
 		updateButton->setText(x70update::busy() ? obs_module_text("Checking...")
 							: obs_module_text("Update tracking now"));

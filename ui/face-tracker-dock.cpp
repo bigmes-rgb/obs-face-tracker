@@ -230,6 +230,9 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected."));
 		row->addWidget(calButton, 1);
 		row->addWidget(recButton, 1);
+		// its own height only: a plain QWidget takes a share of the dock's spare height, and the two buttons then
+		// floated in an empty band (build 74)
+		x70Row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 		mainLayout->addWidget(x70Row);
 		connect(calButton, &QPushButton::clicked, this, [this]() { x70Press("calibrate"); });
 		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
@@ -260,7 +263,8 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
 
 	ftWidget = new FTWidget(data, this);
-	mainLayout->addWidget(ftWidget);
+	mainLayout->addWidget(ftWidget, 1); // the preview takes all the spare height
+	ftWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	connect(ftWidget, &FTWidget::removeDock, this, &FTDock::removeDock);
 

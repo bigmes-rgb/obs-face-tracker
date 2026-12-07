@@ -3,7 +3,7 @@
 # firmware (x70-head, x70_head.ino: viscaHandle) does, moves its two axes with the same S-curve profile
 # (x70_motion_profile.h), answers the protocol-2 angle report with its own millisecond clock (deliberately offset from
 # the PC's), and can delay its replies to imitate Wi-Fi.
-#   python3 tests/pretend-head.py --port 5678 [--legacy] [--delay-ms 3-15] [--blocked] [--late N]
+#   python3 tests/pretend-head.py --port 5678 [--legacy] [--delay-ms 3-15] [--blocked] [--late N] [--outage S:D] [--refuse S:D]
 import argparse, math, random, socket, struct, threading, time
 
 ap = argparse.ArgumentParser()
@@ -15,7 +15,21 @@ ap.add_argument('--log', default='', help='file to log received commands')
 ap.add_argument('--late', type=int, default=0,
                 help='answer N angle-report requests (from the 40th) 0.9 s late, after the plugin has stopped waiting '
                      '(a Wi-Fi stall; on the church PC a few of these put the link out of step for hours)')
+ap.add_argument('--outage', default='',
+                help='S:D - from S seconds after the first connection, answer nothing for D seconds (a Wi-Fi drop): '
+                     'every request, also the version question on a new connection, goes unanswered')
+ap.add_argument('--refuse', default='',
+                help='S:D - from S seconds after the first connection, take no new connection for D seconds (the '
+                     'head busy with the one it has, or Wi-Fi too slow to connect); the connection it has stays open')
 args = ap.parse_args()
+outage = [float(v) for v in args.outage.split(':')] if args.outage else None
+refuse = [float(v) for v in args.refuse.split(':')] if args.refuse else None
+first_conn = [None]
+def in_window(w):
+    if not w or first_conn[0] is None: return False
+    t = time.monotonic() - first_conn[0]
+    return w[0] <= t < w[0] + w[1]
+def in_outage(): return in_window(outage)
 dlo, dhi = [float(v) for v in args.delay_ms.split('-')]
 
 t0 = time.monotonic()
@@ -122,6 +136,9 @@ def serve(conn):
         buf += d
         while 0xFF in buf:
             i = buf.index(0xFF); pkt = buf[:i + 1]; buf = buf[i + 1:]
+            if in_outage():
+                if log: log.write('%.4f outage: not answered\n' % (time.monotonic() - t0)); log.flush()
+                continue
             r = handle(pkt)
             if r:
                 time.sleep(random.uniform(dlo, dhi) / 1000.0)
@@ -132,8 +149,11 @@ def serve(conn):
                 try: conn.sendall(r)
                 except OSError: return
 
-srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind(('127.0.0.1', args.port)); srv.listen(2)
+def listen():
+    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(('127.0.0.1', args.port)); s.listen(2); s.settimeout(0.1)
+    return s
+srv = listen()
 print('pretend head on port %d (%s)' % (args.port, 'legacy' if args.legacy else 'protocol 2'), flush=True)
 def status():
     while True:
@@ -142,5 +162,17 @@ def status():
             if log: log.write('%.4f status pan %.3f tilt %.3f v2 %d reports %d profiles %d\n' % (time.monotonic() - t0, state['pan'], state['tilt'], state['n_v2'], state['n_report'], state['profile_msgs'])); log.flush()
 threading.Thread(target=status, daemon=True).start()
 while True:
-    c, _ = srv.accept(); c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    # --refuse: the listening socket is closed, so a new connection is refused; the open one carries on
+    if in_window(refuse):
+        if srv is not None:
+            srv.close(); srv = None
+            if log: log.write('%.4f refusing new connections\n' % (time.monotonic() - t0)); log.flush()
+        time.sleep(0.05); continue
+    if srv is None:
+        srv = listen()
+        if log: log.write('%.4f taking new connections again\n' % (time.monotonic() - t0)); log.flush()
+    try: c, _ = srv.accept()
+    except socket.timeout: continue
+    c.settimeout(None); c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if first_conn[0] is None: first_conn[0] = time.monotonic()
     threading.Thread(target=serve, args=(c,), daemon=True).start()

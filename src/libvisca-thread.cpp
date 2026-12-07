@@ -192,7 +192,11 @@ void libvisca_thread::thread_connect()
 	pthread_mutex_unlock(&mutex);
 	if (!iface_new) {
 		os_atomic_set_long(&link_state, 0);
-		os_sleep_ms(500); // do not retry in a tight loop while the camera is unreachable
+		// The connection in use (if there is one) carries on: it may still answer, and then the link is up again
+		// (link_answers). Only with no connection at all wait here, so as not to retry in a tight loop; with one,
+		// waiting would only stop the head being driven.
+		if (!iface)
+			os_sleep_ms(500);
 		return;
 	}
 	tune_tcp_socket(iface_new);
@@ -229,7 +233,6 @@ void libvisca_thread::thread_connect()
 	} else {
 		fine_ok = x70_at == where;
 	}
-	os_atomic_set_long(&link_state, answered ? 1 : 0);
 	os_atomic_set_long(&head_st, -1);
 	// An X70 head with protocol 2 (firmware of Dec 2026 on) answers the protocol question with 2: degrees per second, its own S-curve, and angle
 	// reports. Older heads do not know the question and keep the exact-speed command.
@@ -241,6 +244,9 @@ void libvisca_thread::thread_connect()
 		pr = v >= 2 ? 2 : 1;
 	}
 	os_atomic_set_long(&proto, pr);
+	// up only now, with the protocol known: otherwise the tracker could take a head that is back for an older one
+	// for a moment after a reconnect
+	os_atomic_set_long(&link_state, answered ? 1 : 0);
 	os_atomic_set_bool(&prof_changed, true);
 	clock_offsets.clear();
 	if (connected_once) {
@@ -529,15 +535,35 @@ bool libvisca_thread::v2_exchange(bool with_speeds)
 	return true;
 }
 
+void libvisca_thread::link_answers()
+{
+	// The connection in use answered, so the camera is there. This puts the link back up when it was marked down
+	// although that connection carried on: on 6 Dec 2026 a new connection could not be opened during a slow Wi-Fi
+	// spell, the plugin kept driving the head on the old one (the camera followed him), and the dock said "No camera
+	// connection" for 16 minutes. Not for an X70 head that has not said it speaks protocol 2: that one is asked
+	// again (a new connection every 2 s while the link is down), so it is not left on the older protocol.
+	if (os_atomic_load_long(&link_state) != 0)
+		return;
+	if (os_atomic_load_long(&proto) >= 2 || !fine_ok)
+		os_atomic_set_long(&link_state, 1);
+}
+
 void libvisca_thread::thread_loop()
 {
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
 	int n_fail = 0;
 	uint64_t pantilt_sent_ns = 0;
+	uint64_t connect_ns = 0;
 
 	while (get_ref() > 1) {
-		if (data_changed || n_fail > TH_FAIL) {
+		// While the camera does not answer, try again every 2 s on our own. Before, only a failed movement command
+		// led to a new try, so a link lost while the tracker was not moving the camera (he stood still, or was lost)
+		// stayed down after the head was back, until something moved it (6 Dec 2026: until LOCK was pressed).
+		const bool retry = os_atomic_load_long(&link_state) == 0 &&
+				   os_gettime_ns() - connect_ns > 2000000000ULL;
+		if (data_changed || n_fail > TH_FAIL || retry) {
 			thread_connect();
+			connect_ns = os_gettime_ns();
 			n_fail = 0;
 			pan_prev = INT_MIN;
 			tilt_prev = INT_MIN;
@@ -561,10 +587,12 @@ void libvisca_thread::thread_loop()
 			if (os_atomic_set_bool(&prof_changed, false))
 				ok = v2_send_profile();
 			ok = ok && v2_exchange(true);
-			if (ok)
+			if (ok) {
 				n_fail = 0;
-			else
+				link_answers();
+			} else {
 				n_fail++;
+			}
 			if (os_atomic_set_bool(&preset_changed, false)) {
 				VISCA_memory_recall(iface, camera, preset_rsvd);
 			}
@@ -597,6 +625,7 @@ void libvisca_thread::thread_loop()
 				tilt_prev = tilt;
 				ptz_changed = true;
 				n_fail = 0;
+				link_answers();
 			} else {
 				n_fail++;
 			}
@@ -606,6 +635,7 @@ void libvisca_thread::thread_loop()
 				zoom_prev = zoom;
 				ptz_changed = true;
 				n_fail = 0;
+				link_answers();
 			} else {
 				n_fail++;
 			}
@@ -631,8 +661,14 @@ void libvisca_thread::thread_loop()
 		if (os_atomic_load_long(&proto) >= 2 && os_gettime_ns() - head_ask_ns > 25000000ULL) {
 			// a protocol-2 head driven by the older law: its angle reports (the new path needs them to calibrate)
 			head_ask_ns = os_gettime_ns();
-			if (v2_exchange(false))
+			// a head that stops answering is noticed (and the link made again) also while nothing moves
+			if (v2_exchange(false)) {
+				n_fail = 0;
+				link_answers();
 				v2_send_status_if_due();
+			} else {
+				n_fail++;
+			}
 			ptz_changed = true; // come round again soon for the next report
 		} else if (fine_ok && os_atomic_load_long(&proto) < 2 && os_gettime_ns() - head_ask_ns > 250000000ULL) {
 			head_ask_ns = os_gettime_ns();

@@ -73,6 +73,7 @@ public:
 		bool eye_known = false;
 		double t_last_meas = 0.0; // capture time of the newest measurement
 		float vpan_quick = 0.0f;  // his speed over the last quarter second only (quick to see a stop), deg/s
+		float vpan_pace = 0.0f; // his pace: his speed over the last second (a walk's steps averaged out), deg/s
 	};
 	// One measurement of the presenter in one picture. x: aim point (body core), y: head top; pixels of the full
 	// picture. body_h: body box height in pixels. precise: from the per-frame follower (less noisy) or not.
@@ -90,6 +91,7 @@ public:
 		st = state();
 		jumps = 0;
 		recent.clear();
+		pace_pts.clear();
 	}
 	// Returns false when the measurement was not used (no geometry or head angle yet, older than the estimate, or a
 	// jump that needs confirming).
@@ -112,7 +114,8 @@ private:
 		double t;
 		float p;
 	};
-	std::vector<recent_s> recent; // last measurements of the pan angle, for the quick speed
+	std::vector<recent_s> recent;   // last measurements of the pan angle, for the quick speed
+	std::vector<recent_s> pace_pts; // ... over the last second, for his pace
 };
 
 } // namespace x70

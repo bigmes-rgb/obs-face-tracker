@@ -34,9 +34,16 @@ struct law_settings
 	// feel (shares of the picture width per second; see feel_calm / feel_normal / feel_lively)
 	float accel = 0.7f, decel = 1.2f, jerk = 4.0f; // head profile, widths/s^2, widths/s^2, widths/s^3
 	float kp = 1.3f;                               // 1/s: trim toward the framing point while following
-	float v_on = 0.22f;                            // body heights / s: travelling
-	float t_on = 0.12f;                            // s of travelling, same direction, before following
-	float disp = 0.10f;                            // body heights he must have moved from where he stood
+	// Following at his pace, steadily (6 Dec 2026: at a 9 degree picture the camera surged one or two times a second,
+	// with every step he took). The camera turns at his speed over the last second; it slows with him at once only
+	// when his speed over the last quarter second falls below pace_stop of that (he is stopping). The trim leaves the
+	// first trim_dead of the comfort box alone, and changes of speed while following are eased over cmd_tau.
+	float pace_stop = 0.5f;
+	float trim_dead = 0.3f;  // share of the comfort box half-width
+	float cmd_tau = 0.3f;    // s
+	float v_on = 0.22f;      // body heights / s: travelling
+	float t_on = 0.12f;      // s of travelling, same direction, before following
+	float disp = 0.10f;      // body heights he must have moved from where he stood
 	float horizon = 0.3f;    // s: following starts if where he is heading leaves the comfort box
 	float start_frac = 0.6f; // ... and he is already this far toward its edge (a single step stops short)
 	float confirm = 0.1f;    // s the way out must hold before following starts
@@ -81,6 +88,7 @@ struct law_input
 	float subj_pan = 0.0f;        // his aim point (body core) now, degrees (estimate moved forward to now)
 	float subj_vpan = 0.0f;       // his stage speed, degrees / s (smooth)
 	float subj_vpan_quick = 0.0f; // his stage speed over the last quarter second (quick to show a stop)
+	float subj_vpan_pace = 0.0f;  // his pace: his stage speed over the last second (the camera follows this)
 	float subj_age =
 		0.0f; // s since the picture of the newest measurement was taken (subj_pan is moved forward by it)
 	float subj_head = 0.0f; // his head top now, degrees (tilt axis)
@@ -133,6 +141,7 @@ private:
 	bool tilt_f_ok = false;
 	bool was_found = false;
 	float last_err = 0.0f;
+	float cmd_prev = 0.0f;  // the pan speed asked for on the last step
 	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
 	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift
 	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it

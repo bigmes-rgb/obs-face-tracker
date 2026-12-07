@@ -677,6 +677,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	in.subj_head = hh;
 	in.subj_vtilt = vh;
 	in.subj_vpan_quick = est.get().vpan_quick;
+	in.subj_vpan_pace = est.get().vpan_pace;
 	in.subj_age = (float)std::max(0.0, now - est.get().t);
 	in.body_deg = est.get().body_deg;
 	x70::head_history::sample hs;

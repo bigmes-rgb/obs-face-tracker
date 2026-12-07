@@ -85,6 +85,7 @@ void framing_law::reset()
 	lead_now = 0.0f;
 	pursue_left = pursue_v = 0.0f;
 	plan_last_u = 0.0f;
+	cmd_prev = 0.0f;
 	last_vpan = 0.0f;
 	tilt_out_t = tilt_on_t = 0.0f;
 	tilt_f_ok = false;
@@ -277,11 +278,15 @@ law_output framing_law::step(const law_input &in, float dt)
 
 	switch (pm) {
 	case pan_mode::follow: {
-		// Speed up on the smooth estimate of his speed, slow down on the quick one: when he slows, the camera slows
-		// with him instead of a quarter of a second later, and does not run past him.
+		// The camera turns at his pace, his speed over the last second, not at the speed of the moment: a walking body
+		// speeds up and slows down with every step (1-4 degrees/s within one walk on the 6 Dec sermon, in a picture 9
+		// degrees wide), and following that made the picture surge one or two times a second. When he is clearly
+		// stopping (his speed over the last quarter second has fallen well below his pace, or turned), the camera
+		// slows with him at once instead of a second later, and does not run past him.
 		const float vq = in.subj_vpan_quick;
-		const float vff = (sgn(vq) != sgn(v) || std::fabs(vq) < std::fabs(v)) ? (sgn(vq) == sgn(v) ? vq : 0.0f)
-										      : v;
+		const float pace = in.subj_vpan_pace;
+		const bool stopping = sgn(vq) != sgn(pace) || std::fabs(vq) < set.pace_stop * std::fabs(pace);
+		const float vff = stopping ? (sgn(vq) == sgn(pace) ? vq : 0.0f) : pace;
 		const float want = set.lead * W * clampf(vff / (0.15f * W), -1.0f, 1.0f);
 		lead_now += (want - lead_now) * std::min(1.0f, dt / 0.6f);
 		// Catch up with him at most as fast as the head can still brake before the framing point: the trim never
@@ -291,7 +296,14 @@ law_output framing_law::step(const law_input &in, float dt)
 		// him by that much. (Independent audit, 1 Dec: moves ending more than 3 % past him 27 % -> 10 % on the sermon.)
 		// (catching up with someone far off, the move ends on him, as before)
 		const float react = catching ? 0.0f : std::min(0.45f, in.subj_age + set.t_off + look);
-		const float gap = e + lead_now - vff * react;
+		float gap = e + lead_now - vff * react;
+		// Small offsets are left alone while following: the trim takes in only what lies beyond trim_dead of the
+		// comfort box (his measured place jitters by about 1 % of the width, and a trim on all of it made the speed
+		// twitch with it).
+		{
+			const float dead = set.trim_dead * C;
+			gap = std::fabs(gap) <= dead ? 0.0f : gap - (float)sgn(gap) * dead;
+		}
 		float trim = set.kp * gap;
 		const float brake = 0.7f * o.pan_lim.decel; // a margin for the jerk-limited start of the braking
 		const float trim_cap = std::sqrt(2.0f * brake * std::fabs(gap));
@@ -321,6 +333,19 @@ law_output framing_law::step(const law_input &in, float dt)
 		break;
 	}
 	o.vpan = clampf(o.vpan, -set.v_max * W, set.v_max * W);
+	// While following, changes of speed are eased over cmd_tau: what is left of the rhythm of his steps and of the
+	// jitter of his measured place does not reach the head. (The head's own S-curve only limits how fast the speed may
+	// change; it passes on every change that is slow enough.) Also a false start (a sway read as a walk) stays small.
+	// But once the camera is ahead of him by more than the comfort box (it ran past him: he stopped short, or the move
+	// started on a false reading), a slow-down is not eased: it brakes at once. (6 Dec replay: with the easing on
+	// every slow-down, a false start on a glitch of the measured place ran him out of the picture for a second.)
+	if (pm == pan_mode::follow && set.cmd_tau > 0.0f && cmd_prev != 0.0f) {
+		const bool slowing = sgn(o.vpan) != sgn(cmd_prev) || std::fabs(o.vpan) < std::fabs(cmd_prev);
+		const bool ahead = e * (float)sgn(cmd_prev) < -C;
+		if (!(slowing && ahead))
+			o.vpan = cmd_prev + (o.vpan - cmd_prev) * std::min(1.0f, dt / set.cmd_tau);
+	}
+	cmd_prev = o.vpan;
 	last_err = e;
 	last_vpan = o.vpan;
 	was_found = true;

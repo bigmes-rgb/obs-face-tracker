@@ -17,6 +17,11 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
           ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: Steady following on the 6 Dec sermon (his real walk in a 9 degree picture; surges, small corrections, framing)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon
+          gunzip -k tests/data/sermon-2026-12-06-stage.csv.gz
+          ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv
       - name: The preacher's real walking through the tracking (a clip, and the 29 Nov sermon; report, every setting)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim

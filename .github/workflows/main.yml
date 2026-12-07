@@ -28,6 +28,9 @@ env:
 
 jobs:
   linux_build:
+    # Not on pull requests: nothing from it is shipped (the church PC runs Windows), and it was the slowest check
+    # (about 9 min). It still runs on each push to low-cpu, so a Linux break shows up there.
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ matrix.ubuntu }}
     strategy:
       fail-fast: false

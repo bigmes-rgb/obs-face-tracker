@@ -71,7 +71,8 @@ public:
 		uint8_t dir = 0;         // 0 none, 1 left, 2 right
 		uint8_t countdown = 255; // s, 255 none
 		uint8_t progress = 255;  // %, 255 none
-		uint8_t flags = 0; // 1 calibrated, 2 delay known, 4 gear play known, 8 automatic, (16 tilt moving)
+		uint8_t flags = 0; // 1 calibrated, 2 delay known, 4 gear play known, 8 automatic, (16 tilt moving),
+				   // 32 Manual, 64 a LOCK just took, 128 a LOCK found nobody
 		uint8_t people = 0;
 		uint16_t width10 = 0;  // picture width, tenths of a degree
 		uint16_t delay_ms = 0; // video delay

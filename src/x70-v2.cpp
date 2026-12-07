@@ -495,6 +495,12 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	}
 	in.presenter = (int)ps;
 	in.manual = pt.manual;
+	// the answer to the latest LOCK, for the head's pages (which pressed it, or saw it pressed in OBS)
+	if (pt.lock_answers != lock_answers_seen) {
+		lock_answers_seen = pt.lock_answers;
+		lock_answer_t = now;
+		lock_answer_found = pt.lock_found;
+	}
 	in.lost_for = lost_since < 0.0 ? 0.0f : (float)(now - lost_since);
 	in.lock_hold = pt.lock_hold;
 	in.pan_mode = out.active ? (int)out.law.pmode : 0;
@@ -559,7 +565,12 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 		m.dir = (uint8_t)(st.dir < 0 ? 1 : (st.dir > 0 ? 2 : 0));
 		m.countdown = (uint8_t)(st.countdown < 0 ? 255 : std::min(254, st.countdown));
 		m.progress = (uint8_t)(st.progress < 0 ? 255 : std::min(100, st.progress));
-		m.flags = (uint8_t)(st.cal_flags | (st.tilt_moving ? 16 : 0));
+		// 32 "Choosing the person" is Manual, 64 a LOCK took in the last 4 s, 128 a LOCK found nobody in the last 6 s:
+		// the phone page lights its LOCK button and answers a press with what happened (pages.h)
+		const double since = lock_answer_t < 0.0 ? 1e9 : now - lock_answer_t;
+		m.flags = (uint8_t)(st.cal_flags | (st.tilt_moving ? 16 : 0) | (pt.manual ? 32 : 0) |
+				    (lock_answer_found && since < 4.0 ? 64 : 0) |
+				    (!lock_answer_found && since < 6.0 ? 128 : 0));
 		m.people = (uint8_t)std::min(15, std::max(0, st.people));
 		m.width10 = (uint16_t)std::min(4095.0f, std::max(0.0f, std::round(10.0f * st.width_deg)));
 		m.delay_ms = (uint16_t)std::min(4095.0f, std::max(0.0f, std::round(1000.0f * st.delay_s)));

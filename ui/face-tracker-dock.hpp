@@ -36,6 +36,11 @@ public:
 	class QPushButton *calButton = nullptr;
 	class QPushButton *recButton = nullptr;
 	void x70Press(const char *what);
+	// LOCK, Release and Pause, right under the status line (x70-follow-row.hpp): lit by who is followed (the
+	// filter's get_follow), refreshed with the status 4 times a second and at once after a press
+	class X70FollowRow *followRow = nullptr;
+	bool paused_now = false;
+	void updateFollow();
 
 	bool updating_widget = false;
 	bool in_updateState = false;

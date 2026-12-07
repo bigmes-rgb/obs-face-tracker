@@ -16,6 +16,7 @@
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
 #include "x70-status-card.hpp"
+#include "x70-follow-row.hpp"
 #include "tip-text.hpp"
 
 #define SAVE_DATA_NAME "face-tracker-dock"
@@ -212,8 +213,23 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	statusCard->hide();
 	mainLayout->addWidget(statusCard);
 	statusTimer = new QTimer(this);
-	connect(statusTimer, &QTimer::timeout, this, [this]() { updateStatus(); });
+	connect(statusTimer, &QTimer::timeout, this, [this]() {
+		updateFollow();
+		updateStatus();
+	});
 	statusTimer->start(250);
+
+	// ---- the operator's buttons, under the status line that answers them: LOCK, Release, Pause
+	followRow = new X70FollowRow(this);
+	mainLayout->addWidget(followRow);
+	pauseButton = followRow->pause;
+	resetButton = followRow->release;
+	connect(pauseButton, &QPushButton::clicked, this, &FTDock::pauseButtonClicked);
+	connect(resetButton, &QPushButton::clicked, this, &FTDock::resetButtonClicked);
+	connect(followRow->lock, &QPushButton::clicked, this, [this]() {
+		x70Press("lock");
+		updateFollow(); // "Locking..." at once; "LOCKED" (or why not, on the status line) after the next look
+	});
 
 	// ---- Calibrate and Record, right under the status line (which answers them)
 	{
@@ -245,23 +261,19 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	mainLayout->addWidget(targetSelector);
 	connect(targetSelector, &QComboBox::currentTextChanged, this, &FTDock::targetSelectorChanged);
 
-	pauseButton = new QPushButton(obs_module_text("Pause"), this);
-	pauseButton->setCheckable(true);
-	mainLayout->addWidget(pauseButton);
-	connect(pauseButton, &QPushButton::clicked, this, &FTDock::pauseButtonClicked);
-
-	resetButton = new QPushButton(obs_module_text("Reset"), this);
-	mainLayout->addWidget(resetButton);
-	connect(resetButton, &QPushButton::clicked, this, &FTDock::resetButtonClicked);
-
-	enableButton = new QPushButton("", this);
-	enableButton->setCheckable(true);
-	mainLayout->addWidget(enableButton);
-	connect(enableButton, &QPushButton::clicked, this, &FTDock::enableButtonClicked);
-
-	propertyButton = new QPushButton(obs_module_text("Properties"), this);
-	mainLayout->addWidget(propertyButton);
-	connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
+	// setting up, not used during the service: the filter switch and its window, side by side
+	{
+		auto *row = new QHBoxLayout();
+		row->setSpacing(6);
+		enableButton = new QPushButton("", this);
+		enableButton->setCheckable(true);
+		row->addWidget(enableButton, 1);
+		connect(enableButton, &QPushButton::clicked, this, &FTDock::enableButtonClicked);
+		propertyButton = new QPushButton(obs_module_text("Properties"), this);
+		row->addWidget(propertyButton, 1);
+		connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
+		mainLayout->addLayout(row);
+	}
 
 	ftWidget = new FTWidget(data, this);
 	mainLayout->addWidget(ftWidget, 1); // the preview takes all the spare height
@@ -410,14 +422,24 @@ static void set_enable_button(QPushButton *enableButton, bool is_filter, bool is
 		enableButton->setText(obs_module_text("Enable filter"));
 }
 
-static void set_pause_button(QPushButton *pauseButton, bool is_paused)
+// Who is followed (the filter's get_follow; a target without it, such as the Face Tracker source, has nothing to
+// lock on) and whether tracking is paused: the LOCK, Release and Pause buttons show it.
+void FTDock::updateFollow()
 {
-	pauseButton->setEnabled(true);
-	pauseButton->setChecked(is_paused);
-	if (is_paused)
-		pauseButton->setText(obs_module_text("Resume"));
-	else
-		pauseButton->setText(obs_module_text("Pause"));
+	if (!followRow)
+		return;
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	calldata_t cd;
+	calldata_init(&cd);
+	long long packed = 0;
+	bool can_lock = false;
+	if (ph && proc_handler_call(ph, "get_follow", &cd)) {
+		calldata_get_int(&cd, "follow", &packed);
+		calldata_get_bool(&cd, "can_lock", &can_lock);
+	}
+	calldata_free(&cd);
+	followRow->show_state((int)packed, can_lock, paused_now);
 }
 
 void FTDock::onStateChanged(void *data, calldata_t *)
@@ -447,7 +469,8 @@ void FTDock::updateState()
 		bool b;
 
 		if (calldata_get_bool(&cd, "paused", &b)) {
-			set_pause_button(pauseButton, b);
+			paused_now = b;
+			updateFollow();
 		}
 	}
 
@@ -607,7 +630,8 @@ void FTDock::pauseButtonClicked(bool checked)
 	calldata_set_bool(&cd, "paused", checked);
 	proc_handler_call(ph, "set_state", &cd);
 
-	set_pause_button(pauseButton, checked);
+	paused_now = checked;
+	updateFollow();
 }
 
 void FTDock::resetButtonClicked(bool checked)
@@ -625,8 +649,10 @@ void FTDock::resetButtonClicked(bool checked)
 	calldata_t cd;
 	uint8_t stack[128];
 	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_bool(&cd, "reset", true);
+	calldata_set_bool(&cd, "reset",
+			  true); // Release: follow nobody until LOCK (the filter answers on the status line)
 	proc_handler_call(ph, "set_state", &cd);
+	updateFollow();
 }
 
 void FTDock::enableButtonClicked(bool checked)

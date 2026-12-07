@@ -87,6 +87,8 @@ public:
 	float get_zoom() override { return 1.0f; }
 	int protocol() override { return 2; }
 	int head_state(int) override { return joystick ? 2 : 0; }
+	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
+	void set_tracker_status(const tracker_status &s) override { trk.push_back({now, s.flags}); }
 	void set_speed_deg(float p, float t) override
 	{
 		want_p = p;
@@ -536,6 +538,10 @@ int main(int argc, char **argv)
 					if (t >= n.t && t < n.t + 0.5 * frame_dt) {
 						const std::string video = dir + "/service.mkv";
 						const bool lock = strcmp(n.what, "lock") == 0;
+						// a real LOCK on him, where he is: the head's pages get its answer (flag 64)
+						float lx0, ly0, lx1, ly1;
+						if (lock && pt.predict(t, lx0, ly0, lx1, ly1))
+							pt.request_lock(0.5f * (lx0 + lx1), ly0 + 0.25f * (ly1 - ly0));
 #ifdef X70_VIA_BRAIN
 						if (lock)
 							v2.note(t, x70::by_person, "lock", "LOCK on the person at the cross (dock)");
@@ -903,6 +909,33 @@ int main(int argc, char **argv)
 		check(!evnames.empty() && has("t,clock,who,what,detail"), "event log written", !evnames.empty(), "1");
 		check(has(",person,lock,LOCK on the person at the cross (dock)"), "the operator's LOCK (who: person)",
 		      has(",person,lock,"), "1");
+		// the head's phone pages are told the LOCK took (flag 64) for a few seconds, and never "found nobody" (128)
+		// "Update tracking now" locks the new core on him again at its first look, and the head is told that too
+#ifdef X70_VIA_BRAIN
+		const double relock_from = swapped ? SWAP_AT : -1.0;
+#else
+		const double relock_from = -1.0;
+#endif
+		double took_from = -1.0, took_to = -1.0;
+		int nobody = 0, starts = 0, stray = 0;
+		bool was = false;
+		for (const auto &k : head.trk) {
+			const bool on = (k.second & 64) != 0;
+			if (on && !was && ++starts == 1)
+				took_from = k.first;
+			else if (on && !was && !(relock_from >= 0.0 && k.first >= relock_from && k.first < relock_from + 1.5))
+				stray++;
+			if (on && starts == 1)
+				took_to = k.first;
+			was = on;
+			nobody += (k.second & 128) != 0;
+		}
+		check(took_from >= 22.0 && took_from < 23.0, "the head is told the LOCK took (flag 64)", took_from,
+		      "22 - 23 s");
+		check(took_to - took_from > 3.0 && took_to - took_from < 4.5, "...for about 4 s", took_to - took_from,
+		      "3 - 4.5 s");
+		check(stray == 0, "...and at no other time (but the re-lock after a switch)", stray, "0");
+		check(nobody == 0, "never \"LOCK found nobody\" (flag 128)", nobody, "0");
 		check(has(",person,hold,holding: joystick in hand"), "the joystick taken (who: person)",
 		      has(",person,hold,"), "1");
 		check(has(",tracker,follow,\"camera follows (he moves right"), "camera follows, and why (who: tracker)",

@@ -449,12 +449,15 @@ struct x70_ui_state
 	int last_id = -1;         // the status shown on the last tick (to see a calibration end)
 	double saved_at = -100.0; // when a calibration was last stored (the core's sign that it measured something)
 
-	void say(const std::string &text, int lvl, double now, double seconds)
+	bool about_who = false; // the notice answers LOCK or Release (the filter's window shows those in group 1)
+
+	void say(const std::string &text, int lvl, double now, double seconds, bool who = false)
 	{
 		std::lock_guard<std::mutex> lk(m);
 		notice = text;
 		level = lvl;
 		until = now + seconds;
+		about_who = who;
 	}
 	void clear()
 	{
@@ -481,10 +484,10 @@ struct x70_ui_state
 		std::lock_guard<std::mutex> lk(m);
 		cal_asked = -1.0;
 	}
-	bool get(double now, std::string &text, int &lvl)
+	bool get(double now, std::string &text, int &lvl, bool include_who = true)
 	{
 		std::lock_guard<std::mutex> lk(m);
-		if (notice.empty() || now > until)
+		if (notice.empty() || now > until || (about_who && !include_who))
 			return false;
 		text = notice;
 		lvl = level;
@@ -917,7 +920,7 @@ static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
 		s->follow->packed = s->follow->fs.packed(x70_now());
 	}
 	if (s->ui)
-		s->ui->say("LOCK: taking the person nearest the yellow cross...", 2, x70_now(), 3.0);
+		s->ui->say("LOCK: taking the person nearest the yellow cross...", 2, x70_now(), 3.0, true);
 }
 
 // Operator: follow nobody until LOCK is pressed. With the person detector this also makes "Choosing the person" Manual:
@@ -979,7 +982,7 @@ static void x70_follow_tick(struct face_tracker_ptz *s)
 	}
 	if (answered) {
 		if (s->ui)
-			s->ui->say(text, level, now, secs);
+			s->ui->say(text, level, now, secs, true);
 		if (text.compare(0, 4, "LOCK") == 0) // (Release was answered and noted when it was pressed)
 			x70_note(s, x70::by_tracker, "lock-answer", text);
 		blog(level == 3 ? LOG_WARNING : LOG_INFO, "[face-tracker] %s", text.c_str());
@@ -1213,7 +1216,7 @@ static obs_properties_t *ftptz_properties(void *data)
 						     " (as the window opened; the Face Tracker dock shows it live)";
 			std::string said;
 			int lvl = 0;
-			if (s->ui && s->ui->get(x70_now(), said, lvl))
+			if (s->ui && s->ui->get(x70_now(), said, lvl, false)) // (LOCK's answers: in group 1)
 				status = said + "\n\n" + status;
 		}
 		p = obs_properties_add_text(pp, "x70_status", status.c_str(), OBS_TEXT_INFO);
@@ -1236,17 +1239,35 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_properties_add_group(props, "g_x70", obs_module_text("0. X70 head"), OBS_GROUP_NORMAL, pp);
 	}
 
-	// ---- 1. Who to follow: who it is right now, the two buttons that change it, then how the person is chosen. LOCK
-	// and Release sit here, next to what they change (they used to float above all the groups). The dock, the
-	// hotkeys and the head's phone page have the same two, and every one of them answers on the "Now:" line.
+	// ---- 1. Who to follow: how the person is chosen, then who it is right now and the one action that fits it. OBS lays
+	// out a button in a row of its own, as wide as its words, and cannot put two side by side or style them: two of
+	// them stacked looked stuck on (build 89). So the window shows one at a time: LOCK while nobody is locked on,
+	// Release while somebody is. The dock has both side by side, with their state in colour, for the service.
 	{
 		obs_properties_t *pp = obs_properties_create();
 		obs_property_t *p;
 		const bool person = s->ftm->detector_engine == face_tracker_manager::engine_person;
 		const int f = x70_follow_packed(s);
+		p = obs_properties_add_list(pp, "follow_mode", obs_module_text("Choosing the person"),
+					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(p, obs_module_text("Automatic: the biggest person on stage"), "auto");
+		obs_property_list_add_string(p, obs_module_text("Manual: only the person I lock on"), "manual");
+		set_help(p, obs_module_text(
+				    "Manual: aim the camera so the person is on the yellow cross and press LOCK "
+				    "(below, the dock, the hotkey, or the head's phone page). The camera stays with "
+				    "that person. If they leave the picture it waits for them and never picks "
+				    "somebody else by itself. LOCK and Release always switch this to Manual."));
+		obs_property_set_modified_callback(p, follow_mode_modified);
+		p = obs_properties_add_list(pp, "lock_hold", obs_module_text("Automatic: if the person is lost"),
+					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
+		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);
+		obs_property_list_add_float(p, obs_module_text("Wait 10 seconds, then follow somebody else"), 10.0);
+		obs_property_list_add_float(p, obs_module_text("Wait 30 seconds, then follow somebody else"), 30.0);
+
+		// who it is now: a problem answer to a press (LOCK found nobody) shows here, in red, while it lasts
 		int lvl = 0;
 		std::string now_line;
-		if (s->follow) { // a problem answer to a press (LOCK found nobody) shows here, in red, while it lasts
+		if (s->follow) {
 			std::lock_guard<std::mutex> lk(s->follow->m);
 			now_line = s->follow->fs.warning(x70_now());
 		}
@@ -1259,45 +1280,41 @@ static obs_properties_t *ftptz_properties(void *data)
 						   : lvl >= 2 ? OBS_TEXT_INFO_WARNING
 							      : OBS_TEXT_INFO_NORMAL);
 		obs_property_set_visible(p, person);
-		p = obs_properties_add_button(pp, "ftptz_lock_person",
-					      obs_module_text("LOCK on the person at the yellow cross"),
-					      ftptz_lock_person);
+
+		// the one action: Release while somebody is locked on and in the picture, LOCK otherwise (to choose, or to
+		// choose again when the person locked on has left)
+		const int who = f & 15;
+		const bool pending = (f & 32) != 0, lost = (f & 16) != 0;
+		const bool show_release = !person || (who == x70::who_locked && !lost && !pending);
+		p = obs_properties_add_button(
+			pp, "ftptz_lock_person",
+			pending ? obs_module_text("LOCK: taking the person at the yellow cross...")
+				: obs_module_text("LOCK on the person at the yellow cross"),
+			ftptz_lock_person);
 		set_help(p,
 			 obs_module_text("Aim the camera so the person is on the yellow cross, then press. The camera "
 					 "follows that person and only that person (Choosing the person becomes "
 					 "Manual); if they leave the picture it waits for them. The line above says "
-					 "LOCKED once it took, the green brackets in the preview flash, and the dock's "
+					 "LOCKED once it took, the green corners in the preview flash, and the dock's "
 					 "LOCK button lights green. The same as the dock's LOCK, the hotkey and the "
 					 "head's phone page."));
-		obs_property_set_visible(p, person);
+		obs_property_set_visible(p, person && !show_release);
+		obs_property_set_enabled(p, !pending);
 		p = obs_properties_add_button(pp, "ftptz_reset_tracking",
 					      person ? obs_module_text("Release: follow nobody")
 						     : obs_module_text("Reset tracking"),
 					      ftptz_reset_tracking);
-		set_help(p,
-			 obs_module_text("Stops following anyone: the camera holds where it is until LOCK is pressed "
-					 "(Choosing the person becomes Manual, or Automatic would take the biggest "
-					 "person again a second later). Greyed while nobody is followed. To hold the "
-					 "camera for a moment but keep the person, use Pause in the dock instead."));
-		obs_property_set_enabled(p, !person || (f & 15) != x70::who_released || (f & 32));
-		p = obs_properties_add_list(pp, "follow_mode", obs_module_text("Choosing the person"),
-					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(p, obs_module_text("Automatic: the biggest person on stage"), "auto");
-		obs_property_list_add_string(p, obs_module_text("Manual: only the person I lock on"), "manual");
-		set_help(p, obs_module_text(
-				    "Manual: aim the camera so the person is on the yellow cross and press LOCK "
-				    "(button above, the dock, the hotkey, or the head's phone page). The camera stays "
-				    "with that person. If they leave the picture it waits for them and never picks "
-				    "somebody else by itself. LOCK and Release always switch this to Manual."));
-		obs_property_set_modified_callback(p, follow_mode_modified);
-		p = obs_properties_add_list(pp, "lock_hold", obs_module_text("Automatic: if the person is lost"),
-					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
-		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);
-		obs_property_list_add_float(p, obs_module_text("Wait 10 seconds, then follow somebody else"), 10.0);
-		obs_property_list_add_float(p, obs_module_text("Wait 30 seconds, then follow somebody else"), 30.0);
+		set_help(p, person ? obs_module_text(
+					     "Stops following the person locked on: the camera holds where it is "
+					     "until LOCK is pressed again. To hold the camera for a moment but keep "
+					     "the person, use Pause in the dock instead.")
+				   : obs_module_text("Forgets the face being followed and looks for one again."));
+		obs_property_set_visible(p, show_release);
 		obs_properties_add_group(
 			props, "g_who",
-			obs_module_text("1. Who to follow    (blue = people found, green = the one followed)"),
+			person ? obs_module_text(
+					 "1. Who to follow    (green corners = the person followed, grey = everyone else)")
+			       : obs_module_text("1. Who to follow    (blue = faces found, green = the one followed)"),
 			OBS_GROUP_NORMAL, pp);
 	}
 
@@ -1562,8 +1579,8 @@ static obs_properties_t *ftptz_properties(void *data)
 							     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(pm, obs_module_text("Accurate (default)"), "tiny");
 		obs_property_list_add_string(pm, obs_module_text("Fast (use if OBS reports overload)"), "nano");
-		obs_property_t *po = obs_properties_add_bool(
-			pp, "pose", obs_module_text("Find the head from the body pose (yellow stick figure)"));
+		obs_property_t *po =
+			obs_properties_add_bool(pp, "pose", obs_module_text("Find the head from the body pose"));
 		set_help(po,
 			 obs_module_text("Finds the head, shoulders, arms and legs of the person being followed. The "
 					 "camera then frames the real head, so a raised arm or a lean does not move "
@@ -2956,8 +2973,13 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 
 static void draw_frame_info(struct face_tracker_ptz *s, bool landmark_only = false)
 {
-	if (!landmark_only && s->v2 && s->v2->out.active) {
-		// the new tracking drives: its own clear overlay (and the recording frame)
+	// With the person detector: the clear overlay (green corners on the person followed, grey frames on everyone else,
+	// the yellow box where the head goes), whether the head is answering or not. Up to build 89 it was drawn only
+	// while the head was driving; without the head (at home, or before it answered) the preview showed the older
+	// debugging picture instead: blue boxes round whole bodies, a stick figure and a small green box on the head.
+	const bool person = s->ftm->detector_engine == face_tracker_manager::engine_person;
+	if (!landmark_only && s->v2 && (s->v2->out.active || person)) {
+		// its own clear overlay (and the recording frame)
 		gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
 		while (gs_effect_loop(effect, "Solid")) {
 			draw_x70_overlay(s, effect);

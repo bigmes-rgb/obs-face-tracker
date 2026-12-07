@@ -5,11 +5,17 @@
 #include <util/platform.h>
 #include "../src/libvisca-thread.hpp"
 #include "../src/x70-motion-profile.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 static int failures = 0;
 static void check(bool ok, const char *what, double v, const char *cond)
@@ -23,10 +29,87 @@ static double now_s()
 	return (double)os_gettime_ns() * 1e-9;
 }
 
+// slow-connect: the camera's address has nothing that finishes a connection (a full listening queue: the connection
+// hangs, as it does at home without the head, or when the head is off the Wi-Fi). Changing a filter setting must not
+// wait for that (OBS calls the filter's update on its video thread: build 89 froze all video for the length of the
+// try when "Choosing the person" was switched), and the link must give up on that address within its time limit and
+// take the right one.
+static int slow_connect_test(int head_port)
+{
+	printf("== a camera address where the connection hangs, then the right one\n");
+	int lsock = socket(AF_INET, SOCK_STREAM, 0);
+	int one = 1;
+	setsockopt(lsock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sa.sin_port = 0;
+	if (bind(lsock, (struct sockaddr *)&sa, sizeof(sa)) || listen(lsock, 0)) {
+		printf("cannot listen\n");
+		return 1;
+	}
+	socklen_t sl = sizeof(sa);
+	getsockname(lsock, (struct sockaddr *)&sa, &sl);
+	const int hang_port = ntohs(sa.sin_port);
+	std::vector<int> fill; // fill the queue: later connections get no answer at all
+	for (int i = 0; i < 4; i++) {
+		int c = socket(AF_INET, SOCK_STREAM, 0);
+		fcntl(c, F_SETFL, O_NONBLOCK);
+		connect(c, (struct sockaddr *)&sa, sizeof(sa));
+		fill.push_back(c);
+	}
+	os_sleep_ms(200);
+
+	obs_data_t *d = obs_data_create();
+	obs_data_set_string(d, "address", "127.0.0.1");
+	obs_data_set_int(d, "port", hang_port);
+	auto *link = new libvisca_thread();
+	link->set_config(d);
+	obs_data_release(d);
+	os_sleep_ms(500); // the link is inside its connection try now
+
+	double worst = 0.0;
+	for (int i = 0; i < 5; i++) { // settings changes while it tries (the same address: as for Manual / Automatic)
+		obs_data_t *same = obs_data_create();
+		obs_data_set_string(same, "address", "127.0.0.1");
+		obs_data_set_int(same, "port", hang_port);
+		const double t0 = now_s();
+		link->set_config(same);
+		worst = std::max(worst, now_s() - t0);
+		obs_data_release(same);
+		os_sleep_ms(100);
+	}
+	check(worst < 0.05, "a settings change while connecting waits (s, worst of 5)", worst, "< 0.05");
+
+	obs_data_t *right = obs_data_create();
+	obs_data_set_string(right, "address", "127.0.0.1");
+	obs_data_set_int(right, "port", head_port);
+	double t0 = now_s();
+	link->set_config(right);
+	const double waited = now_s() - t0;
+	obs_data_release(right);
+	check(waited < 0.05, "the new address is taken without waiting (s)", waited, "< 0.05");
+	t0 = now_s();
+	while (now_s() - t0 < 8.0 && link->protocol() < 2)
+		os_sleep_ms(20);
+	const double took = now_s() - t0;
+	check(link->protocol() == 2, "then it connects to the head at the new address", link->protocol(), "2");
+	check(took < 4.0, "... within (s: the hanging try gives up after 1.5 s)", took, "< 4");
+	link->release();
+	os_sleep_ms(200);
+	for (int c : fill)
+		close(c);
+	close(lsock);
+	return failures;
+}
+
 int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
-	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage / refuse
+	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect
+	if (strcmp(mode, "slow-connect") == 0)
+		return slow_connect_test(port);
 	obs_data_t *d = obs_data_create();
 	obs_data_set_string(d, "address", "127.0.0.1");
 	obs_data_set_int(d, "port", port);

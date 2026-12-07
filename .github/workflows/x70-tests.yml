@@ -54,7 +54,9 @@ jobs:
           gcc -c -O2 $INC libvisca-src/visca/libvisca.c -o libvisca.o
           gcc -c -O2 $INC libvisca-src/visca/libvisca_tcp.c -o libvisca_tcp.o
           g++ -O2 -std=c++17 -DWITH_PTZ_TCP $INC tests/test-x70-link.cpp tests/obs-stubs.cpp src/libvisca-thread.cpp src/ptz-backend.cpp libvisca.o libvisca_tcp.o -lpthread -o test-x70-link
-          for mode in v2 legacy late outage refuse; do
+          # slow-connect: first an address where the connection hangs: settings changes must not wait for it (they run on
+          # OBS's video thread), and the link must give it up and take the right address
+          for mode in v2 legacy late outage refuse slow-connect; do
             port=$((5700 + RANDOM % 200))
             extra=""; [ "$mode" = legacy ] && extra="--legacy"
             # late: the pretend head answers two requests after the plugin has stopped waiting (a Wi-Fi stall)

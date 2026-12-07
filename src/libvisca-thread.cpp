@@ -17,9 +17,16 @@
 #ifndef _WIN32
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/select.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <netdb.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 #endif
+#include <cstdio>
+#include <cstring>
 
 #define debug(...) // blog(LOG_INFO, __VA_ARGS__)
 
@@ -109,8 +116,6 @@ static void tune_tcp_socket(struct _VISCA_interface *iface)
 // replies: the head's angles were about 150 ms old, the automatic calibration measured a video delay of 0 ms, and the
 // camera overshot. So before each request, whatever is still waiting in the connection is read and thrown away:
 // every answer belongs to the request just sent.
-static const VISCA_callback_t *tcp_callback_orig = nullptr;
-static VISCA_callback_t tcp_callback_drained;
 static std::atomic<long> stale_bytes_dropped{0}, stale_drops{0};
 
 static int drain_socket(struct _VISCA_interface *iface)
@@ -145,23 +150,123 @@ static int drain_socket(struct _VISCA_interface *iface)
 	return total;
 }
 
-static int drained_write(struct _VISCA_interface *iface, const void *buf, int length)
+// The connection to the camera is the plugin's own, carried to libvisca through its callback table, so that opening it
+// has a time limit. libvisca's own VISCA_open_tcp connects with no limit (up to about 20 s on Windows when nothing is
+// at the address) and looks the name up again each time. The context starts with the socket, as libvisca's does
+// (tune_tcp_socket and drain_socket read it).
+struct own_tcp_ctx
 {
+#ifdef _WIN32
+	SOCKET fd;
+#else
+	int fd;
+#endif
+};
+
+static int own_tcp_write(struct _VISCA_interface *iface, const void *buf, int length)
+{
+	if (!iface || !iface->ctx)
+		return -1;
 	drain_socket(iface);
-	return tcp_callback_orig->write(iface, buf, length);
+	return (int)send(((own_tcp_ctx *)iface->ctx)->fd, (const char *)buf, length, 0);
 }
 
-static void use_drained_callback(struct _VISCA_interface *iface)
+static int own_tcp_read(struct _VISCA_interface *iface, void *buf, int length)
 {
-	if (!iface || !iface->callback)
-		return;
-	if (!tcp_callback_orig) {
-		tcp_callback_orig = iface->callback;
-		tcp_callback_drained = *iface->callback;
-		tcp_callback_drained.write = drained_write;
+	if (!iface || !iface->ctx)
+		return -1;
+	return (int)recv(((own_tcp_ctx *)iface->ctx)->fd, (char *)buf, length, 0);
+}
+
+static int own_tcp_close(struct _VISCA_interface *iface)
+{
+	if (!iface || !iface->ctx)
+		return VISCA_FAILURE;
+	auto *ctx = (own_tcp_ctx *)iface->ctx;
+#ifdef _WIN32
+	closesocket(ctx->fd);
+#else
+	close(ctx->fd);
+#endif
+	delete ctx;
+	iface->ctx = NULL;
+	return VISCA_SUCCESS;
+}
+
+static const VISCA_callback_t own_tcp_callback = {own_tcp_write, own_tcp_read, NULL, NULL, own_tcp_close};
+
+// Opens the connection to address:port (a name such as x70head.local, or numbers), waiting at most timeout_ms for the
+// camera to answer. False with why set when it did not.
+static bool open_tcp_timed(struct _VISCA_interface *iface, const std::string &address, int port, int timeout_ms,
+			   std::string &why)
+{
+	struct hostent *he = gethostbyname(address.c_str());
+	if (!he || he->h_addrtype != AF_INET || !he->h_addr_list || !he->h_addr_list[0]) {
+		why = "the name was not found";
+		return false;
 	}
-	if (iface->callback == tcp_callback_orig)
-		iface->callback = &tcp_callback_drained;
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons((unsigned short)port);
+	memcpy(&sa.sin_addr, he->h_addr_list[0], 4);
+	struct timeval tv;
+	tv.tv_sec = timeout_ms / 1000;
+	tv.tv_usec = (timeout_ms % 1000) * 1000;
+#ifdef _WIN32
+	SOCKET fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd == INVALID_SOCKET) {
+		why = "no socket";
+		return false;
+	}
+	u_long nb = 1;
+	ioctlsocket(fd, FIONBIO, &nb);
+	bool ok = connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0;
+	if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+		fd_set w, e;
+		FD_ZERO(&w);
+		FD_ZERO(&e);
+		FD_SET(fd, &w);
+		FD_SET(fd, &e);
+		ok = select(0, NULL, &w, &e, &tv) > 0 && FD_ISSET(fd, &w) && !FD_ISSET(fd, &e);
+	}
+	nb = 0;
+	ioctlsocket(fd, FIONBIO, &nb);
+	if (!ok) {
+		closesocket(fd);
+#else
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) {
+		why = "no socket";
+		return false;
+	}
+	const int fl = fcntl(fd, F_GETFL, 0);
+	fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+	bool ok = connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0;
+	if (!ok && errno == EINPROGRESS) {
+		fd_set w;
+		FD_ZERO(&w);
+		FD_SET(fd, &w);
+		if (select(fd + 1, NULL, &w, NULL, &tv) > 0) {
+			int err = 0;
+			socklen_t len = sizeof(err);
+			ok = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+		}
+	}
+	fcntl(fd, F_SETFL, fl);
+	if (!ok) {
+		close(fd);
+#endif
+		why = "nothing answered within " + std::to_string(timeout_ms) + " ms";
+		return false;
+	}
+	auto *ctx = new own_tcp_ctx;
+	ctx->fd = fd;
+	iface->callback = &own_tcp_callback;
+	iface->ctx = ctx;
+	iface->address = 0;
+	iface->broadcast = 0;
+	return true;
 }
 
 void libvisca_thread::log_stale_drops()
@@ -177,19 +282,27 @@ void libvisca_thread::log_stale_drops()
 
 void libvisca_thread::thread_connect()
 {
+	// The address is copied under the lock and the lock let go before connecting. Finding the head's name and
+	// opening the connection can take seconds (a ".local" name nobody answers, or an address with nothing there:
+	// up to about 20 s on Windows), and set_config waits for this lock on OBS's video thread: every change of a
+	// filter setting (Manual / Automatic, ...) froze all of OBS's video until the try ended (build 89, at home
+	// without the head).
 	pthread_mutex_lock(&mutex);
+	const std::string address = data ? obs_data_get_string(data, "address") : "";
+	const int port = data ? (int)obs_data_get_int(data, "port") : 0;
+	const long gen_used = config_gen;
+	pthread_mutex_unlock(&mutex);
 
-	const char *address = obs_data_get_string(data, "address");
-	int port = (int)obs_data_get_int(data, "port");
 	auto *iface_new = (struct _VISCA_interface *)bzalloc(sizeof(struct _VISCA_interface));
-	debug("libvisca_thread::thread_connect connecting to address=%s port=%d...", address, port);
-	if (VISCA_open_tcp(iface_new, address, port) != VISCA_SUCCESS) {
-		blog(LOG_ERROR, "failed to connect %s:%d", address, port);
+	debug("libvisca_thread::thread_connect connecting to address=%s port=%d...", address.c_str(), port);
+	std::string why;
+	if (address.empty() || !open_tcp_timed(iface_new, address, port, 1500, why)) {
+		blog(LOG_ERROR, "failed to connect %s:%d%s%s", address.c_str(), port, why.empty() ? "" : ": ",
+		     why.c_str());
 		bfree(iface_new);
 		iface_new = NULL;
 	}
 	debug("libvisca_thread::thread_connect connected.");
-	pthread_mutex_unlock(&mutex);
 	if (!iface_new) {
 		os_atomic_set_long(&link_state, 0);
 		// The connection in use (if there is one) carries on: it may still answer, and then the link is up again
@@ -200,7 +313,6 @@ void libvisca_thread::thread_connect()
 		return;
 	}
 	tune_tcp_socket(iface_new);
-	use_drained_callback(iface_new);
 
 	if (iface) {
 		VISCA_close(iface);
@@ -209,7 +321,10 @@ void libvisca_thread::thread_connect()
 	iface = iface_new;
 	if (!camera)
 		camera = (VISCACamera_t *)bzalloc(sizeof(VISCACamera_t));
-	data_changed = false;
+	pthread_mutex_lock(&mutex);
+	if (config_gen == gen_used) // a new address that came while connecting is tried next
+		data_changed = false;
+	pthread_mutex_unlock(&mutex);
 
 	os_atomic_set_long(&link_state, 0);
 	debug("libvisca_thread::thread_connect sending VISCA_clear...");
@@ -223,10 +338,7 @@ void libvisca_thread::thread_connect()
 	bool answered = false;
 	for (int i = 0; i < 3 && !answered; i++)
 		answered = VISCA_get_camera_info(iface, camera) == VISCA_SUCCESS && iface->type != VISCA_RESPONSE_ERROR;
-	pthread_mutex_lock(&mutex);
-	const std::string where = std::string(obs_data_get_string(data, "address")) + ":" +
-				  std::to_string(obs_data_get_int(data, "port"));
-	pthread_mutex_unlock(&mutex);
+	const std::string where = address + ":" + std::to_string(port);
 	if (answered) {
 		fine_ok = camera->model == 0x5870;
 		x70_at = fine_ok ? where : std::string();
@@ -694,11 +806,15 @@ void libvisca_thread::set_config(struct obs_data *data_)
 		int port_old = (int)obs_data_get_int(data, "port");
 		const char *address_new = obs_data_get_string(data_, "address");
 		int port_new = (int)obs_data_get_int(data_, "port");
-		if (strcmp(address_old, address_new) || port_old != port_new)
+		if (strcmp(address_old, address_new) || port_old != port_new) {
 			data_changed = true;
+			config_gen++;
+		}
 		obs_data_release(data);
-	} else
+	} else {
 		data_changed = true;
+		config_gen++;
+	}
 	data = data_;
 
 	pthread_mutex_unlock(&mutex);

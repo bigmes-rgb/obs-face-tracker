@@ -538,6 +538,8 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 - The setting "Show them on the main OBS preview too (they are never recorded or streamed)" was wrong: it drew the boxes into the camera's own picture, so they *did* go out while the X70 was on air. It is now labelled as such.
 - The recording frame was drawn blue, not red as its description says.
 
+**The same picture at home and at church.** With the person detector, the preview always shows the overlay above: green corners on the person followed, thin grey frames on everyone else, and the yellow box where the head goes. Up to build 89 that overlay was drawn only while the head was driving. Without the head (at home, or before it answered), the older debugging picture showed instead: blue boxes around whole bodies, a stick figure from the body pose, and a small green box on the head. The face detectors keep their own picture (blue = faces found, green = the one followed), and the group's title gives the colours for the detector in use.
+
 ## Who to follow: LOCK and Release
 
 | Control | What it does |
@@ -549,7 +551,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 
 **Where they are.** The controls sit wherever the operator looks for "who":
 
-- **Filter window:** at the top of group **1. Who to follow**, with a live "Now: …" line above them. The lines are "Now: LOCKED on the person you chose", "Now: following nobody", "Now: Automatic, following the biggest person on stage" and "Now: LOCK pressed, taking…". The window refreshes at most once a second while something changes. Release is greyed out while nobody is followed, and "Automatic: if the person is lost" is hidden in Manual, where it does nothing.
+- **Filter window:** group **1. Who to follow**. First the setting, "Choosing the person" (and, in Automatic, what to do when the person is lost). Under it, a live "Now: …" line and the one action that fits it: **LOCK on the person at the yellow cross** while nobody is locked on, **Release: follow nobody** while somebody is. The lines are "Now: LOCKED on the person you chose", "Now: following nobody", "Now: Automatic, following the biggest person on stage" and "Now: LOCK pressed, taking…". OBS gives every button in this window a row of its own, as wide as its words, and cannot place two side by side or style them. Build 89 stacked both buttons, which looked stuck on, so the window now shows one at a time. The dock has both side by side, with their state in colour, for use during the service. The window refreshes at most once a second while something changes.
 - **Dock:** one row under the status card: LOCK, Release, Pause. Before this, the dock had no LOCK, and Pause and Reset were separate buttons further down.
 - **Tuning page on the phone:** "Who to follow" with LOCK and Release side by side, then Follow automatically.
 - **Hotkeys:** "Face Tracker PTZ: lock on the person at the cross" and "Face Tracker PTZ: Release (follow nobody until LOCK)".
@@ -560,11 +562,11 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | | Dock | Filter window | Preview | Phone pages |
 | --- | --- | --- | --- | --- |
 | LOCK pressed | button amber "Locking..." | "Now: LOCK pressed, taking…" | | button amber "Locking…" |
-| LOCK took | button bright green "LOCKED" for 1.5 s, then green; "LOCKED on the person at the yellow cross." | "Now: LOCKED on the person you chose" | the brackets flash thick, and a thin green outline stays while locked | "LOCKED ✓" (green); the main page's status gets a green LOCKED ✓ tag |
+| LOCK took | button bright green "LOCKED" for 1.5 s, then green; "LOCKED on the person at the yellow cross." | "Now: LOCKED on the person you chose"; the button becomes Release | the green corners flash thick, and a thin green outline stays while locked | "LOCKED ✓" (green); the main page's status gets a green LOCKED ✓ tag |
 | Locked, person out of sight | button amber "LOCKED" | the out-of-picture wording | | status "Lost him", tag LOCKED |
 | LOCK found nobody | red line: "LOCK found nobody in the picture…" (10 s) | the same, in red, in place of the "Now:" line | | red: "LOCK found nobody" |
 | No look within 3 s | red: "LOCK did not take: the tracker has not looked at the picture since…" | the same, in red | | after 7 s: "No answer from the tracker. Is the X70's picture showing in OBS?" |
-| Released | Release greyed "Released"; amber "Following nobody" | "Now: following nobody…" and Release greyed | no green outline | amber "Following nobody", Release greyed |
+| Released | Release greyed "Released"; amber "Following nobody" | "Now: following nobody…"; the button becomes LOCK | no green outline | amber "Following nobody", Release greyed |
 | Paused | Pause becomes amber "Resume" | | | status "Paused" |
 
 ![The dock's LOCK / Release / Pause row in each state](images/lock-release-dock.png)
@@ -594,6 +596,17 @@ A head running older firmware ignores them. The status ids and words are unchang
 - the filter window refreshes at most once a second.
 
 The end-to-end test (`tests/test-x70-v2.cpp`) checks that the head receives flag 64 within a second of a LOCK, holds it for about 4 s, and gets no 128. Every row of the table was also checked by drawing the dock offscreen (`tests/render-dock-controls.cpp`, not in CI because it needs Qt), and the phone pages in a headless browser with the head's answers simulated.
+
+## The camera link never holds up OBS's video
+
+OBS runs a filter's settings update on its video thread: `obs_source_update` only marks the update, and the next video tick runs it. The filter's update hands the camera settings to the camera link (`set_config`), which takes the link's lock. Up to build 89, the link kept that lock while it looked up the head's name and opened the connection. libvisca's `VISCA_open_tcp` does that with a blocking `gethostbyname` and `connect` with no time limit. With no head at the address (at home, or with the head off the Wi-Fi), one try lasted seconds: up to about 20 s on Windows for an address with nothing there. Every settings change made during a try, such as switching Manual / Automatic, froze all of OBS's video until the try ended. A playing video looked as if it had stopped.
+
+Now:
+- the link copies the address under the lock and connects without it;
+- it opens the connection itself, with a 1.5 s limit, and hands it to libvisca through libvisca's callback table (which also drops late replies before each request, as before);
+- a new address that arrives during a try is taken on the next try.
+
+`tests/test-x70-link.cpp` mode `slow-connect` checks this. Its address has a full listening queue, so the connection hangs. Five settings changes during the try each return in under 50 ms. The link then gives up on the dead address after 1.5 s and connects to the pretend head at the new address. Against the build-89 link, the first settings change was still waiting after 60 s, when the test was stopped.
 
 ## Telemetry
 

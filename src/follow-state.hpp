@@ -1,7 +1,7 @@
 #pragma once
 // Who the camera follows, and what the operator's LOCK and Release just did: one answer for every place that shows it.
 // The Face Tracker dock lights its LOCK button and greys Release, the filter's window says it on the "Now:" line of
-// "1. Who to follow", the preview pulses the brackets around him when a LOCK takes, and a press anywhere (dock, filter
+// "1. Who to follow", the preview pulses the corners around him when a LOCK takes, and a press anywhere (dock, filter
 // window, hotkey, phone page) gets an answer on the status line. The head's phone pages get the same from the
 // tracker's status (x70-v2.cpp: flags 32 Manual, 64 a LOCK just took, 128 a LOCK found nobody).
 //
@@ -140,13 +140,13 @@ public:
 			level = l ? 2 : 0;
 			return l ? "Now: LOCKED on the person you chose, who is out of the picture. The camera waits for "
 				   "them; it never picks somebody else."
-				 : "Now: LOCKED on the person you chose (green brackets). Only LOCK or Release changes "
+				 : "Now: LOCKED on the person you chose (green corners). Only LOCK or Release changes "
 				   "that.";
 		case who_released:
 			return "Now: following nobody. Put the yellow cross on the person and press LOCK.";
 		case who_auto:
 			level = l ? 2 : 0;
-			return l ? "Now: Automatic, lost the person. After the wait below it follows the biggest person."
+			return l ? "Now: Automatic, lost the person. After the wait above it follows the biggest person."
 				 : "Now: Automatic, following the biggest person on stage. LOCK to choose someone.";
 		default:
 			return "Now: Automatic, nobody on stage yet. The biggest person seen is followed.";

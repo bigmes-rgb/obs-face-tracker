@@ -17,6 +17,7 @@ class libvisca_thread : public ptz_backend {
 	struct _VISCA_camera *camera;
 	struct obs_data *data;
 	volatile bool data_changed;
+	long config_gen = 0; // changes with every new address (under mutex)
 	volatile bool preset_changed;
 	volatile long pan_rsvd, tilt_rsvd, zoom_rsvd;
 	volatile int preset_rsvd;

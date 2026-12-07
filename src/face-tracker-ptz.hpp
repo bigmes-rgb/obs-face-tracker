@@ -9,6 +9,7 @@ class v2_handle;
 }
 struct x70_ui_state;    // what the dock shows for a moment after Calibrate or Record was pressed (face-tracker-ptz.cpp)
 struct x70_follow_host; // who is followed, and the answer to LOCK and Release (follow-state.hpp, face-tracker-ptz.cpp)
+struct x70_wide_host;   // the wide shot while the person is out of sight (wide-fallback.hpp, face-tracker-ptz.cpp)
 
 struct face_tracker_ptz
 {
@@ -36,6 +37,7 @@ struct face_tracker_ptz
 	struct x70_ui_state *ui;        // the buttons' answers for the dock and the filter's window
 	struct x70_tel_host *tel;       // telemetry: what a person or OBS did, for the tracking's event log
 	struct x70_follow_host *follow; // who is followed; LOCK and Release and their answers
+	struct x70_wide_host *wide;     // the wide scene while the person is out of sight
 
 	float track_z, track_x, track_y;
 

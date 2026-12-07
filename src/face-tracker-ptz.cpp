@@ -28,6 +28,7 @@
 #include "x70-brain-host.hpp"
 #include "x70-telemetry.hpp"
 #include "follow-state.hpp"
+#include "wide-fallback.hpp"
 #include "x70-update.hpp"
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -84,6 +85,7 @@ public:
 
 static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how);
 static void cb_lock_at(void *data, calldata_t *cd);
+static void x70_wide_settings(struct face_tracker_ptz *s, obs_data_t *settings);
 static void release_person(struct face_tracker_ptz *s, const char *how);
 static void x70_note(struct face_tracker_ptz *s, int who, const char *what, const std::string &detail);
 static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, bool report);
@@ -246,6 +248,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 
 	// telemetry: what was changed (in this window or by the phone page) since the last time
 	x70_settings_note(s, settings, true);
+	x70_wide_settings(s, settings);
 	s->ftm->update(settings);
 	s->ftm->scale = roundf(s->ftm->scale);
 	s->track_z = obs_data_get_double(settings, "track_z");
@@ -515,6 +518,36 @@ struct x70_follow_host
 	bool point_req = false;
 	float point_x = 0.0f, point_y = 0.0f;
 };
+
+// ---- The wide shot while the person is out of sight (wide-fallback.hpp). The scene is chosen in the filter's window
+// (UI thread), the decision is taken each tick (video thread), and OBS is switched on its UI thread: never from the
+// video thread, as obs_frontend_set_current_scene waits for the UI, which may itself be waiting for the video thread
+// (the freeze of build 89 was of that kind).
+struct x70_wide_host
+{
+	std::mutex m;
+	std::string scene;              // the wide scene's name; empty: hold the shot on this camera
+	double wait = 5.0;              // s out of sight before it
+	bool retry = false;             // the operator changed these: try again after giving up
+	x70::wide_fallback wf;          // video thread only
+	std::atomic<int> answer{-1};    // the UI's answer to go_wide: 1 switched, 0 not, -1 none yet
+	std::atomic<bool> blind{false}; // gave up: the camera's source stops when not shown (for the filter's window)
+	obs_weak_source_t *from = nullptr; // UI thread only: the scene on air before the wide shot
+};
+
+// The filter's settings (UI thread): the wide scene and its wait. Changed: try again if it had given up.
+static void x70_wide_settings(struct face_tracker_ptz *s, obs_data_t *settings)
+{
+	if (!s->wide)
+		return;
+	const std::string scene = obs_data_get_string(settings, "lost_scene");
+	const double wait = obs_data_get_double(settings, "lost_scene_wait");
+	std::lock_guard<std::mutex> lk(s->wide->m);
+	if (scene != s->wide->scene || wait != s->wide->wait)
+		s->wide->retry = true;
+	s->wide->scene = scene;
+	s->wide->wait = wait > 0.0 ? wait : 5.0;
+}
 
 static int x70_follow_packed(struct face_tracker_ptz *s)
 {
@@ -823,6 +856,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->cal_request_seen = -1;
 	s->release_request_seen = -1;
 	s->follow = new x70_follow_host;
+	s->wide = new x70_wide_host;
 	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
 	s->ui = new x70_ui_state;
 	s->tel = new x70_tel_host;
@@ -888,6 +922,10 @@ static void ftptz_destroy(void *data)
 	s->tel = nullptr;
 	delete s->follow;
 	s->follow = nullptr;
+	if (s->wide)
+		obs_weak_source_release(s->wide->from);
+	delete s->wide;
+	s->wide = nullptr;
 	video_scaler_destroy(s->scaler);
 	bfree(s->scaler_buffer);
 
@@ -1016,6 +1054,146 @@ static void release_person(struct face_tracker_ptz *s, const char *how)
 	s->ftm->reset_requested = true;
 }
 
+// What the wide shot does, on OBS's UI thread: switch to the wide scene (only away from this camera while it is on
+// air), or back to the scene it came from (only while OBS still shows the wide scene: a scene the operator chose
+// meanwhile stays). Each says so on the dock's status line and in the event log.
+struct x70_wide_task
+{
+	obs_weak_source_t *filter;
+	std::string scene;
+	int action;
+	double away; // s out of sight so far
+};
+
+static void x70_wide_switch(struct face_tracker_ptz *s, obs_source_t *filter, const x70_wide_task &t)
+{
+	x70_wide_host *w = s->wide;
+	const double now = x70_now();
+	obs_source_t *wide = obs_get_source_by_name(t.scene.c_str());
+	obs_source_t *cur = obs_frontend_get_current_scene();
+	char b[512];
+	if (t.action == x70::wide_fallback::go_wide) {
+		obs_source_t *camera = obs_filter_get_parent(filter); // (no reference)
+		const char *why = nullptr;
+		if (!wide || !obs_source_is_scene(wide))
+			why = "that scene is not in this scene collection";
+		else if (cur == wide)
+			why = "OBS shows it already";
+		else if (!camera || !obs_source_active(camera))
+			why = "this camera is not on air";
+		if (why) {
+			snprintf(b, sizeof b, "out of sight %.0f s; the wide shot \"%s\" was not shown: %s", t.away,
+				 t.scene.c_str(), why);
+			w->answer = 0;
+		} else {
+			obs_weak_source_release(w->from);
+			w->from = obs_source_get_weak_source(cur);
+			obs_frontend_set_current_scene(wide);
+			w->answer = 1;
+			snprintf(b, sizeof b, "out of sight %.0f s: OBS switched to the wide shot \"%s\"", t.away,
+				 t.scene.c_str());
+			if (s->ui) {
+				char say[400];
+				snprintf(say, sizeof say,
+					 "Out of sight: showing \"%s\". The camera comes back by itself once it has "
+					 "found the person.",
+					 t.scene.c_str());
+				s->ui->say(say, 2, now, 15.0, true);
+			}
+		}
+	} else {
+		obs_source_t *from = w->from ? obs_weak_source_get_source(w->from) : nullptr;
+		const bool ours = wide && cur == wide;
+		if (ours && from) {
+			obs_frontend_set_current_scene(from);
+			snprintf(b, sizeof b, "%s: OBS switched back to \"%s\"",
+				 t.action == x70::wide_fallback::go_back_blind
+					 ? "no picture from this camera while it was not shown"
+					 : "the person is back in the picture",
+				 obs_source_get_name(from));
+		} else {
+			snprintf(b, sizeof b,
+				 "the person is back; the scene was changed by hand meanwhile, so it stays");
+		}
+		if (s->ui) {
+			if (t.action == x70::wide_fallback::go_back_blind)
+				s->ui->say("Back to this camera: it sends no picture while it is not shown, so the "
+					   "tracker could not see the person come back. The wide shot is off until its "
+					   "source's \"Deactivate when not showing\" is turned off.",
+					   3, now, 20.0, true);
+			else if (ours && from)
+				s->ui->say("Found the person: back to this camera.", 1, now, 5.0, true);
+		}
+		obs_source_release(from);
+		obs_weak_source_release(w->from);
+		w->from = nullptr;
+	}
+	obs_source_release(cur);
+	obs_source_release(wide);
+	x70_note(s, x70::by_tracker, "wide", b);
+	blog(LOG_INFO, "[face-tracker] %s", b);
+}
+
+static void x70_wide_ui(void *param)
+{
+	auto *t = (x70_wide_task *)param;
+	obs_source_t *f = obs_weak_source_get_source(t->filter);
+	auto *s = f ? (struct face_tracker_ptz *)obs_obj_get_data(f) : nullptr;
+	if (s && s->wide)
+		x70_wide_switch(s, f, *t);
+	obs_source_release(f);
+	obs_weak_source_release(t->filter);
+	delete t;
+}
+
+// Each tick (video thread, the person detector in use): out of sight long enough for the wide shot, or back long
+// enough to return; and every loss of 2 s or more in the event log, with the most people seen meanwhile.
+static void x70_wide_tick(struct face_tracker_ptz *s, double now)
+{
+	x70_wide_host *w = s->wide;
+	if (!w)
+		return;
+	std::string scene;
+	bool retry = false;
+	{
+		std::lock_guard<std::mutex> lk(w->m);
+		scene = w->scene;
+		w->wf.wait = w->wait;
+		std::swap(retry, w->retry);
+	}
+	if (retry)
+		w->wf.settings_changed();
+	const int a = w->answer.exchange(-1);
+	if (a >= 0)
+		w->wf.result(a == 1);
+	const int pst = s->ftm->presenter.state();
+	const int who = x70_follow_packed(s) & 15;
+	const bool following = pst > 0 && (who == x70::who_locked || who == x70::who_auto);
+	int people = 0;
+	for (const auto &r : s->ftm->detect_rects)
+		people += r.score >= 0.3f;
+	const x70::wide_fallback::action act =
+		w->wf.tick(now, !scene.empty(), following, pst == 1, s->is_paused, people, s->ftm->look_last_s);
+	double secs = 0.0;
+	int seen = 0;
+	if (w->wf.take_loss(secs, seen)) {
+		char b[160];
+		snprintf(b, sizeof b, "the person was out of sight %.1f s; the detector saw up to %d people meanwhile",
+			 secs, seen);
+		x70_note(s, x70::by_tracker, "out-of-sight", b);
+		blog(LOG_INFO, "[face-tracker] %s", b);
+	}
+	if (w->blind != w->wf.gave_up_blind()) {
+		w->blind = w->wf.gave_up_blind();
+		obs_source_update_properties(s->context);
+	}
+	if (act != x70::wide_fallback::none) {
+		auto *t = new x70_wide_task{obs_source_get_weak_source(s->context), scene, (int)act, 0.0};
+		t->away = act == x70::wide_fallback::go_wide ? w->wf.wait : 0.0;
+		obs_queue_task(OBS_TASK_UI, x70_wide_ui, t, false);
+	}
+}
+
 // Every tick (video thread): who is followed now, and a press's answer once the looks have answered it. The answer
 // goes to the dock's status line and the top of the filter's window; the filter's window is drawn again when who is
 // followed changed, so its "Now:" line and buttons are never out of date while it is open.
@@ -1051,6 +1229,7 @@ static void x70_follow_tick(struct face_tracker_ptz *s)
 		refresh = s->follow->fs.refresh_due(now);
 		s->follow->packed = s->follow->fs.packed(now);
 	}
+	x70_wide_tick(s, now);
 	if (answered) {
 		if (s->ui)
 			s->ui->say(text, level, now, secs, true);
@@ -1257,6 +1436,15 @@ static bool follow_mode_modified(obs_properties_t *props, obs_property_t *, obs_
 	return true;
 }
 
+// "...after" only matters with a wide scene chosen.
+static bool lost_scene_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	obs_property_t *p = obs_properties_get(props, "lost_scene_wait");
+	if (p)
+		obs_property_set_visible(p, *obs_data_get_string(settings, "lost_scene") != 0);
+	return true;
+}
+
 // Button: calibrate the camera with the X70 head (protocol 2). The head makes the scripted moves on the next ticks.
 static bool ftptz_calibrate_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
@@ -1334,6 +1522,58 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);
 		obs_property_list_add_float(p, obs_module_text("Wait 10 seconds, then follow somebody else"), 10.0);
 		obs_property_list_add_float(p, obs_module_text("Wait 30 seconds, then follow somebody else"), 30.0);
+
+		// the wide shot while the person is out of sight: any scene of this collection
+		p = obs_properties_add_list(pp, "lost_scene", obs_module_text("While the person is out of sight, show"),
+					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(p, obs_module_text("This camera, holding its shot"), "");
+		{
+			obs_data_t *settings = obs_source_get_settings(s->context);
+			const std::string chosen = settings ? obs_data_get_string(settings, "lost_scene") : "";
+			obs_data_release(settings);
+			bool found = chosen.empty();
+			struct obs_frontend_source_list scenes = {};
+			obs_frontend_get_scenes(&scenes);
+			for (size_t i = 0; i < scenes.sources.num; i++) {
+				const char *n = obs_source_get_name(scenes.sources.array[i]);
+				if (!n || !*n)
+					continue;
+				obs_property_list_add_string(p, (std::string(obs_module_text("Scene: ")) + n).c_str(),
+							     n);
+				found = found || chosen == n;
+			}
+			obs_frontend_source_list_free(&scenes);
+			if (!found) // renamed or deleted: kept, and said
+				obs_property_list_add_string(
+					p, (chosen + obs_module_text(" (not in this scene collection)")).c_str(),
+					chosen.c_str());
+		}
+		set_help(p,
+			 obs_module_text(
+				 "A wide shot instead of an empty corner of the stage: when the person followed has "
+				 "been out of the picture for the time below, OBS switches to this scene (another "
+				 "camera, the whole room, a slide). The X70 keeps watching, and once it has found the "
+				 "person and caught up with them, OBS comes back to the scene it was showing. Only "
+				 "while this camera is on air, and never over a scene you chose yourself meanwhile. "
+				 "Each switch is said on the dock's status line."));
+		obs_property_set_modified_callback(p, lost_scene_modified);
+		obs_property_set_visible(p, person); // (it watches the person followed: the person detector only)
+		p = obs_properties_add_list(pp, "lost_scene_wait",
+					    obs_module_text("...after the person is out of sight for"),
+					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
+		obs_property_list_add_float(p, obs_module_text("3 seconds"), 3.0);
+		obs_property_list_add_float(p, obs_module_text("5 seconds"), 5.0);
+		obs_property_list_add_float(p, obs_module_text("10 seconds"), 10.0);
+		p = obs_properties_add_text(
+			pp, "lost_scene_blind",
+			obs_module_text(
+				"The wide shot is off: this camera's source sends no picture while it is not "
+				"shown, so the tracker could not see the person come back. In the camera "
+				"source's properties, turn off \"Deactivate when not showing\", then choose the "
+				"scene again."),
+			OBS_TEXT_INFO);
+		obs_property_text_set_info_type(p, OBS_TEXT_INFO_WARNING);
+		obs_property_set_visible(p, person && s->wide && s->wide->blind);
 
 		// who it is now: a problem answer to a press (LOCK found nobody) shows here, in red, while it lasts
 		int lvl = 0;
@@ -1729,6 +1969,8 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "track_fps", 12);
 	obs_data_set_default_double(settings, "scale", 1.0);
 	obs_data_set_default_double(settings, "lock_hold", 10.0);
+	obs_data_set_default_string(settings, "lost_scene", "");
+	obs_data_set_default_double(settings, "lost_scene_wait", 5.0);
 	obs_data_set_default_int(settings, "detector_crop_b", 300);
 	obs_data_set_default_double(settings, "track_z", 0.25);
 	obs_data_set_default_double(settings, "track_y", 0.25);

@@ -14,6 +14,7 @@
 #include <media-io/video-scaler.h>
 #include "helper.hpp"
 #include "face-tracker-ptz.hpp"
+#include "help-tip.hpp"
 #include "face-tracker-preset.h"
 #include "face-tracker-manager.hpp"
 #include "ptz-backend.hpp"
@@ -1137,12 +1138,11 @@ static obs_properties_t *ftptz_properties(void *data)
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(p, obs_module_text("Automatic: the biggest person on stage"), "auto");
 		obs_property_list_add_string(p, obs_module_text("Manual: only the person I lock on"), "manual");
-		obs_property_set_long_description(
-			p,
-			obs_module_text("Manual: aim the camera so the person is on the yellow cross and press LOCK "
-					"(button above, hotkey, or the head's phone page). The camera stays with that "
-					"person. If they leave the picture it waits for them and never picks somebody "
-					"else by itself. Pressing LOCK always switches this to Manual."));
+		set_help(p,
+			 obs_module_text("Manual: aim the camera so the person is on the yellow cross and press LOCK "
+					 "(button above, hotkey, or the head's phone page). The camera stays with that "
+					 "person. If they leave the picture it waits for them and never picks somebody "
+					 "else by itself. Pressing LOCK always switches this to Manual."));
 		p = obs_properties_add_list(pp, "lock_hold", obs_module_text("Automatic: if the person is lost"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);
@@ -1187,11 +1187,10 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(p, obs_module_text("Medium"), "medium");
 		obs_property_list_add_string(p, obs_module_text("Small: follows small movements too"), "high");
 		obs_property_list_add_string(p, obs_module_text("My own size (the two sliders below)"), "custom");
-		obs_property_set_long_description(
-			p, obs_module_text("While the head stays inside the big yellow box the camera holds still. "
-					   "Leaving it starts a smooth move that brings the head back to the yellow "
-					   "cross; the small yellow box is where the camera comes to rest again. Also "
-					   "called dead zone or sensitivity on tracking cameras."));
+		set_help(p, obs_module_text("While the head stays inside the big yellow box the camera holds still. "
+					    "Leaving it starts a smooth move that brings the head back to the yellow "
+					    "cross; the small yellow box is where the camera comes to rest again. Also "
+					    "called dead zone or sensitivity on tracking cameras."));
 		obs_property_set_modified_callback(p, pair_choice_modified);
 		p = obs_properties_add_float_slider(pp, "zone_w_pct", obs_module_text("Box width"), 4.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " % of the picture width");
@@ -1204,9 +1203,8 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_float(p, obs_module_text("Gentle: slow, smooth catching up"), 0.6);
 		obs_property_list_add_float(p, obs_module_text("Normal"), 1.0);
 		obs_property_list_add_float(p, obs_module_text("Firm: for people who move fast"), 1.6);
-		obs_property_set_long_description(
-			p, obs_module_text("How quickly the camera brings the person back. If a fast mover gets away, "
-					   "choose Firm and a higher Sensitivity."));
+		set_help(p, obs_module_text("How quickly the camera brings the person back. If a fast mover gets away, "
+					    "choose Firm and a higher Sensitivity."));
 		p = obs_properties_add_list(pp, "zone_anticipation", obs_module_text("When the person walks"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Travel with them (like a camera operator)"), 1.0);
@@ -1239,9 +1237,8 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(p, obs_module_text("Many rows (ignore the bottom 40 %)"), "high");
 		obs_property_list_add_string(p, obs_module_text("Custom (numbers under Advanced)"), "custom");
 		obs_property_set_modified_callback(p, pair_choice_modified);
-		obs_property_set_long_description(
-			p, obs_module_text("People below the orange line are never followed. Set it so the orange box "
-					   "covers the stage and leaves out the congregation."));
+		set_help(p, obs_module_text("People below the orange line are never followed. Set it so the orange box "
+					    "covers the stage and leaves out the congregation."));
 		obs_properties_add_group(
 			props, "g_search",
 			obs_module_text("4. Search area    (orange box = where people are looked for)"),
@@ -1317,16 +1314,15 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_t *p;
 		p = obs_properties_add_float_slider(pp, "track_y", obs_module_text("Head room: face higher or lower"),
 						    -0.5, +0.5, 0.01);
-		obs_property_set_long_description(
-			p,
-			obs_module_text("Where the face sits in the picture. 0 = middle. Higher numbers put the face "
-					"higher, leaving less space above the head. Typical: 0.15 to 0.35. "
-					"The yellow cross on the preview shows the spot."));
+		set_help(p,
+			 obs_module_text("Where the face sits in the picture. 0 = middle. Higher numbers put the face "
+					 "higher, leaving less space above the head. Typical: 0.15 to 0.35. "
+					 "The yellow cross on the preview shows the spot."));
 		obs_properties_add_float(pp, "track_z", obs_module_text("Zoom"), 0.1, 2.0, 0.05);
 		obs_property_t *p_fps =
 			obs_properties_add_int(pp, "track_fps", obs_module_text("Tracking rate limit"), 0, 60, 1);
 		obs_property_int_set_suffix(p_fps, " fps");
-		obs_property_set_long_description(
+		set_help(
 			p_fps,
 			obs_module_text(
 				"How many frames per second are analyzed. Lower uses less CPU. 0 analyzes every frame."));
@@ -1339,27 +1335,24 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_t *p;
 		p = obs_properties_add_float_slider(pp, "Kp_x_db", obs_module_text("Pan speed"), 20.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " dB");
-		obs_property_set_long_description(
-			p, obs_module_text("How hard the camera chases left and right. Too high: it swings past the "
-					   "person and comes back. Too low: it lags behind. Change 2 or 3 at a time."));
+		set_help(p,
+			 obs_module_text("How hard the camera chases left and right. Too high: it swings past the "
+					 "person and comes back. Too low: it lags behind. Change 2 or 3 at a time."));
 		p = obs_properties_add_float_slider(pp, "Kp_y_db", obs_module_text("Tilt speed"), 20.0, 80.0, 1.0);
 		obs_property_float_set_suffix(p, " dB");
-		obs_property_set_long_description(
-			p, obs_module_text("Same for up and down. Usually 3 lower than pan speed."));
+		set_help(p, obs_module_text("Same for up and down. Usually 3 lower than pan speed."));
 		p = obs_properties_add_bool(
 			pp, "zone_mode", obs_module_text("Zone framing (off = the original continuous control below)"));
 		p = obs_properties_add_float_slider(pp, "e_deadband_x", obs_module_text("Still zone, left and right"),
 						    0.0, 20.0, 0.5);
 		obs_property_float_set_suffix(p, " %");
-		obs_property_set_long_description(
-			p,
-			obs_module_text("The camera stays still while the face is inside the yellow box. Bigger = "
-					"calmer camera, but the person can sit further off-centre. Typical: 1 to 4."));
+		set_help(p,
+			 obs_module_text("The camera stays still while the face is inside the yellow box. Bigger = "
+					 "calmer camera, but the person can sit further off-centre. Typical: 1 to 4."));
 		p = obs_properties_add_float_slider(pp, "e_deadband_y", obs_module_text("Still zone, up and down"), 0.0,
 						    20.0, 0.5);
 		obs_property_float_set_suffix(p, " %");
-		obs_property_set_long_description(
-			p, obs_module_text("Bigger stops the camera bobbing when the person nods. Typical: 3 to 8."));
+		set_help(p, obs_module_text("Bigger stops the camera bobbing when the person nods. Typical: 3 to 8."));
 		p = obs_properties_add_float(pp, "e_nonlinear_x",
 					     obs_module_text("Soft edge of still zone, left and right"), 0.0, 50, 0.1);
 		p = obs_properties_add_float(pp, "e_nonlinear_y",
@@ -1424,20 +1417,18 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_list_add_string(pm, obs_module_text("Fast (use if OBS reports overload)"), "nano");
 		obs_property_t *po = obs_properties_add_bool(
 			pp, "pose", obs_module_text("Find the head from the body pose (yellow stick figure)"));
-		obs_property_set_long_description(
-			po,
-			obs_module_text("Finds the head, shoulders, arms and legs of the person being followed. The "
-					"camera then frames the real head, so a raised arm or a lean does not move "
-					"the shot, and leaves a little room on the side the person is facing. Costs "
-					"about 10 ms per look. Turn off only if OBS reports overload."));
+		set_help(po,
+			 obs_module_text("Finds the head, shoulders, arms and legs of the person being followed. The "
+					 "camera then frames the real head, so a raised arm or a lean does not move "
+					 "the shot, and leaves a little room on the side the person is facing. Costs "
+					 "about 10 ms per look. Turn off only if OBS reports overload."));
 		obs_property_t *pf = obs_properties_add_bool(
 			pp, "follow_frames", obs_module_text("Follow the presenter on every frame (faster response)"));
-		obs_property_set_long_description(
-			pf, obs_module_text("A very small tracker (NanoTrack) follows the presenter on every frame "
-					    "between the detector's looks, so the camera knows where they are now "
-					    "instead of a quarter to half a second ago. The detector still checks, a "
-					    "few times a second, that it is on the right person. Costs a few ms a "
-					    "frame. Turn off only if OBS reports overload."));
+		set_help(pf, obs_module_text("A very small tracker (NanoTrack) follows the presenter on every frame "
+					     "between the detector's looks, so the camera knows where they are now "
+					     "instead of a quarter to half a second ago. The detector still checks, a "
+					     "few times a second, that it is on the right person. Costs a few ms a "
+					     "frame. Turn off only if OBS reports overload."));
 		obs_properties_add_bool(pp, "debug_faces", "Show the coloured boxes in this window");
 		const bool recording = s && s->ftm && s->ftm->rec.on();
 		obs_property_t *pr = obs_properties_add_button(
@@ -1445,29 +1436,27 @@ static obs_properties_t *ftptz_properties(void *data)
 			recording ? obs_module_text("RECORDING NOW: press to stop and save")
 				  : obs_module_text("Record 5 minutes for analysis (press again to stop)"),
 			ftptz_record_clicked);
-		obs_property_set_long_description(
-			pr,
-			obs_module_text("Saves what the tracker saw and did into your Videos folder, in \"X70 "
-					"tracking recordings\": a small video of the pictures it analysed, and two "
-					"tables with every number behind each move. A red frame around this preview "
-					"shows that it is recording. Send the three files to have the tracking "
-					"studied on your own footage."));
+		set_help(pr,
+			 obs_module_text("Saves what the tracker saw and did into your Videos folder, in \"X70 "
+					 "tracking recordings\": a small video of the pictures it analysed, and two "
+					 "tables with every number behind each move. A red frame around this preview "
+					 "shows that it is recording. Send the three files to have the tracking "
+					 "studied on your own footage."));
 		obs_property_t *psl = obs_properties_add_bool(
 			pp, "x70_session_log",
 			obs_module_text("Keep a session log (every tick, for scoring a whole service)"));
-		obs_property_set_long_description(
-			psl, obs_module_text("Ten rows a second while OBS runs with the X70 head, in \"X70 tracking "
-					     "recordings\\sessions\". The newest 40 are kept. tools/score_recording.py "
-					     "gives the tracking numbers for a whole service from it."));
+		set_help(psl,
+			 obs_module_text("Ten rows a second while OBS runs with the X70 head, in \"X70 tracking "
+					 "recordings\\sessions\". The newest 40 are kept. tools/score_recording.py "
+					 "gives the tracking numbers for a whole service from it."));
 		obs_property_t *pda = obs_properties_add_bool(
 			pp, "debug_always_show",
 			obs_module_text("Also draw them while this camera is on air (they WILL show in the stream and "
 					"recordings)"));
-		obs_property_set_long_description(
-			pda,
-			obs_module_text("The boxes are drawn into this camera's picture. While it is on air that "
-					"picture is what goes out, so leave this off for services. The Face Tracker "
-					"dock shows them at any time without that."));
+		set_help(pda,
+			 obs_module_text("The boxes are drawn into this camera's picture. While it is on air that "
+					 "picture is what goes out, so leave this off for services. The Face Tracker "
+					 "dock shows them at any time without that."));
 #ifdef ENABLE_DEBUG_DATA
 		obs_properties_add_path(pp, "debug_data_tracker", "Save correlation tracker data to file",
 					OBS_PATH_FILE_SAVE, DEBUG_DATA_PATH_FILTER, NULL);

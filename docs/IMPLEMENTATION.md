@@ -512,7 +512,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | Turning after him | green | he walked out of the picture (up to 2 s) |
 | Lost sight of him for a moment | amber | not seen for a moment; the shot is kept |
 | Lost him: holding the shot | amber | not seen for longer; Automatic picks the biggest person after the countdown, Manual waits for LOCK |
-| Nobody to follow yet | amber | no one chosen |
+| Following nobody | amber | no one chosen (Release, or never locked) |
 | You are driving | amber | the joystick has the camera (3 s after you let go, tracking takes over) |
 | Going to a preset | amber | |
 | Waiting: another camera is on air | amber | only when the tracker watches the switcher's program (on air in OBS): it is not the X70 right now; countdown to the next look. Never with the X70's own (hidden) feed |
@@ -537,6 +537,63 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 **Fixed on the way:**
 - The setting "Show them on the main OBS preview too (they are never recorded or streamed)" was wrong: it drew the boxes into the camera's own picture, so they *did* go out while the X70 was on air. It is now labelled as such.
 - The recording frame was drawn blue, not red as its description says.
+
+## Who to follow: LOCK and Release
+
+| Control | What it does |
+| --- | --- |
+| **LOCK** | Follow the person nearest the yellow cross, and only that person. "Choosing the person" becomes Manual, so the tracker waits for them when they leave the picture instead of taking someone else. |
+| **Release** | Follow nobody until LOCK. With the person detector, "Choosing the person" also becomes Manual. Before this change, Release (then called "Reset tracking") cleared the lock, but in Automatic the biggest person was picked again about a second later, so it looked as if nothing had happened. Other detectors keep "Reset tracking", which starts the search again. |
+| **Pause** | Holds the camera. The tracker keeps the person, so Resume carries on with them. |
+| **Follow automatically** | "Choosing the person" goes back to Automatic: the biggest person on stage is followed. |
+
+**Where they are.** The controls sit wherever the operator looks for "who":
+
+- **Filter window:** at the top of group **1. Who to follow**, with a live "Now: …" line above them. The lines are "Now: LOCKED on the person you chose", "Now: following nobody", "Now: Automatic, following the biggest person on stage" and "Now: LOCK pressed, taking…". The window refreshes at most once a second while something changes. Release is greyed out while nobody is followed, and "Automatic: if the person is lost" is hidden in Manual, where it does nothing.
+- **Dock:** one row under the status card: LOCK, Release, Pause. Before this, the dock had no LOCK, and Pause and Reset were separate buttons further down.
+- **Tuning page on the phone:** "Who to follow" with LOCK and Release side by side, then Follow automatically.
+- **Hotkeys:** "Face Tracker PTZ: lock on the person at the cross" and "Face Tracker PTZ: Release (follow nobody until LOCK)".
+- **OBS WebSocket:** `lock_request` / `release_request` settings, and the filter's `lock` / `reset` calls.
+
+**Every press is answered, from the tracker, not the button.** A press is only confirmed when the tracker has looked at the picture and resolved it. The same answer is then shown in every place:
+
+| | Dock | Filter window | Preview | Phone pages |
+| --- | --- | --- | --- | --- |
+| LOCK pressed | button amber "Locking..." | "Now: LOCK pressed, taking…" | | button amber "Locking…" |
+| LOCK took | button bright green "LOCKED" for 1.5 s, then green; "LOCKED on the person at the yellow cross." | "Now: LOCKED on the person you chose" | the brackets flash thick, and a thin green outline stays while locked | "LOCKED ✓" (green); the main page's status gets a green LOCKED ✓ tag |
+| Locked, person out of sight | button amber "LOCKED" | the out-of-picture wording | | status "Lost him", tag LOCKED |
+| LOCK found nobody | red line: "LOCK found nobody in the picture…" (10 s) | the same, in red, in place of the "Now:" line | | red: "LOCK found nobody" |
+| No look within 3 s | red: "LOCK did not take: the tracker has not looked at the picture since…" | the same, in red | | after 7 s: "No answer from the tracker. Is the X70's picture showing in OBS?" |
+| Released | Release greyed "Released"; amber "Following nobody" | "Now: following nobody…" and Release greyed | no green outline | amber "Following nobody", Release greyed |
+| Paused | Pause becomes amber "Resume" | | | status "Paused" |
+
+![The dock's LOCK / Release / Pause row in each state](images/lock-release-dock.png)
+
+![The tuning page: Automatic, Locking…, LOCKED, Released, LOCK found nobody, no answer](images/lock-release-phone-tuning.png)
+
+![The head's main page: the status with its who tag](images/lock-release-phone.png)
+
+**How the phone pages know.** Without an OBS connection, the main page gets "who" from the tracker's status message to the head (`8x 01 7E 04`), using three more bits of its flags byte:
+
+- 32: Manual;
+- 64: a LOCK took (held 4 s);
+- 128: a LOCK found nobody (held 6 s).
+
+A head running older firmware ignores them. The status ids and words are unchanged. The tracking interface stays at version 2, so "Update tracking now" can bring the core's part. The dock and the filter window are part of the plugin itself and need the installer.
+
+**Tested.** `tests/test-follow-state.cpp` drives the real person tracker through each case:
+
+- Automatic picks the biggest person;
+- LOCK after turning the camera takes the reader at the cross;
+- the "just took" bit sets and clears;
+- the locked person leaves and the tracker waits;
+- Release follows nobody for 10 s, even from Automatic;
+- LOCK with nobody in the picture is answered in red;
+- the red answer replaces the filter window's "Now:" line for 10 s, and a LOCK that takes clears it at once;
+- a LOCK that is never looked at is answered after 3 s;
+- the filter window refreshes at most once a second.
+
+The end-to-end test (`tests/test-x70-v2.cpp`) checks that the head receives flag 64 within a second of a LOCK, holds it for about 4 s, and gets no 128. Every row of the table was also checked by drawing the dock offscreen (`tests/render-dock-controls.cpp`, not in CI because it needs Qt), and the phone pages in a headless browser with the head's answers simulated.
 
 ## Telemetry
 

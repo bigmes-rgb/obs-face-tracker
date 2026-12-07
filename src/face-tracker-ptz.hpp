@@ -7,7 +7,8 @@
 namespace x70brain {
 class v2_handle;
 }
-struct x70_ui_state; // what the dock shows for a moment after Calibrate or Record was pressed (face-tracker-ptz.cpp)
+struct x70_ui_state;    // what the dock shows for a moment after Calibrate or Record was pressed (face-tracker-ptz.cpp)
+struct x70_follow_host; // who is followed, and the answer to LOCK and Release (follow-state.hpp, face-tracker-ptz.cpp)
 
 struct face_tracker_ptz
 {
@@ -32,8 +33,9 @@ struct face_tracker_ptz
 	class ft_manager_for_ftptz *ftm;
 	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
 	x70brain::v2_handle *v2; // X70 head protocol 2: stage estimator, operator law, calibration (in the tracking core)
-	struct x70_ui_state *ui;  // the buttons' answers for the dock and the filter's window
-	struct x70_tel_host *tel; // telemetry: what a person or OBS did, for the tracking's event log
+	struct x70_ui_state *ui;        // the buttons' answers for the dock and the filter's window
+	struct x70_tel_host *tel;       // telemetry: what a person or OBS did, for the tracking's event log
+	struct x70_follow_host *follow; // who is followed; LOCK and Release and their answers
 
 	float track_z, track_x, track_y;
 
@@ -87,13 +89,14 @@ struct face_tracker_ptz
 	obs_hotkey_pair_id hotkey_pause;
 	obs_hotkey_id hotkey_reset;
 	obs_hotkey_id hotkey_lock;
-	long long lock_request_seen; // last value of the "lock_request" setting (changed by the phone page)
-	long long cal_request_seen;  // last value of the "calibrate_request" setting (changed by the phone page)
-	float zone_strength;         // how firmly the person is brought back to the middle (1 = normal)
-	float search_pct[4];         // search area: share of the picture ignored on the left, right, top, bottom (%)
-	float pursuit_s;             // keep turning this long after the person walks out of the picture
-	float zone_last_x[2];        // where the person was, relative to the target point, when last seen (px)
-	float zone_pursuit_left;     // seconds of pursuit remaining
+	long long lock_request_seen;    // last value of the "lock_request" setting (changed by the phone page)
+	long long cal_request_seen;     // last value of the "calibrate_request" setting (changed by the phone page)
+	long long release_request_seen; // last value of the "release_request" setting (changed by the phone page)
+	float zone_strength;            // how firmly the person is brought back to the middle (1 = normal)
+	float search_pct[4];            // search area: share of the picture ignored on the left, right, top, bottom (%)
+	float pursuit_s;                // keep turning this long after the person walks out of the picture
+	float zone_last_x[2];           // where the person was, relative to the target point, when last seen (px)
+	float zone_pursuit_left;        // seconds of pursuit remaining
 	float zone_pursuit_cmd;
 	bool pan_only;                   // tilt is left where the operator put it
 	float lead_frac;                 // lead room when walking, as a fraction of the picture width

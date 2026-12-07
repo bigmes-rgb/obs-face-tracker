@@ -615,6 +615,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				best = &tr;
 			}
 		}
+		lock_answers++;
+		lock_found = best != nullptr;
 		if (best) {
 			presenter_id = best->id;
 			lost_reported = false;

@@ -35,6 +35,9 @@ public:
 	float coast_time = 1.0f; // s. How long to keep predicting without a detection
 	int confirm_hits = 3;    // detections in a row before a person counts
 	bool manual = false;     // true: only the operator chooses the presenter, and the lock is never given away
+	// LOCKs answered so far, and whether the latest found somebody (for the head's pages: x70-v2.cpp)
+	int lock_answers = 0;
+	bool lock_found = false;
 
 	presenter_tracker() { reset(); }
 	void reset();

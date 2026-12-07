@@ -76,6 +76,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-telemetry.cpp src/x70-telemetry.cpp -o test-x70-telemetry
           ./test-x70-telemetry
+      - name: LOCK and Release (who is followed, the answer to each press, what every screen shows)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-follow-state.cpp src/presenter-tracker.cpp -o test-follow-state
+          ./test-follow-state
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"

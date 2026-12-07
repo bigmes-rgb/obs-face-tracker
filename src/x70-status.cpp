@@ -217,7 +217,7 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 				"press LOCK.");
 		break;
 	case st_nobody:
-		snprintf(h, sizeof h, "Nobody to follow yet");
+		snprintf(h, sizeof h, "Following nobody");
 		snprintf(d, sizeof d,
 			 "Put the yellow cross on him and press LOCK, or set \"Choosing the person\" to Automatic.");
 		break;

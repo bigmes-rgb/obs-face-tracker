@@ -372,9 +372,11 @@ inline void face_tracker_manager::stage_to_detector()
 							       : 0.0f; // background slides left = camera turns right
 				camera_vy = camera_speed_known ? -by : 0.0f;
 				std::string ev = presenter.take_event();
-				if (!ev.empty())
+				if (!ev.empty()) {
 					blog(LOG_INFO, "%s; detection takes about %d ms (of which body pose %d ms)",
 					     ev.c_str(), d->last_ms(), d->last_pose_ms());
+					presenter_said = ev;
+				}
 			}
 #endif
 		} else {

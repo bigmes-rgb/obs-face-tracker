@@ -7,6 +7,7 @@
 #include "plugin-macros.generated.h"
 #include "texture-object.h"
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -26,6 +27,7 @@
 #include "frame-worker.hpp"
 #include "x70-brain-host.hpp"
 #include "x70-telemetry.hpp"
+#include "follow-state.hpp"
 #include "x70-update.hpp"
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -81,6 +83,7 @@ public:
 };
 
 static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how);
+static void release_person(struct face_tracker_ptz *s, const char *how);
 static void x70_note(struct face_tracker_ptz *s, int who, const char *what, const std::string &detail);
 static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, bool report);
 
@@ -313,6 +316,11 @@ static void ftptz_update(void *data, obs_data_t *settings)
 	if (s->lock_request_seen >= 0 && lock_request != s->lock_request_seen)
 		lock_on_person_at_cross(s, "the phone page");
 	s->lock_request_seen = lock_request;
+	// ...and to follow nobody by changing this one
+	const long long release_request = obs_data_get_int(settings, "release_request");
+	if (s->release_request_seen >= 0 && release_request != s->release_request_seen)
+		release_person(s, "the phone page");
+	s->release_request_seen = release_request;
 	if (s->v2) {
 		x70v2_settings v;
 		v.feel = obs_data_get_string(settings, "x70_feel");
@@ -405,6 +413,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 
 static void cb_render_info(void *data, calldata_t *cd);
 static void cb_get_state(void *data, calldata_t *cd);
+static void cb_get_follow(void *data, calldata_t *cd);
 static void cb_get_x70_status(void *data, calldata_t *cd);
 static void cb_set_state(void *data, calldata_t *cd);
 static const char *ftptz_signals[] = {"void state_changed()", NULL};
@@ -488,6 +497,22 @@ static double x70_now()
 	return (double)os_gettime_ns() * 1e-9;
 }
 
+// ---- Who is followed, and the answer to LOCK and Release (follow-state.hpp). A press comes on OBS's UI thread (the
+// dock, the filter's window), the hotkey thread or the video thread (the phone page's setting); the looks are seen on
+// the video thread. The dock and the filter's window read packed (UI thread).
+struct x70_follow_host
+{
+	std::mutex m;
+	x70::follow_state fs;
+	std::atomic<int> packed{(int)x70::who_auto_none};
+	std::atomic<bool> person{false}; // the person detector is in use: LOCK and Release apply
+};
+
+static int x70_follow_packed(struct face_tracker_ptz *s)
+{
+	return s->follow ? s->follow->packed.load() : (int)x70::who_auto_none;
+}
+
 // ---- Telemetry on the plugin's side (x70-telemetry.hpp): what a person or OBS did, handed to the tracking for its
 // event log and the subtitles of OBS's recording, so that afterwards it is plain what was done on purpose (LOCK,
 // pause, a setting, the filter switched off, a scene cut) and what the tracker decided by itself.
@@ -549,7 +574,8 @@ static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, 
 		first = !s->tel->have_settings;
 		if (report && !first) {
 			// (asks to LOCK or calibrate are said as such; the calibration's text follows its numbers)
-			static const char *skip[] = {"lock_request", "calibrate_request", "x70_cal_msg", nullptr};
+			static const char *skip[] = {"lock_request", "release_request", "calibrate_request",
+						     "x70_cal_msg", nullptr};
 			for (const auto &kv : now) {
 				bool skipped = false;
 				for (int i = 0; skip[i]; i++)
@@ -787,6 +813,8 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->hotkey_lock = OBS_INVALID_HOTKEY_ID;
 	s->lock_request_seen = -1;
 	s->cal_request_seen = -1;
+	s->release_request_seen = -1;
+	s->follow = new x70_follow_host;
 	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
 	s->ui = new x70_ui_state;
 	s->tel = new x70_tel_host;
@@ -798,6 +826,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	proc_handler_add(ph, "void render_info()", cb_render_info, s);
 	proc_handler_add(ph, "void get_state()", cb_get_state, s);
 	proc_handler_add(ph, "void set_state()", cb_set_state, s);
+	proc_handler_add(ph, "void get_follow(out int follow, out bool can_lock)", cb_get_follow, s);
 	proc_handler_add(
 		ph,
 		"void get_x70_status(out string headline, out string detail, out string calibration, "
@@ -848,6 +877,8 @@ static void ftptz_destroy(void *data)
 	s->ui = nullptr;
 	delete s->tel;
 	s->tel = nullptr;
+	delete s->follow;
+	s->follow = nullptr;
 	video_scaler_destroy(s->scaler);
 	bfree(s->scaler_buffer);
 
@@ -878,24 +909,94 @@ static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
 		 std::string("LOCK on the person at the cross (") + how + ")" +
 			 (to_manual ? "; choosing the person is now Manual" : ""));
 	s->ftm->presenter.request_lock(x, y);
+	// its answer (LOCKED, or nobody there) comes after the next look: on the dock's status line, the filter's
+	// window and the head's pages
+	if (s->follow) {
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		s->follow->fs.lock_pressed(x70_now());
+		s->follow->packed = s->follow->fs.packed(x70_now());
+	}
+	if (s->ui)
+		s->ui->say("LOCK: taking the person nearest the yellow cross...", 2, x70_now(), 3.0);
 }
 
-static bool ftptz_lock_person(obs_properties_t *, obs_property_t *, void *data)
+// Operator: follow nobody until LOCK is pressed. With the person detector this also makes "Choosing the person" Manual:
+// in Automatic the biggest person would be taken again a second later, and the camera would not stop following at all
+// (it did so as "Reset" up to build 87). Pause is different: it keeps the person and only holds the camera.
+static void release_person(struct face_tracker_ptz *s, const char *how)
 {
-	lock_on_person_at_cross((struct face_tracker_ptz *)data, "the filter's window");
-	return false;
-}
-
-static bool ftptz_reset_tracking(obs_properties_t *, obs_property_t *, void *data)
-{
-	auto *s = (struct face_tracker_ptz *)data;
-	x70_note(s, x70::by_person, "reset", "Reset tracking");
+	const bool person = s->ftm->detector_engine == face_tracker_manager::engine_person;
+	bool to_manual = false;
+	if (person && !s->ftm->follow_manual) {
+		s->ftm->follow_manual = true;
+		to_manual = true;
+		obs_data_t *settings = obs_source_get_settings(s->context);
+		if (settings) {
+			obs_data_set_string(settings, "follow_mode", "manual");
+			x70_settings_note(s, settings, false);
+			obs_data_release(settings);
+		}
+		blog(LOG_INFO, "[face-tracker] Release: choosing the person is now Manual (nobody until LOCK)");
+	}
+	x70_note(s, x70::by_person, "release",
+		 std::string(person ? "Release: follow nobody (" : "Reset tracking (") + how + ")" +
+			 (to_manual ? "; choosing the person is now Manual" : ""));
+	if (person && s->follow) {
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		s->follow->fs.release_pressed(x70_now());
+	}
 
 	s->detect_err = f3(0, 0, 0);
 	s->filter_int = f3(0, 0, 0);
 	s->filter_lpf = f3(0, 0, 0);
 	s->ftm->reset_requested = true;
+}
 
+// Every tick (video thread): who is followed now, and a press's answer once the looks have answered it. The answer
+// goes to the dock's status line and the top of the filter's window; the filter's window is drawn again when who is
+// followed changed, so its "Now:" line and buttons are never out of date while it is open.
+static void x70_follow_tick(struct face_tracker_ptz *s)
+{
+	if (!s->follow)
+		return;
+	const bool person = s->ftm->detector_engine == face_tracker_manager::engine_person;
+	s->follow->person = person;
+	std::string said;
+	said.swap(s->ftm->presenter_said);
+	if (!person)
+		return;
+	const double now = x70_now();
+	std::string text;
+	int level = 0;
+	double secs = 0.0;
+	bool answered, refresh;
+	{
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		s->follow->fs.tick(now, s->ftm->follow_manual, s->ftm->presenter.state(), said);
+		answered = s->follow->fs.take_answer(text, level, secs);
+		refresh = s->follow->fs.refresh_due(now);
+		s->follow->packed = s->follow->fs.packed(now);
+	}
+	if (answered) {
+		if (s->ui)
+			s->ui->say(text, level, now, secs);
+		if (text.compare(0, 4, "LOCK") == 0) // (Release was answered and noted when it was pressed)
+			x70_note(s, x70::by_tracker, "lock-answer", text);
+		blog(level == 3 ? LOG_WARNING : LOG_INFO, "[face-tracker] %s", text.c_str());
+	}
+	if (refresh)
+		obs_source_update_properties(s->context);
+}
+
+static bool ftptz_lock_person(obs_properties_t *, obs_property_t *, void *data)
+{
+	lock_on_person_at_cross((struct face_tracker_ptz *)data, "the filter's window");
+	return true; // drawn again: "Now: LOCK pressed", then (when it took) "Now: LOCKED"
+}
+
+static bool ftptz_reset_tracking(obs_properties_t *, obs_property_t *, void *data)
+{
+	release_person((struct face_tracker_ptz *)data, "the filter's window");
 	return true;
 }
 
@@ -1072,6 +1173,16 @@ static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, ob
 	return true;
 }
 
+// "Automatic: if the person is lost" only matters in Automatic: hidden in Manual, where the camera waits for the person
+// locked on.
+static bool follow_mode_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
+{
+	obs_property_t *p = obs_properties_get(props, "lock_hold");
+	if (p)
+		obs_property_set_visible(p, strcmp(obs_data_get_string(settings, "follow_mode"), "manual") != 0);
+	return true;
+}
+
 // Button: calibrate the camera with the X70 head (protocol 2). The head makes the scripted moves on the next ticks.
 static bool ftptz_calibrate_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
@@ -1086,11 +1197,6 @@ static obs_properties_t *ftptz_properties(void *data)
 	obs_properties_t *props;
 	props = obs_properties_create();
 	obs_properties_set_param(props, s, NULL);
-
-	obs_properties_add_button(props, "ftptz_lock_person",
-				  obs_module_text("LOCK on the person nearest the yellow cross"), ftptz_lock_person);
-	obs_properties_add_button(props, "ftptz_reset_tracking", obs_module_text("Release: stop following"),
-				  ftptz_reset_tracking);
 
 	// ---- 0. X70 head with protocol 2: what it is doing, calibration, and the few choices that are a matter of taste.
 	// Everything technical (speeds, gains, delays, the camera's degrees per pixel) is measured or worked out.
@@ -1130,19 +1236,60 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_properties_add_group(props, "g_x70", obs_module_text("0. X70 head"), OBS_GROUP_NORMAL, pp);
 	}
 
-	// ---- 1. Who to follow
+	// ---- 1. Who to follow: who it is right now, the two buttons that change it, then how the person is chosen. LOCK
+	// and Release sit here, next to what they change (they used to float above all the groups). The dock, the
+	// hotkeys and the head's phone page have the same two, and every one of them answers on the "Now:" line.
 	{
 		obs_properties_t *pp = obs_properties_create();
 		obs_property_t *p;
+		const bool person = s->ftm->detector_engine == face_tracker_manager::engine_person;
+		const int f = x70_follow_packed(s);
+		int lvl = 0;
+		std::string now_line;
+		if (s->follow) { // a problem answer to a press (LOCK found nobody) shows here, in red, while it lasts
+			std::lock_guard<std::mutex> lk(s->follow->m);
+			now_line = s->follow->fs.warning(x70_now());
+		}
+		if (now_line.empty())
+			now_line = x70::follow_state::now_words(f, lvl);
+		else
+			lvl = 3;
+		p = obs_properties_add_text(pp, "follow_now", now_line.c_str(), OBS_TEXT_INFO);
+		obs_property_text_set_info_type(p, lvl >= 3   ? OBS_TEXT_INFO_ERROR
+						   : lvl >= 2 ? OBS_TEXT_INFO_WARNING
+							      : OBS_TEXT_INFO_NORMAL);
+		obs_property_set_visible(p, person);
+		p = obs_properties_add_button(pp, "ftptz_lock_person",
+					      obs_module_text("LOCK on the person at the yellow cross"),
+					      ftptz_lock_person);
+		set_help(p,
+			 obs_module_text("Aim the camera so the person is on the yellow cross, then press. The camera "
+					 "follows that person and only that person (Choosing the person becomes "
+					 "Manual); if they leave the picture it waits for them. The line above says "
+					 "LOCKED once it took, the green brackets in the preview flash, and the dock's "
+					 "LOCK button lights green. The same as the dock's LOCK, the hotkey and the "
+					 "head's phone page."));
+		obs_property_set_visible(p, person);
+		p = obs_properties_add_button(pp, "ftptz_reset_tracking",
+					      person ? obs_module_text("Release: follow nobody")
+						     : obs_module_text("Reset tracking"),
+					      ftptz_reset_tracking);
+		set_help(p,
+			 obs_module_text("Stops following anyone: the camera holds where it is until LOCK is pressed "
+					 "(Choosing the person becomes Manual, or Automatic would take the biggest "
+					 "person again a second later). Greyed while nobody is followed. To hold the "
+					 "camera for a moment but keep the person, use Pause in the dock instead."));
+		obs_property_set_enabled(p, !person || (f & 15) != x70::who_released || (f & 32));
 		p = obs_properties_add_list(pp, "follow_mode", obs_module_text("Choosing the person"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(p, obs_module_text("Automatic: the biggest person on stage"), "auto");
 		obs_property_list_add_string(p, obs_module_text("Manual: only the person I lock on"), "manual");
-		set_help(p,
-			 obs_module_text("Manual: aim the camera so the person is on the yellow cross and press LOCK "
-					 "(button above, hotkey, or the head's phone page). The camera stays with that "
-					 "person. If they leave the picture it waits for them and never picks somebody "
-					 "else by itself. Pressing LOCK always switches this to Manual."));
+		set_help(p, obs_module_text(
+				    "Manual: aim the camera so the person is on the yellow cross and press LOCK "
+				    "(button above, the dock, the hotkey, or the head's phone page). The camera stays "
+				    "with that person. If they leave the picture it waits for them and never picks "
+				    "somebody else by itself. LOCK and Release always switch this to Manual."));
+		obs_property_set_modified_callback(p, follow_mode_modified);
 		p = obs_properties_add_list(pp, "lock_hold", obs_module_text("Automatic: if the person is lost"),
 					    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_FLOAT);
 		obs_property_list_add_float(p, obs_module_text("Wait 5 seconds, then follow somebody else"), 5.0);
@@ -1532,6 +1679,7 @@ static void ftptz_get_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, "zone_anticipation", 1.0);
 	obs_data_set_default_double(settings, "zone_strength", 1.0);
 	obs_data_set_default_int(settings, "lock_request", 0);
+	obs_data_set_default_int(settings, "release_request", 0);
 	obs_data_set_default_string(settings, "x70_feel", "normal");
 	obs_data_set_default_string(settings, "x70_tilt", "calm");
 	obs_data_set_default_bool(settings, "x70_session_log", true);
@@ -1711,7 +1859,7 @@ static void hotkey_cb_reset(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, 
 	UNUSED_PARAMETER(id);
 	UNUSED_PARAMETER(hotkey);
 	if (pressed)
-		ftptz_reset_tracking(NULL, NULL, data);
+		release_person((struct face_tracker_ptz *)data, "hotkey");
 }
 
 static void hotkey_cb_lock(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed)
@@ -1743,7 +1891,8 @@ static void register_hotkeys(struct face_tracker_ptz *s, obs_source_t *target)
 
 	if (s->hotkey_reset == OBS_INVALID_HOTKEY_ID) {
 		s->hotkey_reset = obs_hotkey_register_source(
-			target, "face-tracker.reset", obs_module_text("Reset Face Tracker PTZ"), hotkey_cb_reset, s);
+			target, "face-tracker.reset",
+			obs_module_text("Face Tracker PTZ: Release (follow nobody until LOCK)"), hotkey_cb_reset, s);
 	}
 }
 
@@ -2465,6 +2614,7 @@ static void ftptz_tick(void *data, float second)
 		}
 	}
 	s->ftm->tick(second);
+	x70_follow_tick(s);
 
 	obs_source_t *target = obs_filter_get_target(s->context);
 	if (!target)
@@ -2762,7 +2912,8 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 		ov_frame(rx0, ry0, rx1, ry1, 0.35f * t);
 	}
 
-	// him: corner brackets in the state's colour
+	// him: corner brackets in the state's colour. Locked on by the operator (LOCK, Manual): a thin full outline as well,
+	// so the person you chose looks different from Automatic's pick; for 1.5 s after a LOCK took, both drawn bold.
 	if (have) {
 		uint32_t col = OV_GOOD;
 		if (st.id == x70::st_coasting || st.level == x70::status_level::attention)
@@ -2772,7 +2923,11 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 		if (st.level == x70::status_level::problem)
 			col = OV_BAD;
 		ov_color(effect, col);
-		ov_brackets(px0, py0, px1, py1, t);
+		const int f = x70_follow_packed(s);
+		const bool just_locked = (f & 64) != 0;
+		ov_brackets(px0, py0, px1, py1, just_locked ? 2.0f * t : t);
+		if ((f & 15) == x70::who_locked)
+			ov_frame(px0, py0, px1, py1, just_locked ? 0.7f * t : 0.25f * t);
 	}
 
 	// the camera's movement: a blue arrow from the framing point, longer the faster it turns
@@ -2953,6 +3108,15 @@ static void cb_get_state(void *data, calldata_t *cd)
 	calldata_set_bool(cd, "paused", s->is_paused);
 }
 
+// For the dock's LOCK, Release and Pause buttons (UI thread): who is followed (follow-state.hpp, packed), and whether
+// LOCK applies (the person detector is in use).
+static void cb_get_follow(void *data, calldata_t *cd)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	calldata_set_int(cd, "follow", x70_follow_packed(s));
+	calldata_set_bool(cd, "can_lock", s->follow && s->follow->person.load());
+}
+
 // For the Face Tracker dock (UI thread): what the tracking is doing, in plain English (x70-status.hpp).
 static void cb_get_x70_status(void *data, calldata_t *cd)
 {
@@ -3006,7 +3170,11 @@ static void cb_set_state(void *data, calldata_t *cd)
 	bool reset = false;
 	calldata_get_bool(cd, "reset", &reset);
 	if (reset)
-		ftptz_reset_tracking(NULL, NULL, s);
+		release_person(s, "dock");
+	bool lock = false;
+	calldata_get_bool(cd, "lock", &lock);
+	if (lock)
+		lock_on_person_at_cross(s, "dock");
 
 	// the dock's Calibrate and Record buttons
 	bool calibrate = false;

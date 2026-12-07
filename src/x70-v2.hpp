@@ -105,6 +105,9 @@ private:
 	int last_flags = 15;
 	bool have_flags = false;
 	double lost_since = -1.0;
+	int lock_answers_seen = 0;      // the presenter tracker's LOCK answers already seen
+	double lock_answer_t = -1.0;    // when the latest was answered
+	bool lock_answer_found = false; // ...and whether it found somebody
 	void update_status(double now, ptz_backend *dev, presenter_tracker &pt, bool paused, const x70v2_extra &extra);
 
 	// the picture against the head: background shift of each analysed picture (last 20 s)

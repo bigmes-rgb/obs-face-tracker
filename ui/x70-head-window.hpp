@@ -1,0 +1,28 @@
+#pragma once
+// The X70 Head window: everything the head's own phone page offers (driving, presets, movement, the guided setup,
+// calibration, updates of the head and the joystick box, Wi-Fi, logs), inside OBS and in its own look. Opened from
+// the Face Tracker dock (the head line, its button) and from Tools > X70 Head. One window; it talks to the head the
+// selected filter drives, through x70head::link (src/x70-head-link.hpp), so OBS never waits for the head.
+
+#include <functional>
+#include <string>
+
+class QWidget;
+
+// What only OBS knows. Each may be empty (the render test fills a few).
+struct x70_head_hooks
+{
+	std::function<std::string()> address;         // the head's address from the selected filter ("" none)
+	std::function<void()> open_tracking_settings; // the Face Tracker filter's own window
+	std::function<std::string()> tracking_line;   // "Tracking build 31, the newest" (the plugin's tracking core)
+	std::function<void()> update_tracking;        // fetch the newest tracking core now
+	std::function<bool()> tracking_busy;          // ... while it runs
+	std::function<bool()> live; // OBS is streaming or recording: ask before anything that stops the head
+};
+
+// page: x70head::page (-1 keeps the one shown last)
+void x70_head_window_open(QWidget *parent, const x70_head_hooks &hooks, int page = -1);
+// The window itself, for the render test (nullptr until opened).
+QWidget *x70_head_window();
+// OBS closes: the window goes, and the stick stops.
+void x70_head_window_close();

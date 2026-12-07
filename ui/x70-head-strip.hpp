@@ -11,6 +11,7 @@
 #include "tip-text.hpp"
 
 #include <QFontMetrics>
+#include <QDateTime>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -104,18 +105,33 @@ public:
 		fixRow->hide();
 		v->addWidget(fixRow);
 		QObject::connect(fixButton, &QPushButton::clicked, [this]() {
-			if (flip && fix_axis >= 0)
-				flip(fix_axis);
+			if (!flip || fix_axis < 0 || sent_axis >= 0)
+				return;
+			// the head toggles: sent once, and the row waits for the head to say it is flipped (a second
+			// click would turn it back the wrong way)
+			sent_axis = fix_axis;
+			sent_inv = last_inv[fix_axis];
+			sent_ms = QDateTime::currentMSecsSinceEpoch();
+			flip(fix_axis);
+			fixButton->setEnabled(false);
+			fixButton->setText("Flipping...");
 		});
 	}
 
 	// s: the head's status; reversed: what the tracker saw (bit 0 pan, bit 1 tilt); updating: the head is being
 	// updated (the words say how far).
-	void show_head(const x70head::status &s, int reversed, const QString &updating = QString())
+	// finding: what the dock's head finder is doing ("looking for it on the network..."), shown while the head is not
+	// there (and "found it at its new address" for a moment after)
+	void show_head(const x70head::status &s, int reversed, const QString &updating = QString(),
+		       const QString &finding = QString())
 	{
 		int lvl;
 		QString words;
-		if (!s.valid) {
+		const bool there = s.valid && s.answering && s.online;
+		if (!finding.isEmpty() && !there) {
+			lvl = finding.endsWith("...") ? 2 : 3;
+			words = "Head: " + finding;
+		} else if (!s.valid) {
 			lvl = s.error.empty() ? 0 : 3;
 			words = s.error.empty() ? "Head: connecting..." : "Head: not reachable";
 		} else if (!s.answering || !s.online) {
@@ -132,6 +148,8 @@ public:
 					.arg(s.jon ? QString::number(s.jfw) : QString("off"));
 			if (!s.on)
 				words = "Head: motors off";
+			else if (!finding.isEmpty())
+				words = "Head: " + finding; // (found it at its new address)
 		}
 		set_line(lvl, words);
 		QString tip = words;
@@ -147,8 +165,8 @@ public:
 		const auto al = x70head::alerts(s);
 		if (!al.empty() && updating.isEmpty()) {
 			const auto &a = al.front();
-			static const char *short_words[x70head::pg_count] = {"", "",       "",         "Setup",
-									     "", "Update", "Password", "Motors"};
+			static const char *short_words[x70head::pg_count] = {
+				"", "", "", "Setup", "", "Update", "Password", "Motors", "Motors"};
 			QString t = short_words[a.go >= 0 && a.go < x70head::pg_count ? a.go : 0];
 			if (a.go == x70head::pg_setup)
 				t = QString("Setup %1/6").arg(s.setup_done());
@@ -192,13 +210,38 @@ public:
 
 		// the reversed direction
 		fix_axis = (reversed & 2) ? 1 : ((reversed & 1) ? 0 : -1);
+		if (s.valid) {
+			last_inv[0] = s.inv[0];
+			last_inv[1] = s.inv[1];
+		}
+		if (sent_axis >= 0) {
+			const bool flipped = s.valid && s.inv[sent_axis] != sent_inv;
+			const bool seen_right = !(reversed & (1 << sent_axis));
+			const qint64 ms = QDateTime::currentMSecsSinceEpoch() - sent_ms;
+			if (seen_right || (!flipped && ms > 10000)) {
+				sent_axis =
+					-1; // the tracker saw it right (or the head never flipped: the button again)
+			} else {
+				fixText->setText(
+					flipped ? QString("%1 flipped on the head. The tracker checks it on the next "
+							  "movement.")
+							  .arg(sent_axis ? "Tilt" : "Pan")
+						: QString("Flipping %1 on the head...").arg(sent_axis ? "tilt" : "pan"));
+				fixButton->setVisible(!flipped);
+				fixButton->setEnabled(false);
+				fixRow->show();
+				return;
+			}
+		}
+		fixButton->setVisible(true);
+		fixButton->setEnabled(true);
 		if (fix_axis >= 0 && s.valid) {
 			fixText->setText(fix_axis ? "Tilt turns the wrong way: the tracker holds tilt still."
 						  : "Pan turns the wrong way round.");
 			fixButton->setText(fix_axis ? "Flip up / down" : "Flip left / right");
 			fixButton->setToolTip(wrapped_tip(
 				QString("Turns round %1 on the head (as Calibration, Flip %2 does). Then try the joystick box: "
-					"if it now goes the wrong way, flip it in the X70 Head window, Calibration, Joystick "
+					"if it now goes the wrong way, flip it in the X70 Head window, Setup, Fine-tuning, Joystick "
 					"box only.")
 					.arg(fix_axis ? "tilt" : "pan", fix_axis ? "up / down" : "left / right")));
 			fixRow->show();
@@ -222,6 +265,8 @@ private:
 	QFrame *fixRow;
 	QString full_line;
 	int shown_lvl = -1, tag_lvl = -1, tag_page = -1, fix_axis = -1;
+	int sent_axis = -1, sent_inv = 0, last_inv[2] = {0, 0}; // a flip sent, and the head's direction then
+	qint64 sent_ms = 0;
 
 	static const char *fg(int l)
 	{

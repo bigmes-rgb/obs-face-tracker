@@ -117,6 +117,7 @@ if (WITH_DOCK)
 		ui/face-tracker-widget.cpp
 		ui/x70-head-window.cpp
 		src/x70-head-link.cpp
+		src/x70-head-find.cpp
 		src/x70-head-view.cpp
 	)
 endif()

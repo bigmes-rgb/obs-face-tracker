@@ -84,11 +84,17 @@ inline QString style_sheet()
 		"QWidget#x70hw QPushButton[kind=\"ghost\"]:hover{color:@tx;background:@s2}"
 		"QWidget#x70hw QPushButton[kind=\"link\"]{background:transparent;border:none;color:@aim;padding:2px 0}"
 		"QWidget#x70hw QPushButton[kind=\"link\"]:hover{color:#8fdaff}"
+		"QWidget#x70hw QPushButton[kind=\"link\"]:disabled,QWidget#x70hw QPushButton[kind=\"ghost\"]:disabled"
+		"{color:#4a5563;background:transparent;border-color:transparent}"
+		"QWidget#x70hw QPushButton[kind=\"fold\"]{background:transparent;border:none;border-top:1px solid @ln;"
+		"border-radius:0;text-align:left;padding:16px 2px 6px 2px;font-size:15px;font-weight:600;color:@tx}"
+		"QWidget#x70hw QPushButton[kind=\"fold\"]:hover{color:@ac;background:transparent}"
 		"QWidget#x70hw QPushButton[seg=\"1\"]{border-radius:0;border-left-width:0}"
 		"QWidget#x70hw QPushButton[seg=\"first\"]{border-top-right-radius:0;border-bottom-right-radius:0}"
 		"QWidget#x70hw QPushButton[seg=\"last\"]{border-top-left-radius:0;border-bottom-left-radius:0;"
 		"border-left-width:0}"
 		"QWidget#x70hw QPushButton[on=\"1\"]{background:#3a2c14;border-color:@ac;color:@ac;font-weight:600}"
+		"QWidget#x70hw QPushButton[on=\"1\"]:disabled{background:#23262c;border-color:#4a5464;color:#7d8794}"
 		"QWidget#x70hw QLineEdit,QWidget#x70hw QDoubleSpinBox{background:@bg;border:1px solid @ln;"
 		"border-radius:8px;padding:6px 8px;color:@tx;selection-background-color:#2d5d78}"
 		"QWidget#x70hw QLineEdit:focus,QWidget#x70hw QDoubleSpinBox:focus{border-color:@aim}"
@@ -97,10 +103,17 @@ inline QString style_sheet()
 		"QWidget#x70hw QSlider::sub-page:horizontal{background:@ac;border-radius:3px}"
 		"QWidget#x70hw QSlider::handle:horizontal{width:18px;height:18px;margin:-6px 0;border-radius:9px;"
 		"background:@tx}"
+		"QWidget#x70hw QSlider::sub-page:horizontal:disabled{background:#4a4030}"
+		"QWidget#x70hw QSlider::handle:horizontal:disabled{background:#5b6573}"
+		"QWidget#x70hw QDoubleSpinBox:disabled{color:#5b6573;background:#12151b;border-color:#20252e}"
+		"QWidget#x70hw QLabel:disabled{color:#5b6573}"
 		"QWidget#x70hw QScrollArea{border:none;background:transparent}"
 		"QWidget#x70hw QScrollArea>QWidget>QWidget{background:transparent}"
-		"QWidget#x70hw QScrollBar:vertical{width:10px;background:transparent;margin:2px}"
-		"QWidget#x70hw QScrollBar::handle:vertical{background:@ln;border-radius:4px;min-height:30px}"
+		"QWidget#x70hw QScrollBar:vertical{width:12px;background:#12151b;margin:0;border-left:1px solid #181c23}"
+		"QWidget#x70hw QScrollBar::handle:vertical{background:#4a5464;border-radius:4px;min-height:36px;"
+		"margin:2px 2px}"
+		"QWidget#x70hw QScrollBar::handle:vertical:hover{background:#6b7789}"
+		"QWidget#x70hw QScrollBar::handle:vertical:pressed{background:@ac}"
 		"QWidget#x70hw QScrollBar::add-line,QWidget#x70hw QScrollBar::sub-line{height:0;width:0}"
 		"QWidget#x70hw QScrollBar::add-page,QWidget#x70hw QScrollBar::sub-page{background:transparent}"
 		"QWidget#x70hw QListWidget#nav{background:#12151b;border:none;border-right:1px solid @ln;"
@@ -108,11 +121,18 @@ inline QString style_sheet()
 		"QWidget#x70hw QListWidget#nav::item{padding:8px 10px;border-radius:8px;color:#aeb6c2;margin:1px 0}"
 		"QWidget#x70hw QListWidget#nav::item:selected{background:@s2;color:@tx}"
 		"QWidget#x70hw QListWidget#nav::item:hover:!selected{background:#171b22}"
+		"QWidget#x70hw QListWidget#nav::item:disabled{color:#4a5563;background:transparent}"
 		"QWidget#x70hw QPlainTextEdit{background:#0b0d11;border:1px solid @ln;border-radius:8px;"
 		"color:#cfd6df;padding:6px}"
 		"QWidget#x70hw QProgressBar{background:@ln;border:none;border-radius:3px;max-height:6px;min-height:6px}"
 		"QWidget#x70hw QProgressBar::chunk{background:@ac;border-radius:3px}"
 		"QWidget#x70hw QCheckBox{color:@tx;spacing:8px}"
+		"QWidget#x70hw QCheckBox::indicator{width:16px;height:16px;border:1px solid #3a4452;border-radius:4px;"
+		"background:@bg}"
+		"QWidget#x70hw QCheckBox::indicator:hover{border-color:@aim}"
+		"QWidget#x70hw QCheckBox::indicator:checked{background:@ac;border:4px solid #3a2c14;"
+		"outline:none}"
+		"QWidget#x70hw QCheckBox:disabled{color:#5b6573}"
 		"QWidget#x70hw QToolTip{background:@s2;color:@tx;border:1px solid @ln;padding:6px}");
 	const char *tok[][2] = {{"@bg", BG}, {"@s1", S1}, {"@s2", S2}, {"@s3", S3},   {"@ln", LN},
 				{"@tx", TX}, {"@dm", DM}, {"@ac", AC}, {"@bad", BAD}, {"@aim", AIM}};
@@ -497,7 +517,12 @@ public:
 		for (QLabel *l : {head, body, extra})
 			l->setAttribute(Qt::WA_TransparentForMouseEvents);
 		setMinimumHeight(96);
+		// as wide as the row gives it (the words wrap): never wider than the window, at its smallest size too
+		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 	}
+	QSize minimumSizeHint() const override { return QSize(140, 96); }
+	bool hasHeightForWidth() const override { return true; }
+	int heightForWidth(int w) const override { return std::max(96, layout()->totalHeightForWidth(w)); }
 	void set(bool chosen_now, const QString &more, const QString &title = QString())
 	{
 		chosen = chosen_now;
@@ -605,9 +630,10 @@ protected:
 		const double kr = r.width() * 0.17, travel = r.width() / 2.0 - kr - 6.0;
 		const QPointF k(c.x() + x * travel, c.y() - y * travel);
 		QRadialGradient g(k + QPointF(-kr * 0.3, -kr * 0.4), kr * 1.3);
-		g.setColorAt(0.0, QColor("#ffd08a"));
-		g.setColorAt(0.55, QColor(AC));
-		g.setColorAt(1.0, QColor("#b87416"));
+		const bool live = isEnabled(); // grey while the head is not answering
+		g.setColorAt(0.0, QColor(live ? "#ffd08a" : "#7d8794"));
+		g.setColorAt(0.55, QColor(live ? AC : "#4a5464"));
+		g.setColorAt(1.0, QColor(live ? "#b87416" : "#2c333d"));
 		p.setBrush(QColor(0, 0, 0, 90));
 		p.drawEllipse(k + QPointF(0, 4), kr, kr);
 		p.setBrush(g);

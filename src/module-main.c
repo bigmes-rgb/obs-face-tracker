@@ -61,11 +61,15 @@ bool obs_module_load(void)
 }
 
 void x70_update_shutdown(void);
+#ifdef WITH_DOCK
+void x70_head_links_shutdown(void);
+#endif
 
 void obs_module_unload()
 {
 	x70_update_shutdown();
 #ifdef WITH_DOCK
 	ft_docks_release();
+	x70_head_links_shutdown();
 #endif // WITH_DOCK
 }

@@ -48,8 +48,26 @@ int main(int argc, char **argv)
 	hk.tracking_busy = []() { return false; };
 	hk.live = []() { return false; };
 	hk.open_tracking_settings = []() {};
-	static const char *names[] = {"overview",    "drive",    "movement", "setup",
-				      "calibration", "software", "network",  "diagnostics"};
+	// every place a link can lead to (the four pages, and the sections inside them)
+	static const char *names[] = {"control",     "control-presets", "setup-feel", "setup",
+				      "setup-fine",  "updates",         "system-wifi", "system-report",
+				      "system-motors"};
+	hk.calibration = [](int &progress, bool &busy) {
+		progress = -1;
+		busy = false;
+		return std::string("Picture 62.0\xc2\xb0 wide \xc2\xb7 video delay 180 ms \xc2\xb7 gear play 0.30\xc2\xb0 "
+				   "(measured by the button)");
+	};
+	hk.calibrate = []() {};
+	hk.finding = []() { return std::string(); };
+	hk.find_head = []() {};
+	if (argc > 4) { // a size: "860x560"
+		int ww = 0, hh = 0;
+		if (sscanf(argv[4], "%dx%d", &ww, &hh) == 2) {
+			x70_head_window_open(nullptr, hk, 0);
+			x70_head_window()->resize(ww, hh);
+		}
+	}
 	x70_head_window_open(nullptr, hk, 0);
 	QWidget *w = x70_head_window();
 	wait_ms(1500);
@@ -97,6 +115,14 @@ int main(int argc, char **argv)
 			(void)c;
 		press(w, "Change it");
 		shot("network-from-alert");
+	} else if (mode == "offline") { // the head went away after answering: last values, greyed, and the banner
+		printf("stop the head now\n");
+		fflush(stdout);
+		wait_ms(15000);
+		x70_head_window_open(nullptr, hk, x70head::pg_overview);
+		shot("offline-control");
+		x70_head_window_open(nullptr, hk, x70head::pg_movement);
+		shot("offline-setup");
 	}
 	printf("saved %d pages\n", saved);
 	x70_head_window_close();

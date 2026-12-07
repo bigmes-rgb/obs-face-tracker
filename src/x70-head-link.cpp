@@ -1,5 +1,6 @@
 #include "x70-head-link.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -34,7 +35,7 @@ static void set_nonblocking(sock_t s, bool on)
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 typedef int sock_t;
@@ -415,12 +416,18 @@ static void net_init()
 // waits until s is ready to write (connected) or read; false on timeout
 static bool wait_for(sock_t s, bool write, int ms)
 {
+#ifdef _WIN32
 	fd_set fs;
 	FD_ZERO(&fs);
 	FD_SET(s, &fs);
 	timeval tv{ms / 1000, (ms % 1000) * 1000};
 	int r = select((int)s + 1, write ? nullptr : &fs, write ? &fs : nullptr, nullptr, &tv);
 	return r > 0;
+#else
+	// poll, not select: in a process as big as OBS a socket's number can pass select's limit of 1024
+	pollfd p{s, (short)(write ? POLLOUT : POLLIN), 0};
+	return poll(&p, 1, ms) > 0;
+#endif
 }
 
 int http(const std::string &address, const std::string &method, const std::string &path, const std::string &form,
@@ -570,11 +577,27 @@ void link::watch(int l)
 		cv.notify_all();
 }
 
+// a request that starts the camera moving: a preset recalled (/p?n=2, nothing else), or a place to drive to (/go)
+static bool is_move(const std::string &p)
+{
+	if (p.compare(0, 3, "/go") == 0)
+		return true;
+	return p.compare(0, 3, "/p?") == 0 && p.find("save") == std::string::npos &&
+	       p.find("clear") == std::string::npos && p.find("name") == std::string::npos;
+}
+
 void link::cmd(const std::string &path)
 {
 	{
 		std::lock_guard<std::mutex> lk(m);
-		cmds.push_back(path);
+		if (path == "/stop" || path.compare(0, 6, "/stop?") == 0) {
+			// STOP before anything else waiting, and the moves still waiting are dropped: nothing starts after it
+			cmds.erase(std::remove_if(cmds.begin(), cmds.end(), is_move), cmds.end());
+			cmds.push_front(path);
+			sx = sy = 0.0f;
+		} else {
+			cmds.push_back(path);
+		}
 		watched_until = std::max(watched_until, now_s() + 20.0);
 	}
 	cv.notify_all();
@@ -719,6 +742,72 @@ void link::run()
 	}
 }
 
+// A link let go is ended on a thread of its own, never where it was let go (OBS's UI thread): its thread can be inside
+// a request for seconds (an address where nothing answers, a name nobody knows), and waiting for it there froze OBS.
+// Made once and never destroyed: nothing waits for a thread while the plugin's library is being unloaded.
+namespace {
+struct reaper_s
+{
+	std::mutex m;
+	std::condition_variable cv;
+	std::deque<link *> q;
+	std::thread th;
+	bool closed = false;
+};
+reaper_s &reaper()
+{
+	static reaper_s *r = new reaper_s;
+	return *r;
+}
+}
+
+static void retire(link *l)
+{
+	l->stop();
+	reaper_s &r = reaper();
+	{
+		std::lock_guard<std::mutex> lk(r.m);
+		if (!r.closed) {
+			if (!r.th.joinable())
+				r.th = std::thread([&r] {
+					std::unique_lock<std::mutex> lk2(r.m);
+					for (;;) {
+						r.cv.wait(lk2, [&r] { return !r.q.empty() || r.closed; });
+						if (r.q.empty())
+							return;
+						link *x = r.q.front();
+						r.q.pop_front();
+						lk2.unlock();
+						delete x;
+						lk2.lock();
+					}
+				});
+			r.q.push_back(l);
+			r.cv.notify_all();
+			return;
+		}
+	}
+	delete l; // OBS is closing: here
+}
+
+void shutdown()
+{
+	reaper_s &r = reaper();
+	{
+		std::lock_guard<std::mutex> lk(r.m);
+		r.closed = true;
+	}
+	r.cv.notify_all();
+	if (r.th.joinable())
+		r.th.join();
+}
+
+void link::stop()
+{
+	quit = true;
+	cv.notify_all();
+}
+
 std::shared_ptr<link> get(const std::string &address)
 {
 	if (address.empty())
@@ -729,10 +818,15 @@ std::shared_ptr<link> get(const std::string &address)
 	auto &w = links[address];
 	auto l = w.lock();
 	if (!l) {
-		l = std::make_shared<link>(address);
+		l = std::shared_ptr<link>(new link(address), retire);
 		w = l;
 	}
 	return l;
 }
 
 } // namespace x70head
+
+extern "C" void x70_head_links_shutdown(void)
+{
+	x70head::shutdown();
+}

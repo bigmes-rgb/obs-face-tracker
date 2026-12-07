@@ -616,7 +616,7 @@ static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, 
 		if (report && !first) {
 			// (asks to LOCK or calibrate are said as such; the calibration's text follows its numbers)
 			static const char *skip[] = {"lock_request", "release_request", "calibrate_request",
-						     "x70_cal_msg", nullptr};
+						     "x70_cal_msg",  "x70_head_seen",   nullptr};
 			for (const auto &kv : now) {
 				bool skipped = false;
 				for (int i = 0; skip[i]; i++)

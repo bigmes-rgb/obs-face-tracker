@@ -20,11 +20,13 @@
 #include <QPointer>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyledItemDelegate>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <cmath>
 #include <memory>
@@ -91,7 +93,10 @@ public:
 		input->setText(value);
 		input->setPlaceholderText(placeholder);
 		while (QLayoutItem *it = buttons->takeAt(0)) {
-			delete it->widget();
+			if (QWidget *x = it->widget()) { // (later: this may be the button whose click asks again)
+				x->hide();
+				x->deleteLater();
+			}
 			delete it;
 		}
 		buttons->addStretch(1);
@@ -195,13 +200,14 @@ public:
 		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		setContextMenuPolicy(Qt::NoContextMenu);
 	}
-	void set(bool saved_, const QString &name_, bool here_)
+	void set(bool saved_, const QString &name_, bool here_, bool going_ = false)
 	{
-		if (saved_ == saved && name_ == name && here_ == here)
+		if (saved_ == saved && name_ == name && here_ == here && going_ == going)
 			return;
 		saved = saved_;
 		name = name_;
 		here = here_;
+		going = going_;
 		setToolTip(saved ? "Click to aim here. The \xe2\x8b\xaf corner (or a right-click) renames, replaces or "
 				   "deletes it."
 				 : "Empty: click to save where the camera points now.");
@@ -233,6 +239,15 @@ protected:
 		p.setFont(f);
 		p.setPen(QColor(saved ? AC : "#5b6573"));
 		p.drawText(QRectF(12, 9, 40, 16), Qt::AlignLeft | Qt::AlignVCenter, QString::number(n + 1));
+		if (saved && (here || going)) {
+			QFont sf = font();
+			sf.setPixelSize(11);
+			sf.setBold(true);
+			p.setFont(sf);
+			p.setPen(QColor(here ? AC : AIM));
+			p.drawText(QRectF(30, 9, width() - 66, 16), Qt::AlignLeft | Qt::AlignVCenter,
+				   here ? QString("HERE") : QString("GOING..."));
+		}
 		QFont nf = font();
 		nf.setPixelSize(14);
 		nf.setBold(saved);
@@ -276,11 +291,40 @@ protected:
 
 private:
 	int n;
-	bool saved = false, here = false;
+	bool saved = false, here = false, going = false;
 	QString name;
 };
 
 // ---------------- a slider with its value, as on the head's page ----------------
+// A slider and a number box that the mouse wheel goes past (the page scrolls) unless someone has clicked into it:
+// scrolling down the page over a slider used to change the head's settings.
+class CalmSlider : public QSlider {
+public:
+	CalmSlider(Qt::Orientation o, QWidget *parent) : QSlider(o, parent) { setFocusPolicy(Qt::StrongFocus); }
+
+protected:
+	void wheelEvent(QWheelEvent *e) override
+	{
+		if (hasFocus())
+			QSlider::wheelEvent(e);
+		else
+			e->ignore();
+	}
+};
+class CalmSpin : public QDoubleSpinBox {
+public:
+	explicit CalmSpin(QWidget *parent) : QDoubleSpinBox(parent) { setFocusPolicy(Qt::StrongFocus); }
+
+protected:
+	void wheelEvent(QWheelEvent *e) override
+	{
+		if (hasFocus())
+			QDoubleSpinBox::wheelEvent(e);
+		else
+			e->ignore();
+	}
+};
+
 class ValueSlider : public QWidget {
 public:
 	ValueSlider(const QString &title, const QString &note, double lo, double hi, double step_, QWidget *parent)
@@ -297,7 +341,7 @@ public:
 		top->addStretch(1);
 		top->addWidget(value);
 		v->addLayout(top);
-		slider = new QSlider(Qt::Horizontal, this);
+		slider = new CalmSlider(Qt::Horizontal, this);
 		slider->setRange(0, (int)std::lround((hi - lo) / step));
 		slider->setCursor(Qt::PointingHandCursor);
 		v->addWidget(slider);
@@ -386,6 +430,27 @@ static QWidget *hbox(QWidget *parent, std::initializer_list<QWidget *> ws, int s
 }
 
 // ======================================================================================================
+// Four pages, in the order they are needed: Control (during a service), Setup (once, and after a change), Updates,
+// System (health, motors, network, the head's own report). The head page's old sections (x70head::page: alerts, the
+// dock's tags and the health lines link to them) are places inside these.
+enum { np_control = 0, np_setup, np_updates, np_system, np_count };
+static int page_of(int pg)
+{
+	switch (pg) {
+	case h::pg_overview:
+	case h::pg_drive:
+		return np_control;
+	case h::pg_movement:
+	case h::pg_setup:
+	case h::pg_calibration:
+		return np_setup;
+	case h::pg_software:
+		return np_updates;
+	default:
+		return np_system; // network, diagnostics, motors
+	}
+}
+
 class HeadWindow : public QWidget {
 public:
 	HeadWindow(QWidget *parent, const x70_head_hooks &hooks_);
@@ -404,11 +469,13 @@ protected:
 	void hideEvent(QHideEvent *e) override
 	{
 		stop_stick();
+		timer->stop(); // nothing to show: the filter list is not looked through five times a second
 		QWidget::hideEvent(e);
 	}
 	void showEvent(QShowEvent *e) override
 	{
 		QWidget::showEvent(e);
+		timer->start();
 		tick();
 	}
 	void resizeEvent(QResizeEvent *e) override
@@ -416,6 +483,8 @@ protected:
 		QWidget::resizeEvent(e);
 		if (sheet->isVisible())
 			sheet->setGeometry(rect());
+		show_detail();
+		place_toast();
 	}
 
 private:
@@ -431,26 +500,33 @@ private:
 
 	// frame
 	QLabel *title_addr, *headline, *detail;
+	QString detail_full;
 	Pill *conn, *who;
 	QPushButton *stop;
 	QListWidget *nav;
 	QStackedWidget *stack;
-	QWidget *pages[h::pg_count] = {};
-	QWidget *no_head;
+	QScrollArea *pages[np_count] = {};
+	QWidget *anchors[h::pg_count] = {}; // where each of the head page's sections is now
+	QWidget *no_head, *waiting;
+	QLabel *wait_title, *wait_text, *wait_finding, *nh_finding;
+	QPushButton *wait_find;
+	QFrame *banner;
+	QLabel *banner_text;
+	QLabel *toast_label;
+	QTimer *toast_timer;
+	std::vector<QWidget *> needs_head; // works only while the head answers (the rest stays usable)
 	Sheet *sheet;
 	QTimer *timer;
+	// what was clicked, until the head says it happened: the switch shows amber, the preset "going"
+	double follow_sent = -1.0, motors_sent = -1.0, auto_sent = -1.0, preset_sent = -1.0;
+	int follow_was = 0, motors_was = 0, auto_was = 0, preset_going = -1;
+	bool asked_github = false; // the newest build, asked by itself once the window has the head
+	bool zero_pending = false; // "This is centre": sent once the head is still
+	double zero_by = 0.0, diag_asked = -100.0;
 
-	// overview
+	// control
 	std::vector<AlertRow *> alert_rows;
-	SwitchRow *sw_follow, *sw_motors;
-	std::vector<CheckRow *> health_rows;
-	Card *health_card;
-	Ring *ov_ring;
-	QLabel *ov_setup_title, *ov_setup_line;
-	QPushButton *ov_setup_go, *ov_tracking_settings;
-	FactRow *ov_where, *ov_speed, *ov_driver;
-
-	// drive
+	SwitchRow *sw_follow;
 	StageMap *map;
 	QWidget *map_empty;
 	StickPad *pad;
@@ -459,13 +535,7 @@ private:
 	PresetTile *tiles[6];
 	Card *map_card;
 
-	// movement
-	ChoiceCard *feels[3];
-	Card *feel_card;
-	ValueSlider *sl_max, *sl_jsc, *sl_ramp, *sl_tsc, *sl_tramp;
-	QWidget *old_tracker, *new_tracker;
-
-	// setup
+	// setup: the guided steps, the camera calibration, the movement feel, then the fine-tuning folded away
 	Ring *su_ring;
 	QLabel *su_title, *su_line;
 	std::vector<CheckRow *> su_rows;
@@ -491,8 +561,15 @@ private:
 	QPushButton *wz_auto_btn = nullptr;
 	QLabel *wz_stuck = nullptr;
 	double auto_t0 = 0, auto_p0 = 0;
-
-	// calibration
+	Card *cal_card;
+	QLabel *cal_line;
+	QPushButton *cal_go;
+	QProgressBar *cal_bar;
+	ChoiceCard *feels[3];
+	Card *feel_card;
+	QPushButton *fine_toggle;
+	QWidget *fine_body;
+	ValueSlider *sl_max, *sl_jsc, *sl_ramp, *sl_tsc, *sl_tramp;
 	QLabel *cal_dir_pan, *cal_dir_tilt;
 	QPushButton *box_flip_lr, *box_flip_ud;
 	Dial *dial_pan, *dial_tilt;
@@ -501,7 +578,7 @@ private:
 	QDoubleSpinBox *gear_p, *gear_t;
 	QLabel *gear_line;
 
-	// software
+	// updates
 	FactRow *fw_head, *fw_box, *fw_new;
 	QLabel *fw_note;
 	QPushButton *fw_check, *fw_update;
@@ -514,36 +591,52 @@ private:
 	QLabel *core_line;
 	QPushButton *core_update;
 
-	// network
-	FactRow *nw_addr, *nw_wifi, *nw_box, *nw_up, *nw_mem, *nw_link;
+	// system
+	Card *health_card;
+	std::vector<CheckRow *> health_rows;
+	QLabel *health_line;
+	QPushButton *health_toggle;
+	bool health_open = false;
+	FactRow *ov_where, *ov_speed, *ov_driver;
+	SwitchRow *sw_motors;
+	FactRow *nw_addr, *nw_wifi, *nw_box, *nw_up, *nw_mem;
+	QPushButton *wifi_toggle;
+	QWidget *wifi_body;
 	QLineEdit *wf_s, *wf_p, *wf_s2, *wf_p2, *wf_d;
 	QCheckBox *wf_second;
 	QLabel *wf_note, *wf_pass_note;
 	QPushButton *wf_save;
-
-	// diagnostics
+	QPushButton *diag_toggle;
+	QWidget *diag_body;
 	QPlainTextEdit *log_text, *diag_text;
 	uint64_t log_gen = 0, diag_gen = 0;
 
-	QWidget *build_overview();
-	QWidget *build_drive();
-	QWidget *build_movement();
+	QWidget *build_control();
 	QWidget *build_setup();
-	QWidget *build_calibration();
 	QWidget *build_software();
-	QWidget *build_network();
-	QWidget *build_diagnostics();
-	QWidget *scroll(QWidget *content);
+	QWidget *build_system();
+	QScrollArea *scroll(QWidget *content);
+	QPushButton *fold(QWidget *parent, QVBoxLayout *v, const QString &title, QWidget *&body, QVBoxLayout *&bv);
+	void set_fold(QPushButton *b, QWidget *body, bool open);
+	QWidget *head_only(QWidget *w)
+	{
+		needs_head.push_back(w);
+		return w;
+	}
+	void toast(const QString &t);
+	void place_toast();
+	void show_detail();
 
 	void tick();
 	void refresh();
-	void refresh_overview();
-	void refresh_drive();
+	void refresh_waiting();
+	void refresh_control();
 	void refresh_movement();
 	void refresh_setup();
+	void refresh_tracking_cal();
 	void refresh_calibration();
 	void refresh_software();
-	void refresh_network();
+	void refresh_system();
 	void refresh_nav();
 
 	void cmd(const std::string &path)
@@ -562,6 +655,7 @@ private:
 	void preset_edit(int n);
 	void start_update();
 	void save_wifi();
+	void ask_live(const QString &title, const QString &text, const QString &yes, std::function<void()> fn);
 
 	// the guided setup
 	void wz_open(int step);
@@ -629,7 +723,7 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		headline->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 		who = new Pill(bar);
 		line->addWidget(headline, 1);
-		line->addWidget(who);
+		line->addWidget(who, 0, Qt::AlignVCenter);
 		detail = label("", bar, "dim", false);
 		detail->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 		mid->addLayout(line);
@@ -640,15 +734,40 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		stop = button("STOP", bar, "danger");
 		stop->setMinimumWidth(96);
 		stop->setMinimumHeight(40);
-		stop->setToolTip("Stops every movement at once and holds the camera where it is (Ctrl+.)");
+		stop->setToolTip("Stops every movement at once and holds the camera where it is (Ctrl+.). Sent before "
+				 "anything else waiting.");
 		hl->addWidget(stop);
 		QObject::connect(stop, &QPushButton::clicked, [this]() {
 			stop_stick();
 			cmd("/stop");
+			preset_going = -1;
+			toast("STOP sent");
 		});
 		auto *sc = new QShortcut(QKeySequence("Ctrl+."), this);
 		QObject::connect(sc, &QShortcut::activated, [this]() { stop->click(); });
 		outer->addWidget(bar);
+	}
+
+	// ---- while the head is away: one line over the pages (they keep its last values, greyed)
+	{
+		banner = new QFrame(this);
+		banner->setObjectName("banner");
+		banner->setStyleSheet(QString("QFrame#banner{background:%1;border:none;border-bottom:1px solid %2}")
+					      .arg(lvl_bg(2), lvl_ln(2)));
+		auto *bl = new QHBoxLayout(banner);
+		bl->setContentsMargins(20, 8, 16, 8);
+		banner_text = label("", banner, nullptr);
+		banner_text->setStyleSheet(QString("color:%1").arg(lvl_fg(2)));
+		bl->addWidget(banner_text, 1);
+		auto *find = button("Look for it now", banner, "ghost");
+		bl->addWidget(find);
+		QObject::connect(find, &QPushButton::clicked, [this]() {
+			if (hooks.find_head)
+				hooks.find_head();
+			toast("Looking for the head on the network...");
+		});
+		banner->hide();
+		outer->addWidget(banner);
 	}
 
 	// ---- the page list and the pages
@@ -657,76 +776,119 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 	body->setSpacing(0);
 	nav = new QListWidget(this);
 	nav->setObjectName("nav");
-	nav->setFixedWidth(214);
+	nav->setFixedWidth(196);
 	nav->setIconSize(QSize(18, 18));
 	nav->setItemDelegate(new NavDelegate(nav));
 	nav->setFocusPolicy(Qt::NoFocus);
 	nav->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	nav->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	static const char *names[h::pg_count] = {"Overview",    "Drive & presets", "Movement", "Guided setup",
-						 "Calibration", "Software",        "Network",  "Diagnostics"};
-	for (int i = 0; i < h::pg_count; i++) {
-		auto *it = new QListWidgetItem(line_icon(i, QColor("#aeb6c2")), names[i], nav);
-		it->setSizeHint(QSize(200, 38));
+	static const char *names[np_count] = {"Control", "Setup", "Updates", "System"};
+	static const int icons[np_count] = {h::pg_drive, h::pg_setup, h::pg_software, h::pg_diagnostics};
+	for (int i = 0; i < np_count; i++) {
+		auto *it = new QListWidgetItem(line_icon(icons[i], QColor("#aeb6c2")), names[i], nav);
+		it->setSizeHint(QSize(180, 42));
 	}
 	body->addWidget(nav);
 
 	stack = new QStackedWidget(this);
-	pages[h::pg_overview] = scroll(build_overview());
-	pages[h::pg_drive] = scroll(build_drive());
-	pages[h::pg_movement] = scroll(build_movement());
-	pages[h::pg_setup] = scroll(build_setup());
-	pages[h::pg_calibration] = scroll(build_calibration());
-	pages[h::pg_software] = scroll(build_software());
-	pages[h::pg_network] = scroll(build_network());
-	pages[h::pg_diagnostics] = scroll(build_diagnostics());
+	pages[np_control] = scroll(build_control());
+	pages[np_setup] = scroll(build_setup());
+	pages[np_updates] = scroll(build_software());
+	pages[np_system] = scroll(build_system());
 	for (QWidget *p : pages)
 		stack->addWidget(p);
-	// no head: one calm page that says how to get one
-	{
-		no_head = new QWidget(this);
-		auto *v = new QVBoxLayout(no_head);
-		v->setContentsMargins(60, 60, 60, 60);
+	// no head in OBS, and a head that has not answered yet: calm pages that say what is happening and what to do
+	auto centred = [this](QLabel *&t, QLabel *&p, QLabel *&f, const QString &title, const QString &text) {
+		auto *pg = new QWidget(this);
+		auto *v = new QVBoxLayout(pg);
+		v->setContentsMargins(40, 40, 40, 40);
 		v->addStretch(1);
-		auto *t = label("No X70 head is connected in OBS", no_head, "h2");
+		// a column of fixed width, centred by stretches (not by alignment: then its wrapped words get their
+		// height)
+		auto *row = new QHBoxLayout();
+		row->addStretch(1);
+		auto *col = new QWidget(pg);
+		col->setFixedWidth(520);
+		auto *cv = new QVBoxLayout(col);
+		cv->setContentsMargins(0, 0, 0, 0);
+		cv->setSpacing(10);
+		t = label(title, col, "h2");
 		t->setAlignment(Qt::AlignCenter);
-		auto *p = label("Add the Face Tracker filter to the camera's source, choose the X70 head as its camera "
-				"and give its address (x70head.local). This window then shows that head.",
-				no_head, "dim");
+		p = label(text, col, "dim");
 		p->setAlignment(Qt::AlignCenter);
-		p->setMaximumWidth(520);
-		v->addWidget(t, 0, Qt::AlignHCenter);
-		v->addWidget(p, 0, Qt::AlignHCenter);
+		f = label("", col);
+		f->setAlignment(Qt::AlignCenter);
+		f->setStyleSheet(QString("color:%1").arg(lvl_fg(2)));
+		f->hide();
+		cv->addWidget(t);
+		cv->addWidget(p);
+		cv->addWidget(f);
+		row->addWidget(col);
+		row->addStretch(1);
+		v->addLayout(row);
 		v->addStretch(2);
+		return std::make_pair(pg, cv);
+	};
+	{
+		QLabel *t, *p;
+		auto pc = centred(
+			t, p, nh_finding, "No X70 head is set up in OBS",
+			"Add the Face Tracker filter to the camera's source and choose the X70 head as its camera. "
+			"OBS finds the head on the network by itself; this window then shows it.");
+		no_head = pc.first;
 		stack->addWidget(no_head);
+	}
+	{
+		auto pc = centred(wait_title, wait_text, wait_finding, "", "");
+		waiting = pc.first;
+		wait_find = button("Look for it now", waiting, "primary");
+		auto *settings = button("Type its address by hand", waiting, "ghost");
+		settings->setToolTip("The Face Tracker filter's own window, where the head's address is.");
+		pc.second->addSpacing(6);
+		pc.second->addWidget(hbox(waiting, {nullptr, wait_find, settings, nullptr}));
+		QObject::connect(wait_find, &QPushButton::clicked, [this]() {
+			if (hooks.find_head)
+				hooks.find_head();
+			toast("Looking for the head on the network...");
+		});
+		QObject::connect(settings, &QPushButton::clicked, [this]() {
+			if (hooks.open_tracking_settings)
+				hooks.open_tracking_settings();
+		});
+		stack->addWidget(waiting);
 	}
 	body->addWidget(stack, 1);
 	outer->addLayout(body, 1);
 	QObject::connect(nav, &QListWidget::currentRowChanged, [this](int r) {
 		if (r < 0)
 			return;
-		if (stack->currentWidget() != no_head)
+		if (stack->currentWidget() != no_head && stack->currentWidget() != waiting)
 			stack->setCurrentIndex(r);
-		if (r != h::pg_drive && r != h::pg_setup)
+		if (r != np_control && r != np_setup)
 			stop_stick();
-		if (r == h::pg_diagnostics && lk) {
-			lk->fetch_text("/log");
-			lk->fetch_text("/diag");
-		}
+		if (r == np_updates)
+			refresh_software();
 	});
 	nav->setCurrentRow(0);
 
 	sheet = new Sheet(this);
+	toast_label = new QLabel(this);
+	toast_label->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;border-radius:16px;"
+					   "padding:7px 16px;font-weight:600")
+					   .arg(S3, TX, "#3a4452"));
+	toast_label->hide();
+	toast_timer = new QTimer(this);
+	toast_timer->setSingleShot(true);
+	QObject::connect(toast_timer, &QTimer::timeout, toast_label, &QWidget::hide);
 	wz_draw();
 
 	timer = new QTimer(this);
 	timer->setInterval(200);
 	QObject::connect(timer, &QTimer::timeout, [this]() { tick(); });
-	timer->start();
 	tick();
 }
 
-QWidget *HeadWindow::scroll(QWidget *content)
+QScrollArea *HeadWindow::scroll(QWidget *content)
 {
 	auto *sa = new QScrollArea(this);
 	sa->setWidgetResizable(true);
@@ -751,111 +913,206 @@ static QWidget *page_widget(QWidget *parent, const QString &title, const QString
 	return w;
 }
 
-void HeadWindow::show_page(int p)
+// A part of a page folded away under one line (the fine-tuning, the Wi-Fi form, the head's report): opened when
+// someone needs it, or when a link leads there.
+QPushButton *HeadWindow::fold(QWidget *parent, QVBoxLayout *v, const QString &title, QWidget *&body, QVBoxLayout *&bv)
 {
-	if (p >= 0 && p < h::pg_count)
-		nav->setCurrentRow(p);
+	auto *b = button("", parent, "fold");
+	b->setProperty("title", title);
+	body = new QWidget(parent);
+	bv = new QVBoxLayout(body);
+	bv->setContentsMargins(0, 0, 0, 0);
+	bv->setSpacing(14);
+	v->addWidget(b);
+	v->addWidget(body);
+	QWidget *bd = body;
+	QObject::connect(b, &QPushButton::clicked, [this, b, bd]() { set_fold(b, bd, !bd->isVisible()); });
+	set_fold(b, body, false);
+	return b;
 }
 
-// ================================ Overview ================================
-QWidget *HeadWindow::build_overview()
+void HeadWindow::set_fold(QPushButton *b, QWidget *body, bool open)
+{
+	body->setVisible(open);
+	b->setText(QString::fromUtf8(open ? "\xe2\x96\xbe  " : "\xe2\x96\xb8  ") + b->property("title").toString());
+}
+
+void HeadWindow::toast(const QString &t)
+{
+	toast_label->setText(t);
+	toast_label->adjustSize();
+	place_toast();
+	toast_label->show();
+	toast_label->raise();
+	toast_timer->start(2600);
+}
+
+void HeadWindow::place_toast()
+{
+	if (!toast_label)
+		return;
+	toast_label->move((width() - toast_label->width()) / 2 + nav->width() / 2,
+			  height() - toast_label->height() - 22);
+}
+
+void HeadWindow::show_detail()
+{
+	if (!detail)
+		return;
+	const QString e = detail->fontMetrics().elidedText(detail_full, Qt::ElideRight, std::max(40, detail->width()));
+	if (detail->text() != e)
+		detail->setText(e);
+}
+
+// Asks first while OBS is live (streaming or recording); otherwise does it.
+void HeadWindow::ask_live(const QString &title, const QString &text, const QString &yes, std::function<void()> fn)
+{
+	if (hooks.live && hooks.live())
+		sheet->ask(title, text + " OBS is live.", {{yes, "primary", [fn](const QString &) { fn(); }}});
+	else
+		fn();
+}
+
+void HeadWindow::show_page(int p)
+{
+	if (p < 0 || p >= h::pg_count)
+		return;
+	const int np = page_of(p);
+	nav->setCurrentRow(np);
+	if (p == h::pg_calibration)
+		set_fold(fine_toggle, fine_body, true);
+	if (p == h::pg_network)
+		set_fold(wifi_toggle, wifi_body, true);
+	if (p == h::pg_diagnostics)
+		set_fold(diag_toggle, diag_body, true);
+	QScrollArea *sa = pages[np];
+	QWidget *a = anchors[p];
+	QPointer<QScrollArea> sp(sa);
+	QPointer<QWidget> ap(a);
+	// once the page is laid out (a fold that opened has its height): the section at the top
+	QTimer::singleShot(0, this, [sp, ap]() {
+		if (!sp)
+			return;
+		const int y = ap ? ap->mapTo(sp->widget(), QPoint(0, 0)).y() - 14 : 0;
+		sp->verticalScrollBar()->setValue(std::max(0, y));
+	});
+}
+
+// ================================ Control ================================
+// During a service: anything that needs someone, following on or off, the presets, the stick, the stage map.
+QWidget *HeadWindow::build_control()
 {
 	QVBoxLayout *v;
-	QWidget *w = page_widget(this, "Overview", "", v);
+	QWidget *w = page_widget(this, "Control", "", v);
+	anchors[h::pg_overview] = w;
 	for (int i = 0; i < 4; i++) {
 		auto *a = new AlertRow(w);
 		a->hide();
 		v->addWidget(a);
 		alert_rows.push_back(a);
 	}
-	auto *grid = new QGridLayout();
-	grid->setSpacing(14);
-	grid->setColumnStretch(0, 5);
-	grid->setColumnStretch(1, 6);
-
-	// left: the two switches that matter during a service, where it aims, and the setup
-	auto *left = new QVBoxLayout();
-	left->setSpacing(14);
 	{
-		auto *c = new Card("During the service", w);
+		auto *c = new Card("", w);
 		sw_follow = new SwitchRow("Follow the presenter", c);
-		sw_motors = new SwitchRow("Motors powered", c);
-		c->body->addWidget(sw_follow);
-		auto *ln = new QFrame(c);
-		ln->setFixedHeight(1);
-		ln->setStyleSheet(QString("background:%1").arg(LN));
-		c->body->addWidget(ln);
-		c->body->addWidget(sw_motors);
-		ov_tracking_settings = button("Tracking settings in OBS", c, "link");
-		ov_tracking_settings->setToolTip("The Face Tracker filter's own window: who to follow, the feel, the "
-						 "framing.");
-		c->body->addWidget(ov_tracking_settings, 0, Qt::AlignLeft);
-		sw_follow->clicked = [this]() { cmd("/trk"); };
-		sw_motors->clicked = [this]() {
-			if (s.on)
-				sheet->ask("Switch the motors off?",
-					   "The camera can then be turned by hand. It may sag under its own weight.",
-					   {{"Switch off", "danger", [this](const QString &) { cmd("/en?on=0"); }}});
-			else
-				cmd("/en?on=1");
+		c->body->addWidget(head_only(sw_follow));
+		auto *ts = button("Tracking settings in OBS", c, "link");
+		ts->setToolTip("The Face Tracker filter's own window: who to follow, the feel, the framing.");
+		c->body->addWidget(ts, 0, Qt::AlignLeft);
+		sw_follow->clicked = [this]() {
+			follow_sent = clock_s();
+			follow_was = s.trk;
+			cmd("/trk");
+			refresh_control();
 		};
-		QObject::connect(ov_tracking_settings, &QPushButton::clicked, [this]() {
+		QObject::connect(ts, &QPushButton::clicked, [this]() {
 			if (hooks.open_tracking_settings)
 				hooks.open_tracking_settings();
 		});
-		left->addWidget(c);
+		v->addWidget(c);
 	}
-	{
-		auto *c = new Card("Camera", w);
-		ov_where = new FactRow("Aimed at", c);
-		ov_speed = new FactRow("Top speed", c);
-		ov_driver = new FactRow("Moved by", c);
-		c->body->addWidget(ov_where);
-		c->body->addWidget(ov_speed);
-		c->body->addWidget(ov_driver);
-		left->addWidget(c);
-	}
-	{
-		auto *c = new Card("Setup", w);
-		auto *row = new QHBoxLayout();
-		row->setSpacing(14);
-		ov_ring = new Ring(c);
-		row->addWidget(ov_ring);
-		auto *tv = new QVBoxLayout();
-		tv->setSpacing(2);
-		ov_setup_title = label("", c, "h");
-		ov_setup_line = label("", c, "dim");
-		tv->addWidget(ov_setup_title);
-		tv->addWidget(ov_setup_line);
-		row->addLayout(tv, 1);
-		c->body->addLayout(row);
-		ov_setup_go = button("Open guided setup", c);
-		c->body->addWidget(ov_setup_go, 0, Qt::AlignLeft);
-		QObject::connect(ov_setup_go, &QPushButton::clicked, [this]() {
-			show_page(h::pg_setup);
-			if (s.setup_done() < 6)
-				wz_open(-1);
-		});
-		left->addWidget(c);
-	}
-	left->addStretch(1);
-	grid->addLayout(left, 0, 0);
 
-	// right: the health check
-	health_card = new Card("Health check", w);
-	for (int i = 0; i < 9; i++) {
-		auto *r = new CheckRow(health_card);
-		health_card->body->addWidget(r);
-		health_rows.push_back(r);
+	auto *row = new QHBoxLayout();
+	row->setSpacing(14);
+	{
+		auto *c = new Card("Presets", w, "click to go  \xc2\xb7  \xe2\x8b\xaf to edit");
+		anchors[h::pg_drive] = c;
+		auto *g = new QGridLayout();
+		g->setSpacing(10);
+		for (int i = 0; i < 6; i++) {
+			tiles[i] = new PresetTile(i, c);
+			g->addWidget(tiles[i], i / 2, i % 2);
+			tiles[i]->go = [this, i]() {
+				if (!s.ps[i]) {
+					preset_edit(i);
+					return;
+				}
+				cmd("/p?n=" + std::to_string(i));
+				preset_going = i;
+				preset_sent = clock_s();
+				refresh_control();
+			};
+			tiles[i]->edit = [this, i]() { preset_edit(i); };
+		}
+		c->body->addLayout(g);
+		c->body->addWidget(
+			label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
+			      "same six.",
+			      c, "dim"));
+		c->body->addStretch(1);
+		row->addWidget(head_only(c), 1);
 	}
-	health_card->body->addStretch(1);
-	grid->addWidget(health_card, 0, 1, Qt::AlignTop);
-	v->addLayout(grid);
+	{
+		auto *c = new Card("Joystick", w, "drag, or arrow keys");
+		pad = new StickPad(c);
+		pad->setFixedSize(200, 200);
+		pad->moved = [this](float x, float y) { stick(x, y); };
+		c->body->addWidget(pad, 0, Qt::AlignHCenter);
+		trace = label("", c, "dim");
+		trace->setAlignment(Qt::AlignCenter);
+		trace->setMinimumHeight(34);
+		c->body->addWidget(trace);
+		joy_speed = new Segmented({"Precise", "Normal", "Fast"}, c);
+		joy_speed->setToolTip("How fast the camera turns with the stick fully over (this window, the head's "
+				      "page and the joystick box).");
+		joy_speed->chosen = [this](int i) {
+			static const char *v2[] = {"0.2", "0.5", "1"};
+			cmd(std::string("/set?jsc=") + v2[i]);
+		};
+		c->body->addWidget(joy_speed);
+		c->setFixedWidth(260);
+		row->addWidget(head_only(c), 0, Qt::AlignTop);
+	}
+	v->addLayout(row);
+
+	map_card = new Card("Stage map", w, "double-click to aim there");
+	map = new StageMap(map_card);
+	map->aim = [this](double p, double t) {
+		char b[64];
+		snprintf(b, sizeof b, "/go?p=%.3f&t=%.3f", p, t);
+		cmd(b);
+	};
+	map_card->body->addWidget(map);
+	map_empty = new QWidget(map_card);
+	{
+		auto *h2 = new QHBoxLayout(map_empty);
+		h2->setContentsMargins(0, 0, 0, 0);
+		h2->addWidget(label("The map shows where the camera can aim once its travel limits are set.", map_empty,
+				    "dim"),
+			      1);
+		auto *b = button("Set the limits", map_empty, "primary");
+		h2->addWidget(b);
+		QObject::connect(b, &QPushButton::clicked, [this]() {
+			show_page(h::pg_setup);
+			wz_open(s.lm[0] && s.lm[1] ? 4 : 3);
+		});
+	}
+	map_card->body->addWidget(map_empty);
+	v->addWidget(head_only(map_card));
 	v->addStretch(1);
 	return w;
 }
 
-void HeadWindow::refresh_overview()
+void HeadWindow::refresh_control()
 {
 	const auto al = h::alerts(s);
 	for (size_t i = 0; i < alert_rows.size(); i++) {
@@ -873,151 +1130,17 @@ void HeadWindow::refresh_overview()
 			a->hide();
 		}
 	}
-	const auto hc = h::health(s);
-	int look = 0;
-	for (size_t i = 0; i < health_rows.size(); i++) {
-		if (i >= hc.size()) {
-			health_rows[i]->hide();
-			continue;
-		}
-		const auto &c = hc[i];
-		if (c.lvl > 1)
-			look++;
-		const int go = c.go;
-		static const char *where[h::pg_count] = {"",          "",         "Movement", "Guided setup",
-							 "Calibrate", "Software", "Network",  "Diagnostics"};
-		health_rows[i]->set(c.lvl, qs(c.text), qs(c.hint), go > 0 && c.lvl > 1 ? where[go] : QString());
-		health_rows[i]->go = [this, go]() { show_page(go); };
-		health_rows[i]->show();
-	}
-	health_card->set_note(look ? QString("%1 to look at").arg(look) : "all good", look ? 2 : 1);
-	sw_follow->set(s.trk != 0,
-		       s.trk ? (s.obs ? "OBS may move the camera to follow the presenter."
-				      : "Allowed, but OBS is not talking to the head right now.")
-			     : "Blocked: OBS cannot move the camera. The joystick box switch does the same.");
-	sw_motors->set(s.on != 0, s.on ? "Holding the camera where it is aimed."
-				       : "Off: the camera can be turned by hand, and it may sag.");
-	ov_where->set(QString("Pan %1  \xc2\xb7  Tilt %2").arg(qs(s.pos(0, s.pt)), qs(s.pos(1, s.tt))));
-	const double dps = s.dps(0, s.max);
-	ov_speed->set(std::isnan(dps) ? QString("%1 RPM").arg(s.max)
-				      : QString("%1\xc2\xb0/s  (%2 RPM)").arg(dps, 0, 'f', 0).arg(s.max));
-	static const char *src[] = {"nothing: holding still", "this window or the head's page",
-				    "OBS (tracking or a preset)", "OBS, but tracking is blocked"};
-	ov_driver->set(src[std::clamp(s.src, 0, 3)], s.src == 3 ? 2 : 0);
-	const int n = s.setup_done();
-	ov_ring->set(n, 6);
-	ov_setup_title->setText(n == 6 ? "The head is set up" : QString("%1 of 6 steps done").arg(n));
-	ov_setup_line->setText(n == 6 ? "Directions, centre, gears, limits and movement feel are all set."
-				      : "Until the travel limits are set, the head keeps to a slow, safe speed.");
-	ov_setup_go->setText(n == 6 ? "Review the setup"
-				    : (n ? "Continue the guided setup" : "Start the guided setup"));
-	set_prop(ov_setup_go, "kind", n == 6 ? QVariant() : QVariant("primary"));
-}
+	const double now = clock_s();
+	const bool follow_wait = follow_sent > 0.0 && now - follow_sent < 3.0 && s.trk == follow_was;
+	if (!follow_wait)
+		follow_sent = -1.0;
+	sw_follow->set(follow_wait ? !follow_was : s.trk != 0,
+		       follow_wait ? QString("Telling the head...")
+		       : s.trk     ? (s.obs ? "OBS may move the camera to follow the presenter."
+					    : "Allowed, but OBS is not talking to the head right now.")
+				   : "Off: OBS cannot move the camera. The joystick box switch does the same.",
+		       follow_wait);
 
-// ================================ Drive & presets ================================
-QWidget *HeadWindow::build_drive()
-{
-	QVBoxLayout *v;
-	QWidget *w = page_widget(this, "Drive & presets",
-				 "Aim the camera by hand and go to saved aims. A hand on the stick always wins over "
-				 "tracking; tracking picks up again a moment after you let go.",
-				 v);
-	map_card = new Card("Stage map", w, "double-click to aim there");
-	map = new StageMap(map_card);
-	map->aim = [this](double p, double t) {
-		char b[64];
-		snprintf(b, sizeof b, "/go?p=%.3f&t=%.3f", p, t);
-		cmd(b);
-	};
-	map_card->body->addWidget(map);
-	map_empty = new QWidget(map_card);
-	{
-		auto *h2 = new QHBoxLayout(map_empty);
-		h2->setContentsMargins(0, 0, 0, 0);
-		h2->addWidget(label("The map shows where the camera can aim once its travel limits are set.", map_empty,
-				    "dim"),
-			      1);
-		auto *b = button("Start guided setup", map_empty, "primary");
-		h2->addWidget(b);
-		QObject::connect(b, &QPushButton::clicked, [this]() {
-			show_page(h::pg_setup);
-			wz_open(-1);
-		});
-	}
-	map_card->body->addWidget(map_empty);
-	v->addWidget(map_card);
-
-	auto *row = new QHBoxLayout();
-	row->setSpacing(14);
-	{
-		auto *c = new Card("Joystick", w, "drag, or arrow keys");
-		pad = new StickPad(c);
-		pad->setFixedSize(210, 210);
-		pad->moved = [this](float x, float y) { stick(x, y); };
-		c->body->addWidget(pad, 0, Qt::AlignHCenter);
-		trace = label("", c, "dim");
-		trace->setAlignment(Qt::AlignCenter);
-		trace->setMinimumHeight(34);
-		c->body->addWidget(trace);
-		joy_speed = new Segmented({"Precise", "Normal", "Fast"}, c);
-		joy_speed->setToolTip("How fast the camera turns with the stick fully over (this window, the head's "
-				      "page and the joystick box).");
-		joy_speed->chosen = [this](int i) {
-			static const char *v2[] = {"0.2", "0.5", "1"};
-			cmd(std::string("/set?jsc=") + v2[i]);
-		};
-		c->body->addWidget(joy_speed);
-		c->setFixedWidth(270);
-		row->addWidget(c, 0, Qt::AlignTop);
-	}
-	{
-		auto *c = new Card("Presets", w, "click to go  \xc2\xb7  \xe2\x8b\xaf to edit");
-		auto *g = new QGridLayout();
-		g->setSpacing(10);
-		for (int i = 0; i < 6; i++) {
-			tiles[i] = new PresetTile(i, c);
-			g->addWidget(tiles[i], i / 2, i % 2);
-			tiles[i]->go = [this, i]() { cmd("/p?n=" + std::to_string(i)); };
-			tiles[i]->edit = [this, i]() { preset_edit(i); };
-		}
-		c->body->addLayout(g);
-		c->body->addWidget(
-			label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
-			      "same six.",
-			      c, "dim"));
-		c->body->addStretch(1);
-		row->addWidget(c, 1);
-	}
-	v->addLayout(row);
-	v->addStretch(1);
-	return w;
-}
-
-void HeadWindow::preset_edit(int n)
-{
-	const std::string base = "/p?n=" + std::to_string(n);
-	if (!s.ps[n]) {
-		sheet->ask(
-			QString("Save preset %1").arg(n + 1),
-			"The camera will come back to exactly where it points now. Give it a name you will recognise.",
-			{{"Save this aim", "primary",
-			  [this, base](const QString &v) {
-				  cmd(base + "&save=1&name=" + h::url_encode(v.toStdString()));
-			  }}},
-			true, "", "e.g. Pulpit, Choir, Wide");
-		return;
-	}
-	sheet->ask(qs(h::preset_name(s, n)), "Change the name here, then choose what to do.",
-		   {{"Delete", "danger", [this, base](const QString &) { cmd(base + "&clear=1"); }},
-		    {"Rename", nullptr,
-		     [this, base](const QString &v) { cmd(base + "&name=" + h::url_encode(v.toStdString())); }},
-		    {"Replace with the aim now", "primary",
-		     [this, base](const QString &v) { cmd(base + "&save=1&name=" + h::url_encode(v.toStdString())); }}},
-		   true, qs(s.pn[n]), "Name");
-}
-
-void HeadWindow::refresh_drive()
-{
 	map_state ms;
 	ms.ok = s.pl && s.tl && s.lv[1] > s.lv[0] && s.lv[3] > s.lv[2];
 	for (int i = 0; i < 4; i++)
@@ -1032,11 +1155,14 @@ void HeadWindow::refresh_drive()
 	ms.tilt = QString("tilt %1 to %2").arg(qs(s.pos(1, s.lv[2])), qs(s.pos(1, s.lv[3])));
 	map->set(ms);
 	map_empty->setVisible(!ms.ok);
+	map->setVisible(ms.ok);
 	map_card->set_note(ms.ok ? "double-click to aim there" : "");
 	int lvl = 0;
 	QString t = qs(h::stick_trace(s, stick_x, stick_y, lvl));
 	if (t.isEmpty())
-		t = s.on ? "Ready" : "The motors are off: switch them on on the Overview page.";
+		t = !s.online ? "Waiting for the head"
+		    : s.on    ? "Ready"
+			      : "The motors are off: switch them on under System.";
 	if (trace->text() != t)
 		trace->setText(t);
 	trace->setStyleSheet(lvl ? QString("color:%1").arg(lvl_fg(lvl)) : QString());
@@ -1048,104 +1174,44 @@ void HeadWindow::refresh_drive()
 	else if (std::fabs(s.jsc - 1.0) < 0.03)
 		js = 2;
 	joy_speed->set_current(js);
+	// a preset clicked: "going" until the camera is there (or 20 s, or STOP)
+	if (preset_going >= 0 && (h::preset_here(s, preset_going) || now - preset_sent > 20.0 || !s.ps[preset_going]))
+		preset_going = -1;
 	for (int i = 0; i < 6; i++)
-		tiles[i]->set(s.ps[i] != 0, qs(h::preset_name(s, i)), h::preset_here(s, i));
+		tiles[i]->set(s.ps[i] != 0, qs(h::preset_name(s, i)), h::preset_here(s, i), i == preset_going);
 }
 
-// ================================ Movement ================================
-QWidget *HeadWindow::build_movement()
+void HeadWindow::preset_edit(int n)
 {
-	QVBoxLayout *v;
-	QWidget *w = page_widget(this, "Movement",
-				 "How the head moves under every command: the joystick, presets and tracking.", v);
-	feel_card = new Card("Movement feel", w);
-	auto *row = new QHBoxLayout();
-	row->setSpacing(10);
-	for (int i = 0; i < 3; i++) {
-		feels[i] = new ChoiceCard(h::FEELS[i].name, h::FEELS[i].words, feel_card);
-		row->addWidget(feels[i], 1);
-		QObject::connect(feels[i], &QAbstractButton::clicked, [this, i]() { feel_set(i); });
+	const std::string base = "/p?n=" + std::to_string(n);
+	if (!s.ps[n]) {
+		sheet->ask(
+			QString("Save preset %1").arg(n + 1),
+			"The camera will come back to exactly where it points now. Give it a name you will recognise.",
+			{{"Save this aim", "primary",
+			  [this, base, n](const QString &v) {
+				  cmd(base + "&save=1&name=" + h::url_encode(v.toStdString()));
+				  toast(QString("Preset %1 saved").arg(n + 1));
+			  }}},
+			true, "", "e.g. Pulpit, Choir, Wide");
+		return;
 	}
-	feel_card->body->addLayout(row);
-	v->addWidget(feel_card);
-
-	auto *c = new Card("Exact numbers", w);
-	sl_max = new ValueSlider("Top speed", "The ceiling for everything: joystick, presets and tracking.", 10, 300, 5,
-				 c);
-	sl_jsc =
-		new ValueSlider("Joystick speed",
-				"How fast the camera turns with the stick fully over. Precise / Normal / Fast set this "
-				"too.",
-				0.05, 1.0, 0.05, c);
-	sl_ramp =
-		new ValueSlider("Smoothness", "Higher = gentler starts and stops, slower to react.", 0.2, 3.0, 0.1, c);
-	sl_max->words = [this](double v) {
-		const double d = s.dps(0, v);
-		return std::isnan(d) ? QString("%1 RPM").arg(v, 0, 'f', 0)
-				     : QString("%1\xc2\xb0/s  \xc2\xb7  %2 RPM").arg(d, 0, 'f', 0).arg(v, 0, 'f', 0);
-	};
-	sl_jsc->words = [](double v) { return QString("%1%").arg(v * 100.0, 0, 'f', 0); };
-	sl_ramp->words = [](double v) { return QString("%1 s").arg(v, 0, 'f', 1); };
-	sl_max->changed = [this](double v) { cmd("/set?max=" + std::to_string((int)std::lround(v))); };
-	sl_jsc->changed = [this](double v) {
-		char b[32];
-		snprintf(b, sizeof b, "/set?jsc=%.2f", v);
-		cmd(b);
-	};
-	sl_ramp->changed = [this](double v) {
-		char b[32];
-		snprintf(b, sizeof b, "/set?ramp=%.1f", v);
-		cmd(b);
-	};
-	c->body->addWidget(sl_max);
-	c->body->addWidget(sl_jsc);
-	c->body->addWidget(sl_ramp);
-	v->addWidget(c);
-
-	auto *t = new Card("Tracking", w);
-	new_tracker = new QWidget(t);
-	{
-		auto *l = new QVBoxLayout(new_tracker);
-		l->setContentsMargins(0, 0, 0, 0);
-		l->addWidget(
-			label("The tracker in OBS sets how it follows (its feel, speed and smoothness) in the Face "
-			      "Tracker filter's settings, in one place. The top speed above still caps it.",
-			      new_tracker, "dim"));
-		auto *b = button("Open tracking settings", new_tracker);
-		l->addWidget(b, 0, Qt::AlignLeft);
-		QObject::connect(b, &QPushButton::clicked, [this]() {
-			if (hooks.open_tracking_settings)
-				hooks.open_tracking_settings();
-		});
-	}
-	old_tracker = new QWidget(t);
-	{
-		auto *l = new QVBoxLayout(old_tracker);
-		l->setContentsMargins(0, 0, 0, 0);
-		sl_tsc = new ValueSlider("Tracking speed",
-					 "For an older tracker: the share of the top speed it may use.", 0.05, 1.0,
-					 0.05, old_tracker);
-		sl_tramp = new ValueSlider("Tracking smoothness", "For an older tracker.", 0.2, 2.0, 0.1, old_tracker);
-		sl_tsc->words = [](double v) { return QString("%1%").arg(v * 100.0, 0, 'f', 0); };
-		sl_tramp->words = [](double v) { return QString("%1 s").arg(v, 0, 'f', 1); };
-		sl_tsc->changed = [this](double v) {
-			char b[32];
-			snprintf(b, sizeof b, "/set?tsc=%.2f", v);
-			cmd(b);
-		};
-		sl_tramp->changed = [this](double v) {
-			char b[32];
-			snprintf(b, sizeof b, "/set?tramp=%.1f", v);
-			cmd(b);
-		};
-		l->addWidget(sl_tsc);
-		l->addWidget(sl_tramp);
-	}
-	t->body->addWidget(new_tracker);
-	t->body->addWidget(old_tracker);
-	v->addWidget(t);
-	v->addStretch(1);
-	return w;
+	sheet->ask(qs(h::preset_name(s, n)), "Change the name here, then choose what to do.",
+		   {{"Delete", "danger",
+		     [this, base, n](const QString &) {
+			     sheet->ask(
+				     QString("Delete %1?").arg(qs(h::preset_name(s, n))),
+				     "The joystick box's button and OBS's preset for it are emptied too.",
+				     {{"Delete", "danger", [this, base](const QString &) { cmd(base + "&clear=1"); }}});
+		     }},
+		    {"Rename", nullptr,
+		     [this, base](const QString &v) { cmd(base + "&name=" + h::url_encode(v.toStdString())); }},
+		    {"Replace with the aim now", "primary",
+		     [this, base, n](const QString &v) {
+			     cmd(base + "&save=1&name=" + h::url_encode(v.toStdString()));
+			     toast(QString("Preset %1 now aims here").arg(n + 1));
+		     }}},
+		   true, qs(s.pn[n]), "Name");
 }
 
 void HeadWindow::feel_set(int i)
@@ -1157,7 +1223,7 @@ void HeadWindow::feel_set(int i)
 			"The gears are not known yet",
 			"The head needs them to work out speeds in degrees per second. The guided setup measures them "
 			"in a minute.",
-			{{"Open guided setup", "primary", [this](const QString &) {
+			{{"Measure the gears", "primary", [this](const QString &) {
 				  show_page(h::pg_setup);
 				  wz_open(2);
 			  }}});
@@ -1166,41 +1232,58 @@ void HeadWindow::feel_set(int i)
 	char b[64];
 	snprintf(b, sizeof b, "/set?max=%d&ramp=%.1f&sd=%d", mx, r, s.sd | 4);
 	cmd(b);
+	toast(QString("Movement feel: %1").arg(h::FEELS[i].name));
 }
 
+// the movement feel and the exact numbers (on the Setup page)
 void HeadWindow::refresh_movement()
 {
 	const int cur = s.feel_now();
+	int top = -1;
+	bool same = true;
+	for (int i = 0; i < 3; i++) {
+		int mx;
+		double r;
+		if (s.feel_values(i, mx, r)) {
+			same = same && (top < 0 || mx == top);
+			top = mx;
+		}
+	}
 	for (int i = 0; i < 3; i++) {
 		int mx;
 		double r;
 		QString more;
 		if (s.feel_values(i, mx, r))
-			more = QString("Top speed %1\xc2\xb0/s, full speed after %2 s")
+			more = QString("Top speed %1\xc2\xb0/s%2, full speed after %3 s")
 				       .arg(mx * 6.0 / s.gp, 0, 'f', 0)
+				       .arg(mx >= 300 ? QString(" (as fast as the motors go)") : QString())
 				       .arg(r * 2.0, 0, 'f', 1);
 		feels[i]->set(i == cur, more, i == 1 ? QString("Balanced  \xc2\xb7  recommended") : QString());
 	}
-	feel_card->set_note(s.gp > 0 ? (cur < 0 ? "your own numbers" : "worked out for your gears") : "needs the gears",
+	feel_card->set_note(s.gp > 0 ? (same      ? "the motors' top speed limits all three: they differ in smoothness"
+					: cur < 0 ? "your own numbers"
+						  : "worked out for your gears")
+				     : "needs the gears",
 			    s.gp > 0 ? 0 : 2);
 	sl_max->set(s.max, sl_max->words(s.max));
 	sl_jsc->set(s.jsc, sl_jsc->words(s.jsc));
 	sl_ramp->set(s.ramp, sl_ramp->words(s.ramp));
 	sl_tsc->set(s.tsc, sl_tsc->words(s.tsc));
 	sl_tramp->set(s.tramp, sl_tramp->words(s.tramp));
-	new_tracker->setVisible(s.v2 != 0);
-	old_tracker->setVisible(!s.v2);
 }
 
-// ================================ Guided setup ================================
+// ================================ Setup ================================
+// Once, and after the head was moved or rebuilt: the guided steps, the camera's calibration for tracking (automatic),
+// the movement feel, then everything one by one, folded away.
 QWidget *HeadWindow::build_setup()
 {
 	QVBoxLayout *v;
 	QWidget *w =
-		page_widget(this, "Guided setup",
+		page_widget(this, "Setup",
 			    "Six short steps, once: the head learns its directions, its centre, its gears, how far it "
-			    "may travel, and how it should move.",
+			    "may travel, and how it should move. The tracking then measures the camera by itself.",
 			    v);
+	anchors[h::pg_setup] = w;
 	auto *row = new QHBoxLayout();
 	row->setSpacing(14);
 	{
@@ -1224,8 +1307,8 @@ QWidget *HeadWindow::build_setup()
 			r->go = [this, i]() { wz_open(i); };
 		}
 		c->body->addStretch(1);
-		c->setFixedWidth(330);
-		row->addWidget(c, 0, Qt::AlignTop);
+		c->setFixedWidth(290);
+		row->addWidget(head_only(c), 0, Qt::AlignTop);
 	}
 	{
 		wz_card = new Card("", w);
@@ -1257,11 +1340,333 @@ QWidget *HeadWindow::build_setup()
 			wz.open = false;
 			wz_draw();
 		});
-		row->addWidget(wz_card, 1, Qt::AlignTop);
+		wz_card->setMinimumWidth(300);
+		row->addWidget(head_only(wz_card), 1, Qt::AlignTop);
 	}
 	v->addLayout(row);
+
+	// the tracker's own measurement of the camera: automatic, from the picture
+	{
+		cal_card = new Card("Camera calibration for tracking", w);
+		cal_line = label("", cal_card);
+		cal_card->body->addWidget(cal_line);
+		cal_bar = new QProgressBar(cal_card);
+		cal_bar->setRange(0, 100);
+		cal_bar->setTextVisible(false);
+		cal_bar->hide();
+		cal_card->body->addWidget(cal_bar);
+		cal_go = button("Calibrate now", cal_card);
+		cal_go->setToolTip("The camera turns a few degrees and comes back (about 10 s) while the tracker "
+				   "watches the picture. Best with someone standing still in view.");
+		cal_card->body->addWidget(cal_go, 0, Qt::AlignLeft);
+		QObject::connect(cal_go, &QPushButton::clicked, [this]() {
+			ask_live("Calibrate while OBS is live?",
+				 "The camera turns a few degrees and back (about 10 s).", "Calibrate now", [this]() {
+					 if (hooks.calibrate)
+						 hooks.calibrate();
+					 toast("Calibrating: the camera turns a little and comes back");
+				 });
+		});
+		v->addWidget(cal_card);
+	}
+
+	// how it moves
+	{
+		feel_card = new Card("Movement feel", w);
+		anchors[h::pg_movement] = feel_card;
+		auto *frow = new QHBoxLayout();
+		frow->setSpacing(10);
+		for (int i = 0; i < 3; i++) {
+			feels[i] = new ChoiceCard(h::FEELS[i].name, h::FEELS[i].words, feel_card);
+			frow->addWidget(feels[i], 1);
+			QObject::connect(feels[i], &QAbstractButton::clicked, [this, i]() { feel_set(i); });
+		}
+		feel_card->body->addLayout(frow);
+		auto *tl = label("For the joystick, presets and the top speed. How the tracking follows (its feel and "
+				 "framing) is in the Face Tracker filter's settings.",
+				 feel_card, "dim");
+		auto *ts = button("Open tracking settings", feel_card, "link");
+		QObject::connect(ts, &QPushButton::clicked, [this]() {
+			if (hooks.open_tracking_settings)
+				hooks.open_tracking_settings();
+		});
+		feel_card->body->addWidget(tl);
+		feel_card->body->addWidget(ts, 0, Qt::AlignLeft);
+		v->addWidget(feel_card);
+		// (the cards need the head; the link to OBS's own settings does not)
+		for (auto *f : feels)
+			head_only(f);
+	}
+
+	// ---- everything one by one, folded away: for a quick fix after the head was moved or rebuilt
+	QVBoxLayout *fv;
+	fine_toggle = fold(w, v, "Fine-tuning: exact numbers, directions, limits, gears, centre", fine_body, fv);
+	anchors[h::pg_calibration] = fine_toggle;
+	{
+		auto *c = new Card("Exact numbers", fine_body);
+		sl_max = new ValueSlider("Top speed", "The ceiling for everything: joystick, presets and tracking.", 10,
+					 300, 5, c);
+		sl_jsc = new ValueSlider(
+			"Joystick speed",
+			"How fast the camera turns with the stick fully over. Precise / Normal / Fast on "
+			"the Control page set this too.",
+			0.05, 1.0, 0.05, c);
+		sl_ramp = new ValueSlider("Smoothness", "Higher = gentler starts and stops, slower to react.", 0.2, 3.0,
+					  0.1, c);
+		sl_max->words = [this](double x) {
+			const double d = s.dps(0, x);
+			return std::isnan(d)
+				       ? QString("%1 RPM").arg(x, 0, 'f', 0)
+				       : QString("%1\xc2\xb0/s  \xc2\xb7  %2 RPM").arg(d, 0, 'f', 0).arg(x, 0, 'f', 0);
+		};
+		sl_jsc->words = [](double x) { return QString("%1%").arg(x * 100.0, 0, 'f', 0); };
+		sl_ramp->words = [](double x) { return QString("%1 s").arg(x, 0, 'f', 1); };
+		sl_max->changed = [this](double x) { cmd("/set?max=" + std::to_string((int)std::lround(x))); };
+		sl_jsc->changed = [this](double x) {
+			char b[32];
+			snprintf(b, sizeof b, "/set?jsc=%.2f", x);
+			cmd(b);
+		};
+		sl_ramp->changed = [this](double x) {
+			char b[32];
+			snprintf(b, sizeof b, "/set?ramp=%.1f", x);
+			cmd(b);
+		};
+		c->body->addWidget(sl_max);
+		c->body->addWidget(sl_jsc);
+		c->body->addWidget(sl_ramp);
+		fv->addWidget(head_only(c));
+	}
+	{
+		auto *c = new Card("Directions", fine_body, "the guided setup checks these with you");
+		auto mk = [&](const QString &name, QLabel *&state, const QString &btn, const char *path,
+			      const QString &done) {
+			auto *r = new QHBoxLayout();
+			auto *t = label(name, c, nullptr, false);
+			QFont f = t->font();
+			f.setBold(true);
+			t->setFont(f);
+			state = label("", c, "dim", false);
+			auto *b = button(btn, c);
+			r->addWidget(t);
+			r->addSpacing(8);
+			r->addWidget(state, 1);
+			r->addWidget(b);
+			c->body->addLayout(r);
+			const std::string pth = path;
+			QObject::connect(b, &QPushButton::clicked, [this, pth, done, btn]() {
+				ask_live(btn + "?", "The camera's stick and OBS's moves turn round on this axis.", btn,
+					 [this, pth, done]() {
+						 cmd(pth);
+						 toast(done);
+					 });
+			});
+		};
+		mk("Left / right", cal_dir_pan, "Flip left / right", "/set?invp=1", "Left / right flipped");
+		mk("Up / down", cal_dir_tilt, "Flip up / down", "/set?invt=1", "Up / down flipped");
+		c->body->addWidget(
+			label("Flip one when pushing the stick right (or up) moves the camera the other way. "
+			      "This turns round the stick here, on the head's page and OBS's moves.",
+			      c, "dim"));
+		auto *box = new QHBoxLayout();
+		box->addWidget(label("Joystick box only", c, nullptr, false));
+		box->addStretch(1);
+		box_flip_lr = button("Flip its left / right", c);
+		box_flip_ud = button("Flip its up / down", c);
+		box->addWidget(box_flip_lr);
+		box->addWidget(box_flip_ud);
+		c->body->addLayout(box);
+		QObject::connect(box_flip_lr, &QPushButton::clicked, [this]() {
+			cmd("/boxflip?a=l");
+			toast("The joystick box's left / right flipped");
+		});
+		QObject::connect(box_flip_ud, &QPushButton::clicked, [this]() {
+			cmd("/boxflip?a=u");
+			toast("The joystick box's up / down flipped");
+		});
+		fv->addWidget(head_only(c));
+	}
+	{
+		auto *c = new Card("Travel limits", fine_body,
+				   "aim with the stick on the Control page, then set the end");
+		auto *r = new QHBoxLayout();
+		r->setSpacing(24);
+		for (int a = 0; a < 2; a++) {
+			auto *col = new QVBoxLayout();
+			col->setSpacing(6);
+			col->addWidget(label(a ? "Tilt" : "Pan", c, "h"), 0, Qt::AlignHCenter);
+			Dial *d = new Dial(a, c);
+			(a ? dial_tilt : dial_pan) = d;
+			col->addWidget(d, 0, Qt::AlignHCenter);
+			QLabel *l = label("", c, "dim");
+			l->setAlignment(Qt::AlignCenter);
+			(a ? dial_tilt_line : dial_pan_line) = l;
+			col->addWidget(l);
+			static const char *ends[2][2] = {{"Left end here", "Right end here"},
+							 {"Bottom here", "Top here"}};
+			static const char *names[2][2] = {{"left end", "right end"}, {"bottom", "top"}};
+			static const char *code[2][2] = {{"l", "r"}, {"d", "u"}};
+			auto *br = new QHBoxLayout();
+			for (int e = 0; e < 2; e++) {
+				lim_btn[a * 2 + e] = button(ends[a][e], c);
+				br->addWidget(lim_btn[a * 2 + e]);
+				const std::string pth = std::string("/lim?a=") + (a ? "t" : "p") + "&e=" + code[a][e];
+				const QString nm = names[a][e];
+				QObject::connect(lim_btn[a * 2 + e], &QPushButton::clicked, [this, pth, nm, a, e]() {
+					const bool had = s.lm[a * 2 + e];
+					const QString now_at = qs(s.pos(a, a ? s.tt : s.pt));
+					auto go = [this, pth, nm, now_at]() {
+						cmd(pth);
+						toast(QString("The %1 is now at %2").arg(nm, now_at));
+					};
+					if (!had) {
+						go();
+						return;
+					}
+					sheet->ask(QString("Move the %1 here?").arg(nm),
+						   QString("It is at %1 now; it becomes %2, where the camera points.")
+							   .arg(qs(s.pos(a, s.lv[a * 2 + e])), now_at),
+						   {{QString("Set the %1 here").arg(nm), "primary",
+						     [go](const QString &) { go(); }}});
+				});
+			}
+			col->addLayout(br);
+			lim_clear[a] = button(a ? "Clear the tilt limits" : "Clear the pan limits", c, "ghost");
+			col->addWidget(lim_clear[a], 0, Qt::AlignHCenter);
+			QObject::connect(lim_clear[a], &QPushButton::clicked, [this, a]() {
+				sheet->ask(a ? "Clear the tilt limits?" : "Clear the pan limits?",
+					   QString("The head %1 slowly until both are set again.")
+						   .arg(a ? "tilts" : "turns left and right"),
+					   {{"Clear", "danger", [this, a](const QString &) {
+						     cmd(std::string("/lim?a=") + (a ? "t" : "p") + "&e=c");
+					     }}});
+			});
+			r->addLayout(col, 1);
+		}
+		c->body->addLayout(r);
+		fv->addWidget(head_only(c));
+	}
+	{
+		auto *c = new Card("Gears", fine_body, "motor turns for one camera turn");
+		gear_p = new CalmSpin(c);
+		gear_t = new CalmSpin(c);
+		for (auto *sb : {gear_p, gear_t}) {
+			sb->setRange(0, 400);
+			sb->setDecimals(2);
+			sb->setSingleStep(0.1);
+			sb->setFixedWidth(140);
+			sb->setSpecialValueText("not known");
+		}
+		gear_p->setPrefix("Pan  ");
+		gear_t->setPrefix("Tilt  ");
+		auto *save = button("Save", c);
+		auto *measure = button("Measure them for me", c);
+		c->body->addWidget(hbox(c, {gear_p, gear_t, save, nullptr}));
+		c->body->addWidget(hbox(c, {measure, nullptr}));
+		gear_line =
+			label("The guided setup measures them: the head turns the camera by itself and you say when "
+			      "it has turned a known angle.",
+			      c, "dim");
+		c->body->addWidget(gear_line);
+		QObject::connect(save, &QPushButton::clicked, [this]() {
+			char b[64];
+			snprintf(b, sizeof b, "/set?gp=%.2f&gt=%.2f", gear_p->value(), gear_t->value());
+			cmd(b);
+			gear_p->setProperty("edited", false);
+			gear_t->setProperty("edited", false);
+			toast("Gears saved");
+		});
+		QObject::connect(measure, &QPushButton::clicked, [this]() {
+			show_page(h::pg_setup);
+			wz_open(2);
+		});
+		for (auto *sb : {gear_p, gear_t})
+			QObject::connect(sb, &QDoubleSpinBox::valueChanged, [sb](double) {
+				if (sb->hasFocus())
+					sb->setProperty("edited", true);
+			});
+		fv->addWidget(head_only(c));
+	}
+	{
+		auto *c = new Card("Centre", fine_body);
+		auto *r = new QHBoxLayout();
+		r->addWidget(
+			label("Make where the camera points now \xe2\x80\x9cstraight ahead\xe2\x80\x9d. Limits and "
+			      "presets keep their real places.",
+			      c, "dim"),
+			1);
+		auto *b = button("Set centre here", c);
+		r->addWidget(b);
+		c->body->addLayout(r);
+		QObject::connect(b, &QPushButton::clicked, [this]() {
+			sheet->ask("Make this the centre?", "Angles are then counted from where the camera points now.",
+				   {{"Set centre here", "primary", [this](const QString &) {
+					     stop_stick();
+					     zero_pending = true; // once the head is still (it skips a turning axis)
+					     zero_by = clock_s() + 5.0;
+				     }}});
+		});
+		fv->addWidget(head_only(c));
+	}
+	{
+		auto *c = new Card("Older tracker only", fine_body, "OBS plugin builds before the X70 tracking");
+		sl_tsc = new ValueSlider("Tracking speed",
+					 "The older tracker's speed, as the head's tuning page has it.", 0.05, 1.0,
+					 0.05, c);
+		sl_tramp = new ValueSlider("Tracking smoothness", "", 0.2, 2.0, 0.1, c);
+		sl_tsc->words = [](double x) { return QString("%1 \xc3\x97").arg(x, 0, 'f', 2); };
+		sl_tramp->words = [](double x) { return QString("%1 s").arg(x, 0, 'f', 1); };
+		sl_tsc->changed = [this](double x) {
+			char b[32];
+			snprintf(b, sizeof b, "/set?tsc=%.2f", x);
+			cmd(b);
+		};
+		sl_tramp->changed = [this](double x) {
+			char b[32];
+			snprintf(b, sizeof b, "/set?tramp=%.1f", x);
+			cmd(b);
+		};
+		c->body->addWidget(sl_tsc);
+		c->body->addWidget(sl_tramp);
+		fv->addWidget(head_only(c));
+	}
 	v->addStretch(1);
 	return w;
+}
+
+// the tracker's calibration of the camera (it changes without the head: asked every tick while Setup shows)
+void HeadWindow::refresh_tracking_cal()
+{
+	if (!hooks.calibration) {
+		cal_card->hide();
+		return;
+	}
+	int pr = -1;
+	bool busy = false;
+	const std::string line = hooks.calibration(pr, busy);
+	QString t;
+	if (busy)
+		t = "Calibrating: the camera turns a few degrees and comes back.";
+	else if (line.empty())
+		t = "Not measured yet. Press Calibrate now with someone standing still in the picture (about 10 s). "
+		    "After that the tracker keeps it up to date by itself from the camera's own movement.";
+	else
+		t = qs(line) + ".  It keeps itself up to date from the camera's own movement.";
+	if (cal_line->text() != t)
+		cal_line->setText(t);
+	cal_bar->setVisible(busy);
+	cal_bar->setValue(std::max(0, pr));
+	cal_go->setEnabled(!busy && hooks.calibrate);
+	cal_go->setText(busy ? QString("Calibrating... %1%").arg(std::max(0, pr))
+			     : (line.empty() ? "Calibrate now" : "Calibrate again"));
+	set_prop(cal_go, "kind", line.empty() && !busy ? QVariant("primary") : QVariant());
+	cal_card->set_note(busy           ? "measuring"
+			   : line.empty() ? "not measured yet"
+					  : "measured",
+			   busy           ? 2
+			   : line.empty() ? 2
+					  : 1);
+	cal_card->show();
 }
 
 void HeadWindow::refresh_setup()
@@ -1441,8 +1846,10 @@ void HeadWindow::wz_draw()
 		add_buttons(p, {wz_button(p, "This is centre", "primary",
 					  [this]() {
 						  stop_stick();
-						  cmd("/zero");
-						  cmd("/set?sd=" + std::to_string(s.sd | 2));
+						  // the head skips an axis still turning: sent once
+						  // it is still (refresh)
+						  zero_pending = true;
+						  zero_by = clock_s() + 5.0;
 						  wz_go(1);
 					  }),
 				wz_button(p, "Skip for now", "ghost", [this]() { wz_go(1); })});
@@ -1487,7 +1894,7 @@ void HeadWindow::wz_draw()
 		} else if (wz.gm == 1) {
 			p = wz_page("Step 3 of 6  \xc2\xb7  Gears", "Motor turns for one full camera turn",
 				    "Pan, then tilt.");
-			auto *gp = new QDoubleSpinBox(p), *gt = new QDoubleSpinBox(p);
+			auto *gp = new CalmSpin(p), *gt = new CalmSpin(p);
 			for (auto *sb : {gp, gt}) {
 				sb->setRange(0, 400);
 				sb->setDecimals(2);
@@ -1724,7 +2131,7 @@ void HeadWindow::wz_draw()
 			p = wz_page(
 				"Step 6 of 6  \xc2\xb7  Movement feel", "The gears are needed for this step.",
 				"Without them the head cannot work out speeds in degrees per second. You can still set "
-				"speeds by hand on the Movement page.");
+				"speeds by hand under Fine-tuning.");
 			add_buttons(p, {wz_button(p, "Go to gears", "primary",
 						  [this]() {
 							  wz.i = 2;
@@ -1751,7 +2158,7 @@ void HeadWindow::wz_draw()
 							 .arg(r * 2.0, 0, 'f', 1));
 				QObject::connect(c, &QAbstractButton::clicked, [this, i]() {
 					feel_set(i);
-					QTimer::singleShot(500, [this]() {
+					QTimer::singleShot(500, this, [this]() {
 						if (wz.open && wz.i == 5)
 							wz_draw();
 					});
@@ -1765,10 +2172,9 @@ void HeadWindow::wz_draw()
 			both->addWidget(wz_pad(p), 0, Qt::AlignTop);
 			static_cast<QVBoxLayout *>(p->layout())->addLayout(both);
 			add_buttons(p, {wz_button(p, cur < 0 ? "Keep my own numbers" : "Finish", "primary", [this]() {
-					    if (s.feel_now() < 0)
-						    cmd("/set?sd=" +
-							std::to_string(s.sd |
-								       4)); // keeping their own numbers is a choice too
+					    // done either way (keeping their own numbers is a choice too)
+					    if (!(s.sd & 4))
+						    cmd("/set?sd=" + std::to_string(s.sd | 4));
 					    wz_go(1);
 				    })});
 		}
@@ -1784,7 +2190,7 @@ void HeadWindow::wz_draw()
 			n == 6 ? "It knows its directions, its centre, how far it may travel and how fast to move. Save a "
 				 "few presets next: aim, then click an empty preset."
 			       : "You can finish the open ones any time from the list.");
-		add_buttons(p, {wz_button(p, "Go to Drive & presets", "primary", [this]() {
+		add_buttons(p, {wz_button(p, "Go to Control", "primary", [this]() {
 				    wz.open = false;
 				    wz_draw();
 				    show_page(h::pg_drive);
@@ -1902,149 +2308,7 @@ void HeadWindow::wz_live()
 	}
 }
 
-// ================================ Calibration ================================
-QWidget *HeadWindow::build_calibration()
-{
-	QVBoxLayout *v;
-	QWidget *w =
-		page_widget(this, "Calibration",
-			    "The same settings the guided setup makes, one by one: for a quick fix after the head was "
-			    "moved or rebuilt.",
-			    v);
-	{
-		auto *c = new Card("Directions", w);
-		auto mk = [&](const QString &name, QLabel *&state, const QString &btn, const char *path) {
-			auto *row = new QHBoxLayout();
-			auto *t = label(name, c, nullptr, false);
-			QFont f = t->font();
-			f.setBold(true);
-			t->setFont(f);
-			state = label("", c, "dim", false);
-			auto *b = button(btn, c);
-			row->addWidget(t);
-			row->addSpacing(8);
-			row->addWidget(state, 1);
-			row->addWidget(b);
-			c->body->addLayout(row);
-			const std::string pth = path;
-			QObject::connect(b, &QPushButton::clicked, [this, pth]() { cmd(pth); });
-		};
-		mk("Left / right", cal_dir_pan, "Flip left / right", "/set?invp=1");
-		mk("Up / down", cal_dir_tilt, "Flip up / down", "/set?invt=1");
-		c->body->addWidget(
-			label("Flip one when pushing the stick right (or up) moves the camera the other way. "
-			      "This turns round the stick here, on the head's page and OBS's moves.",
-			      c, "dim"));
-		auto *box = new QHBoxLayout();
-		box->addWidget(label("Joystick box only", c, nullptr, false));
-		box->addStretch(1);
-		box_flip_lr = button("Flip its left / right", c);
-		box_flip_ud = button("Flip its up / down", c);
-		box->addWidget(box_flip_lr);
-		box->addWidget(box_flip_ud);
-		c->body->addLayout(box);
-		QObject::connect(box_flip_lr, &QPushButton::clicked, [this]() { cmd("/boxflip?a=l"); });
-		QObject::connect(box_flip_ud, &QPushButton::clicked, [this]() { cmd("/boxflip?a=u"); });
-		v->addWidget(c);
-	}
-	{
-		auto *c = new Card("Travel limits", w, "drive there on the Drive page, then set the end");
-		auto *row = new QHBoxLayout();
-		row->setSpacing(24);
-		for (int a = 0; a < 2; a++) {
-			auto *col = new QVBoxLayout();
-			col->setSpacing(6);
-			col->addWidget(label(a ? "Tilt" : "Pan", c, "h"), 0, Qt::AlignHCenter);
-			Dial *d = new Dial(a, c);
-			(a ? dial_tilt : dial_pan) = d;
-			col->addWidget(d, 0, Qt::AlignHCenter);
-			QLabel *l = label("", c, "dim");
-			l->setAlignment(Qt::AlignCenter);
-			(a ? dial_tilt_line : dial_pan_line) = l;
-			col->addWidget(l);
-			static const char *ends[2][2] = {{"Set the left end here", "Set the right end here"},
-							 {"Set the bottom here", "Set the top here"}};
-			static const char *code[2][2] = {{"l", "r"}, {"d", "u"}};
-			auto *br = new QHBoxLayout();
-			for (int e = 0; e < 2; e++) {
-				lim_btn[a * 2 + e] = button(ends[a][e], c);
-				br->addWidget(lim_btn[a * 2 + e]);
-				const std::string pth = std::string("/lim?a=") + (a ? "t" : "p") + "&e=" + code[a][e];
-				QObject::connect(lim_btn[a * 2 + e], &QPushButton::clicked,
-						 [this, pth]() { cmd(pth); });
-			}
-			col->addLayout(br);
-			lim_clear[a] = button(a ? "Clear the tilt limits" : "Clear the pan limits", c, "ghost");
-			col->addWidget(lim_clear[a], 0, Qt::AlignHCenter);
-			QObject::connect(lim_clear[a], &QPushButton::clicked, [this, a]() {
-				sheet->ask(a ? "Clear the tilt limits?" : "Clear the pan limits?",
-					   QString("The head %1 slowly until both are set again.")
-						   .arg(a ? "tilts" : "turns left and right"),
-					   {{"Clear", "danger", [this, a](const QString &) {
-						     cmd(std::string("/lim?a=") + (a ? "t" : "p") + "&e=c");
-					     }}});
-			});
-			row->addLayout(col, 1);
-		}
-		c->body->addLayout(row);
-		v->addWidget(c);
-	}
-	{
-		auto *c = new Card("Gears", w, "motor turns for one camera turn");
-		gear_p = new QDoubleSpinBox(c);
-		gear_t = new QDoubleSpinBox(c);
-		for (auto *sb : {gear_p, gear_t}) {
-			sb->setRange(0, 400);
-			sb->setDecimals(2);
-			sb->setSingleStep(0.1);
-			sb->setFixedWidth(150);
-		}
-		gear_p->setPrefix("Pan  ");
-		gear_t->setPrefix("Tilt  ");
-		auto *save = button("Save", c);
-		auto *measure = button("Measure them", c, "ghost");
-		c->body->addWidget(hbox(c, {gear_p, gear_t, save, nullptr, measure}));
-		gear_line = label("0 = not known. The guided setup can measure them.", c, "dim");
-		c->body->addWidget(gear_line);
-		QObject::connect(save, &QPushButton::clicked, [this]() {
-			char b[64];
-			snprintf(b, sizeof b, "/set?gp=%.2f&gt=%.2f", gear_p->value(), gear_t->value());
-			cmd(b);
-			gear_p->setProperty("edited", false);
-			gear_t->setProperty("edited", false);
-		});
-		QObject::connect(measure, &QPushButton::clicked, [this]() {
-			show_page(h::pg_setup);
-			wz_open(2);
-		});
-		for (auto *sb : {gear_p, gear_t})
-			QObject::connect(sb, &QDoubleSpinBox::valueChanged, [sb](double) {
-				if (sb->hasFocus())
-					sb->setProperty("edited", true);
-			});
-		v->addWidget(c);
-	}
-	{
-		auto *c = new Card("Centre", w);
-		auto *row = new QHBoxLayout();
-		row->addWidget(
-			label("Make where the camera points now \xe2\x80\x9cstraight ahead\xe2\x80\x9d. Limits and "
-			      "presets keep their real places.",
-			      c, "dim"),
-			1);
-		auto *b = button("Set centre here", c);
-		row->addWidget(b);
-		c->body->addLayout(row);
-		QObject::connect(b, &QPushButton::clicked, [this]() {
-			sheet->ask("Make this the centre?", "Angles are then counted from where the camera points now.",
-				   {{"Set centre here", "primary", [this](const QString &) { cmd("/zero"); }}});
-		});
-		v->addWidget(c);
-	}
-	v->addStretch(1);
-	return w;
-}
-
+// the fine-tuning on the Setup page
 void HeadWindow::refresh_calibration()
 {
 	cal_dir_pan->setText(s.inv[0] ? "flipped" : "as built");
@@ -2083,10 +2347,11 @@ QWidget *HeadWindow::build_software()
 {
 	QVBoxLayout *v;
 	QWidget *w =
-		page_widget(this, "Software",
+		page_widget(this, "Updates",
 			    "The head and the joystick box update together, from GitHub, over the head's Wi-Fi. The "
 			    "tracking in OBS updates on its own, without restarting OBS.",
 			    v);
+	anchors[h::pg_software] = w;
 	{
 		auto *c = new Card("Head and joystick box", w);
 		fw_head = new FactRow("Head", c);
@@ -2148,8 +2413,13 @@ QWidget *HeadWindow::build_software()
 		c->body->addWidget(up_panel);
 		sw_auto = new SwitchRow("Update automatically", c);
 		c->body->addWidget(sw_auto);
-		sw_auto->clicked = [this]() { cmd("/set?auto=1"); };
-		v->addWidget(c);
+		sw_auto->clicked = [this]() { // (the head toggles it)
+			auto_sent = clock_s();
+			auto_was = s.autoupd;
+			cmd("/set?auto=1");
+			refresh_software();
+		};
+		v->addWidget(head_only(c));
 	}
 	{
 		auto *c = new Card("Tracking in OBS", w);
@@ -2179,9 +2449,9 @@ QWidget *HeadWindow::build_software()
 void HeadWindow::start_update()
 {
 	stop_stick();
-	cmd("/stop"); // the head updates only when still
-	cmd("/fwgo");
+	cmd("/stop"); // the head updates only when still: /fwgo follows once it is (refresh_software)
 	uw.start(s, clock_s());
+	uw.ask_when_still(clock_s());
 	update_shown = true;
 	update_retried = false;
 	refresh_software();
@@ -2192,7 +2462,9 @@ void HeadWindow::refresh_software()
 	const double now = clock_s();
 	fw_head->set(s.fw ? QString("build %1").arg(s.fw) : "-",
 		     s.update_available() ? 2 : (s.lat > 0 && s.fw >= s.lat ? 1 : 0));
-	fw_box->set(s.jon ? QString("build %1").arg(s.jfw) : QString("not switched on"),
+	fw_box->set(!s.online ? QString("-")
+		    : s.jon   ? QString("build %1").arg(s.jfw)
+			      : QString("not switched on"),
 		    s.jon && s.lat > 0 ? (s.jfw >= s.lat ? 1 : 2) : 0);
 	fw_new->set(s.chk ? "asking GitHub..." : (s.lat > 0 ? QString("build %1").arg(s.lat) : "not checked yet"));
 	fw_check->setEnabled(!s.chk && !uw.active);
@@ -2211,22 +2483,27 @@ void HeadWindow::refresh_software()
 	else if (!s.msg.empty() && !uw.active)
 		note = qs(s.msg);
 	else if (s.lat < 0)
-		note = "Press Check now to ask GitHub for the newest build.";
+		note = asked_github ? "Asking GitHub for the newest build..."
+				    : "Press Check now to ask GitHub for the newest build.";
 	fw_note->setText(note);
 	fw_note->setVisible(!note.isEmpty());
-	sw_auto->set(s.autoupd != 0, "Installs new builds by itself when the head is idle.");
+	const bool auto_wait = auto_sent > 0.0 && now - auto_sent < 3.0 && s.autoupd == auto_was;
+	if (!auto_wait)
+		auto_sent = -1.0;
+	sw_auto->set(auto_wait ? !auto_was : s.autoupd != 0,
+		     auto_wait ? QString("Telling the head...")
+			       : QString("Installs new builds by itself when the head is idle."),
+		     auto_wait);
 	// the head refuses while it moves; it was just stopped, so ask once more
 	if (uw.active && uw.end == 0 && !update_retried && s.answering && s.ust == 0 &&
 	    s.msg == "Stop the head first" && now - uw.t0 < 6.0) {
 		update_retried = true;
 		cmd("/stop");
-		QPointer<HeadWindow> self(this);
-		QTimer::singleShot(1200, [self]() {
-			if (self)
-				self->cmd("/fwgo");
-		});
 		uw.t0 = now;
+		uw.ask_when_still(now);
 	}
+	if (uw.go_now(s, now))
+		cmd("/fwgo");
 	// the steps
 	if (s.valid)
 		uw.feed(s, now);
@@ -2255,20 +2532,70 @@ void HeadWindow::refresh_software()
 	core_update->setText(busy ? "Checking..." : "Update tracking now");
 }
 
-// ================================ Network ================================
-QWidget *HeadWindow::build_network()
+// ================================ System ================================
+// Health (one line when all is well), the motors, the connection, the Wi-Fi form and the head's own report.
+QWidget *HeadWindow::build_system()
 {
 	QVBoxLayout *v;
-	QWidget *w = page_widget(this, "Network", "", v);
+	QWidget *w = page_widget(this, "System", "", v);
+	anchors[h::pg_motors] = w;
+	{
+		health_card = new Card("Health check", w);
+		health_line = label("", health_card);
+		health_toggle = button("Show all checks", health_card, "link");
+		health_card->body->addWidget(hbox(health_card, {health_line, nullptr, health_toggle}));
+		for (int i = 0; i < 10; i++) {
+			auto *r = new CheckRow(health_card);
+			health_card->body->addWidget(r);
+			health_rows.push_back(r);
+		}
+		QObject::connect(health_toggle, &QPushButton::clicked, [this]() {
+			health_open = !health_open;
+			refresh_system();
+		});
+		v->addWidget(health_card);
+	}
+	auto *grid = new QHBoxLayout();
+	grid->setSpacing(14);
+	{
+		auto *c = new Card("Motors and camera", w);
+		sw_motors = new SwitchRow("Motors powered", c);
+		c->body->addWidget(sw_motors);
+		sw_motors->clicked = [this]() {
+			auto go = [this]() {
+				motors_sent = clock_s();
+				motors_was = s.on;
+				cmd(s.on ? "/en?on=0" : "/en?on=1");
+				refresh_system();
+			};
+			if (s.on)
+				sheet->ask("Release the motors?",
+					   "The camera can then be turned by hand. It may sag under its own weight.",
+					   {{"Release them", "danger", [go](const QString &) { go(); }}});
+			else
+				go();
+		};
+		auto *ln = new QFrame(c);
+		ln->setFixedHeight(1);
+		ln->setStyleSheet(QString("background:%1").arg(LN));
+		c->body->addWidget(ln);
+		ov_where = new FactRow("Aimed at", c);
+		ov_speed = new FactRow("Top speed", c);
+		ov_driver = new FactRow("Moved by", c);
+		c->body->addWidget(ov_where);
+		c->body->addWidget(ov_speed);
+		c->body->addWidget(ov_driver);
+		c->body->addStretch(1);
+		grid->addWidget(head_only(c), 1);
+	}
 	{
 		auto *c = new Card("Connection", w);
 		nw_addr = new FactRow("Head address", c);
 		nw_wifi = new FactRow("Wi-Fi signal", c);
 		nw_box = new FactRow("Joystick box", c);
-		nw_link = new FactRow("This window reaches it at", c);
 		nw_up = new FactRow("Running for", c);
 		nw_mem = new FactRow("Free memory", c);
-		for (FactRow *r : {nw_addr, nw_wifi, nw_box, nw_link, nw_up, nw_mem})
+		for (FactRow *r : {nw_addr, nw_wifi, nw_box, nw_up, nw_mem})
 			c->body->addWidget(r);
 		auto *open = button("Open the head's own page in a browser", c, "link");
 		c->body->addWidget(open, 0, Qt::AlignLeft);
@@ -2276,21 +2603,32 @@ QWidget *HeadWindow::build_network()
 			if (!addr.empty())
 				QDesktopServices::openUrl(QUrl(qs("http://" + addr + "/")));
 		});
-		v->addWidget(c);
+		c->body->addStretch(1);
+		grid->addWidget(c, 1);
 	}
+	v->addLayout(grid);
+
+	// the Wi-Fi details and the device password, folded away: rarely changed, and a typo takes the head off the network
+	wf_pass_note = label("", w);
+	wf_pass_note->setStyleSheet(QString("color:%1").arg(lvl_fg(3)));
+	wf_pass_note->hide();
+	v->addWidget(wf_pass_note);
+	QVBoxLayout *wv;
+	wifi_toggle = fold(w, v, "Change the Wi-Fi or the device password", wifi_body, wv);
+	anchors[h::pg_network] = wifi_toggle;
 	{
-		auto *c = new Card("Wi-Fi and password", w, "saved on the head and the joystick box");
+		auto *c = new Card("Wi-Fi and password", wifi_body, "saved on the head and the joystick box");
 		auto *g = new QGridLayout();
 		g->setHorizontalSpacing(12);
 		g->setVerticalSpacing(8);
-		auto field = [&](int row, const QString &name, QLineEdit *&e, bool pass, const QString &ph) {
-			g->addWidget(label(name, c, nullptr, false), row, 0);
+		auto field = [&](int r, const QString &name, QLineEdit *&e, bool pass, const QString &ph) {
+			g->addWidget(label(name, c, nullptr, false), r, 0);
 			e = new QLineEdit(c);
 			e->setPlaceholderText(ph);
 			if (pass)
 				e->setEchoMode(QLineEdit::Password);
 			e->setMaxLength(63);
-			g->addWidget(e, row, 1);
+			g->addWidget(e, r, 1);
 		};
 		field(0, "Wi-Fi name", wf_s, false, "leave empty to keep the one saved");
 		field(1, "Wi-Fi password", wf_p, true, "leave empty to keep the one saved");
@@ -2302,8 +2640,6 @@ QWidget *HeadWindow::build_network()
 		field(5, "Device password", wf_d, true, "8 characters or more; empty keeps it");
 		g->setColumnStretch(1, 1);
 		c->body->addLayout(g);
-		wf_pass_note = label("", c);
-		c->body->addWidget(wf_pass_note);
 		wf_note =
 			label("The device password protects the head's own X70-Head Wi-Fi and manual updates. The head "
 			      "restarts after saving and joins whichever saved network is in range.",
@@ -2328,10 +2664,108 @@ QWidget *HeadWindow::build_network()
 		QObject::connect(wf_second, &QCheckBox::toggled, check);
 		check();
 		QObject::connect(wf_save, &QPushButton::clicked, [this]() { save_wifi(); });
-		v->addWidget(c);
+		wv->addWidget(head_only(c));
+	}
+
+	// the head's own report, for asking for help: refreshed by itself while it shows
+	QVBoxLayout *dv;
+	diag_toggle = fold(w, v, "The head's report: recent events, and why it moves (or not)", diag_body, dv);
+	anchors[h::pg_diagnostics] = diag_toggle;
+	{
+		auto mk = [&](const QString &title, QPlainTextEdit *&text) {
+			auto *c = new Card(title, diag_body, "refreshed every few seconds");
+			text = new QPlainTextEdit(c);
+			text->setReadOnly(true);
+			text->setLineWrapMode(QPlainTextEdit::NoWrap);
+			text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+			text->setMinimumHeight(200);
+			c->body->addWidget(text);
+			dv->addWidget(c);
+		};
+		mk("Recent events", log_text);
+		mk("Why it moves (or not)", diag_text);
+		auto *copy = button("Copy the report", diag_body);
+		copy->setToolTip("Both, with the head's build and address, ready to paste into a message.");
+		dv->addWidget(copy, 0, Qt::AlignLeft);
+		QObject::connect(copy, &QPushButton::clicked, [this, copy]() {
+			QString r =
+				QString("X70 head at %1, build %2, joystick box %3\n\n== Recent events ==\n%4\n\n== Why it "
+					"moves (or not) ==\n%5\n")
+					.arg(qs(addr))
+					.arg(s.fw)
+					.arg(s.jon ? QString("build %1").arg(s.jfw) : QString("not seen"))
+					.arg(log_text->toPlainText(), diag_text->toPlainText());
+			QApplication::clipboard()->setText(r);
+			copy->setText("Copied");
+			QTimer::singleShot(1500, copy, [copy]() { copy->setText("Copy the report"); });
+		});
 	}
 	v->addStretch(1);
 	return w;
+}
+
+void HeadWindow::refresh_system()
+{
+	const auto hc = h::health(s);
+	int look = 0;
+	for (const auto &c : hc)
+		look += c.lvl > 1 ? 1 : 0;
+	const bool all = health_open || look > 0;
+	for (size_t i = 0; i < health_rows.size(); i++) {
+		if (i >= hc.size() || !all) {
+			health_rows[i]->hide();
+			continue;
+		}
+		const auto &c = hc[i];
+		const int go = c.go;
+		static const char *where[h::pg_count] = {"Control", "Control", "Setup",  "Setup", "Setup",
+							 "Updates", "Wi-Fi",   "Report", "Motors"};
+		health_rows[i]->set(c.lvl, qs(c.text), qs(c.hint), go >= 0 && c.lvl > 1 ? where[go] : QString());
+		health_rows[i]->go = [this, go]() { show_page(go); };
+		health_rows[i]->show();
+	}
+	health_line->setText(look ? QString("%1 of %2 checks need a look").arg(look).arg(hc.size())
+				  : QString("All %1 checks are good").arg(hc.size()));
+	health_line->setStyleSheet(QString("color:%1;font-weight:600").arg(lvl_fg(look ? 2 : 1)));
+	health_toggle->setVisible(!look);
+	health_toggle->setText(health_open ? "Hide" : "Show all checks");
+	health_card->set_note("");
+
+	const double now = clock_s();
+	const bool motors_wait = motors_sent > 0.0 && now - motors_sent < 3.0 && s.on == motors_was;
+	if (!motors_wait)
+		motors_sent = -1.0;
+	sw_motors->set(motors_wait ? !motors_was : s.on != 0,
+		       motors_wait ? QString("Telling the head...")
+		       : s.on      ? "Holding the camera where it is aimed."
+				   : "Released: the camera can be turned by hand, and it may sag.",
+		       motors_wait);
+	ov_where->set(QString("Pan %1  \xc2\xb7  Tilt %2").arg(qs(s.pos(0, s.pt)), qs(s.pos(1, s.tt))));
+	const double dps = s.dps(0, s.max);
+	ov_speed->set(std::isnan(dps) ? QString("%1 RPM (gears not known)").arg(s.max)
+				      : QString("%1\xc2\xb0/s").arg(dps, 0, 'f', 0));
+	static const char *src[] = {"nothing: holding still", "a stick (this window, the head's page or the box)",
+				    "OBS (tracking or a preset)", "OBS, but following is off"};
+	ov_driver->set(src[std::clamp(s.src, 0, 3)], s.src == 3 ? 2 : 0);
+
+	const bool up = s.valid && s.online;
+	nw_addr->set(s.ip.empty() ? "-"
+				  : (s.ip == addr ? qs(s.ip) : QString("%1  (reached at %2)").arg(qs(s.ip), qs(addr))));
+	nw_wifi->set(up ? QString("%1 dBm, %2").arg(s.rssi).arg(s.wifi_words()) : QString("-"),
+		     up && s.rssi < -70 ? 2 : 0);
+	nw_box->set(!up     ? QString("-")
+		    : s.jon ? QString("%1, build %2").arg(qs(s.jip)).arg(s.jfw)
+			    : QString("not seen"));
+	nw_up->set(up ? qs(h::uptime_words(s.up)) : QString("-"));
+	nw_mem->set(QString("%1 KB (largest piece %2 KB)").arg(s.heap).arg(s.blk), up && s.blk < 30 ? 2 : 0);
+	if (s.dpw) {
+		wf_pass_note->setText("The device password is still the default, which is published on the internet. "
+				      "Set your own under \xe2\x80\x9c"
+				      "Change the Wi-Fi or the device password\xe2\x80\x9d.");
+		wf_pass_note->show();
+	} else {
+		wf_pass_note->hide();
+	}
 }
 
 // Only what was typed is sent; an empty field keeps what the head has (x70_head.ino /wifisave). The second network
@@ -2384,65 +2818,6 @@ void HeadWindow::save_wifi()
 		     }}});
 }
 
-void HeadWindow::refresh_network()
-{
-	nw_addr->set(s.ip.empty() ? "-" : qs(s.ip));
-	nw_wifi->set(QString("%1 dBm, %2").arg(s.rssi).arg(s.wifi_words()), s.rssi >= -70 ? 0 : 2);
-	nw_box->set(s.jon ? QString("%1, build %2").arg(qs(s.jip)).arg(s.jfw) : QString("not seen"));
-	nw_link->set(qs(addr));
-	nw_up->set(qs(h::uptime_words(s.up)));
-	nw_mem->set(QString("%1 KB (largest piece %2 KB)").arg(s.heap).arg(s.blk), s.blk >= 30 ? 0 : 2);
-	if (s.dpw) {
-		wf_pass_note->setText(
-			"The device password is still the default, which is published on the internet. Set "
-			"your own below.");
-		wf_pass_note->setStyleSheet(QString("color:%1").arg(lvl_fg(3)));
-		wf_pass_note->show();
-	} else {
-		wf_pass_note->hide();
-	}
-}
-
-// ================================ Diagnostics ================================
-QWidget *HeadWindow::build_diagnostics()
-{
-	QVBoxLayout *v;
-	QWidget *w =
-		page_widget(this, "Diagnostics",
-			    "What the head has done recently, and everything about why it is or is not moving. Copy "
-			    "them into a message when asking for help.",
-			    v);
-	auto mk = [&](const QString &title, const char *path, QPlainTextEdit *&text) {
-		auto *c = new Card(title, w);
-		text = new QPlainTextEdit(c);
-		text->setReadOnly(true);
-		text->setLineWrapMode(QPlainTextEdit::NoWrap);
-		text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-		text->setMinimumHeight(220);
-		text->setPlainText("loading...");
-		c->body->addWidget(text);
-		auto *refresh = button("Refresh", c);
-		auto *copy = button("Copy", c);
-		c->body->addWidget(hbox(c, {refresh, copy, nullptr}));
-		const std::string p = path;
-		QObject::connect(refresh, &QPushButton::clicked, [this, p]() {
-			if (lk)
-				lk->fetch_text(p);
-		});
-		QPlainTextEdit *t = text;
-		QObject::connect(copy, &QPushButton::clicked, [t, copy]() {
-			QApplication::clipboard()->setText(t->toPlainText());
-			copy->setText("Copied");
-			QTimer::singleShot(1500, copy, [copy]() { copy->setText("Copy"); });
-		});
-		v->addWidget(c);
-	};
-	mk("Recent events", "/log", log_text);
-	mk("Why it moves (or not)", "/diag", diag_text);
-	v->addStretch(1);
-	return w;
-}
-
 // ================================ every tick ================================
 void HeadWindow::tick()
 {
@@ -2452,25 +2827,29 @@ void HeadWindow::tick()
 		addr = a;
 		lk = h::get(addr);
 		seen_gen = 0;
+		s = h::status();
 		uw = h::update_watch();
 		update_shown = false;
+		asked_github = false;
 		title_addr->setText(qs(addr));
 	}
+	const std::string finding = hooks.finding ? hooks.finding() : std::string();
 	if (!lk) {
 		if (stack->currentWidget() != no_head)
 			stack->setCurrentWidget(no_head);
 		headline->setText("No head");
 		headline->setStyleSheet("");
-		detail->setText("");
+		detail_full.clear();
+		show_detail();
 		conn->set(0, "Not set up");
 		who->set(0, "");
 		nav->setEnabled(false);
 		stop->setEnabled(false);
+		banner->hide();
+		nh_finding->setText(qs(finding));
+		nh_finding->setVisible(!finding.empty());
 		return;
 	}
-	nav->setEnabled(true);
-	if (stack->currentWidget() == no_head)
-		stack->setCurrentIndex(std::max(0, nav->currentRow()));
 	if (isVisible())
 		lk->watch(1);
 	const uint64_t g = lk->generation();
@@ -2481,25 +2860,86 @@ void HeadWindow::tick()
 	} else if (wz.open && wz_auto_btn) {
 		wz_live();
 	}
-	if (stack->currentIndex() == h::pg_diagnostics) {
+	if (!s.valid)
+		refresh_waiting(); // (the search's words change without the head)
+	const double now = clock_s();
+	// a click not yet answered: back to what the head says once it has had time
+	if ((follow_sent > 0.0 && now - follow_sent > 3.0) || (preset_going >= 0 && now - preset_sent > 20.0))
+		refresh_control();
+	if (motors_sent > 0.0 && now - motors_sent > 3.0)
+		refresh_system();
+	if (banner->isVisible()) {
+		QString b = "The head is not answering: what it last reported is shown, greyed.";
+		if (!finding.empty())
+			b += "  " + qs(finding) + ".";
+		if (banner_text->text() != b)
+			banner_text->setText(b);
+	}
+	const int page = nav->currentRow();
+	if (page == np_system && diag_body->isVisible()) {
+		if (now - diag_asked > 5.0 && s.online) {
+			diag_asked = now;
+			lk->fetch_text("/log");
+			lk->fetch_text("/diag");
+		}
 		uint64_t tg = 0;
 		std::string t = lk->text("/log", &tg);
-		if (tg != log_gen) {
+		if (tg != log_gen || log_text->toPlainText().isEmpty()) {
 			log_gen = tg;
-			log_text->setPlainText(qs(t));
+			log_text->setPlainText(
+				tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
 		}
 		t = lk->text("/diag", &tg);
-		if (tg != diag_gen) {
+		if (tg != diag_gen || diag_text->toPlainText().isEmpty()) {
 			diag_gen = tg;
-			diag_text->setPlainText(qs(t));
+			diag_text->setPlainText(
+				tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
 		}
 	}
-	if (stack->currentIndex() == h::pg_software)
+	if (page == np_updates)
 		refresh_software(); // the tracking line changes without the head
+	if (page == np_setup)
+		refresh_tracking_cal();
+}
+
+// The head has not answered yet (just opened, switched off, or at another address): a page that says so, and what
+// OBS is doing about it, instead of pages full of zeros.
+void HeadWindow::refresh_waiting()
+{
+	if (stack->currentWidget() != waiting)
+		stack->setCurrentWidget(waiting);
+	nav->setEnabled(false);
+	const bool tried = !s.error.empty();
+	wait_title->setText(tried ? "The head is not answering" : "Connecting to the head...");
+	wait_text->setText(
+		tried ? QString("Nothing answered at %1 (%2). The head may be switched off, still starting (about 20 s), "
+				"or on another address: OBS looks for it on the network by itself and uses its new address "
+				"when it finds it.")
+				.arg(qs(addr), qs(s.error))
+		      : QString("Asking %1.").arg(qs(addr)));
+	const std::string f = hooks.finding ? hooks.finding() : std::string();
+	wait_finding->setText(qs(f));
+	wait_finding->setVisible(!f.empty());
+	wait_find->setVisible(tried && hooks.find_head);
+	headline->setText(tried ? "Not reachable" : "Connecting");
+	headline->setStyleSheet(tried ? QString("color:%1").arg(lvl_fg(3)) : QString());
+	detail_full.clear();
+	show_detail();
+	who->set(0, "");
+	conn->set(tried ? 3 : 0, tried ? "Not reachable" : "Connecting");
+	stop->setEnabled(true);
+	banner->hide();
 }
 
 void HeadWindow::refresh()
 {
+	if (!s.valid) {
+		refresh_waiting();
+		return;
+	}
+	if (stack->currentWidget() == waiting || stack->currentWidget() == no_head)
+		stack->setCurrentIndex(std::max(0, nav->currentRow()));
+	nav->setEnabled(true);
 	const h::headline hl = h::headline_of(s);
 	QString text = qs(hl.text);
 	if (hl.countdown >= 0)
@@ -2508,38 +2948,47 @@ void HeadWindow::refresh()
 		text += QString("  %1%").arg(hl.progress);
 	headline->setText(text);
 	headline->setStyleSheet(hl.lvl ? QString("color:%1").arg(lvl_fg(hl.lvl)) : QString());
-	QString d = qs(hl.detail);
-	if (!hl.where.empty() && d.isEmpty())
-		d = qs(hl.where);
-	detail->setText(d);
-	detail->setToolTip(qs(hl.calibration));
+	detail_full = qs(hl.detail);
+	if (!hl.where.empty() && detail_full.isEmpty())
+		detail_full = qs(hl.where);
+	show_detail();
+	detail->setToolTip(detail_full + (hl.calibration.empty() ? QString() : "\n\n" + qs(hl.calibration)));
 	who->set(hl.who_lvl, qs(hl.who), false);
 
-	const bool up = s.valid && s.answering;
-	if (!s.valid)
-		conn->set(s.error.empty() ? 0 : 3, s.error.empty() ? "Connecting" : "Not reachable");
-	else if (!s.answering)
+	// up: the head answered in the last 4 s (one request that failed does not take the window away)
+	const bool up = s.online;
+	if (!up)
 		conn->set(s.ust > 0 ? 2 : 3, s.ust > 0 ? "Restarting" : "Not answering");
 	else
 		conn->set(1, QString("Connected  \xc2\xb7  build %1").arg(s.fw));
 	conn->setToolTip(qs(s.error));
-	stop->setEnabled(up);
-	// the pages work only while the head answers (Diagnostics keeps the last copy readable)
-	for (int i = 0; i < h::pg_count; i++)
-		if (i != h::pg_diagnostics && i != h::pg_software)
-			pages[i]->setEnabled(up);
+	stop->setEnabled(true); // sent first; a head that is not answering gets it as soon as it does
+	for (QWidget *w : needs_head)
+		w->setEnabled(up);
+	banner->setVisible(!up && s.ust == 0);
 	if (!up)
 		stop_stick();
-	if (!s.valid)
-		return;
-	refresh_overview();
-	refresh_drive();
-	refresh_movement();
+	refresh_control();
 	refresh_setup();
+	refresh_movement();
 	refresh_calibration();
 	refresh_software();
-	refresh_network();
+	refresh_system();
 	refresh_nav();
+	// by itself: the newest build (not while OBS is live), and the centre once the head is still
+	if (up && !asked_github && s.lat < 0 && !s.chk && !(hooks.live && hooks.live())) {
+		asked_github = true;
+		cmd("/fw");
+	}
+	if (zero_pending) {
+		const bool still = s.src == 0 && std::fabs(s.vn[0]) < 1e-3 && std::fabs(s.vn[1]) < 1e-3;
+		if (up && (still || clock_s() > zero_by)) {
+			zero_pending = false;
+			cmd("/zero");
+			cmd("/set?sd=" + std::to_string(s.sd | 2));
+			toast("Centre set where the camera points");
+		}
+	}
 }
 
 void HeadWindow::refresh_nav()
@@ -2553,12 +3002,11 @@ void HeadWindow::refresh_nav()
 	int worst = 0;
 	for (const auto &a : al)
 		worst = std::max(worst, a.lvl);
-	badge(h::pg_overview, al.empty() ? QString() : QString::number(al.size()), worst);
+	badge(np_control, al.empty() ? QString() : QString::number(al.size()), worst);
 	const int n = s.setup_done();
-	badge(h::pg_setup, n < 6 ? QString("%1/6").arg(n) : QString(), 2);
-	badge(h::pg_software, s.update_available() || (s.jon && s.lat > 0 && s.jfw < s.lat) ? "new" : "", 2);
-	badge(h::pg_network, s.dpw ? "!" : "", 3);
-	badge(h::pg_diagnostics, !s.dp || !s.dt ? "!" : "", 3);
+	badge(np_setup, n < 6 ? QString("%1/6").arg(n) : QString(), 2);
+	badge(np_updates, s.update_available() || (s.jon && s.lat > 0 && s.jfw < s.lat) ? "new" : "", 2);
+	badge(np_system, s.dpw || !s.dp || !s.dt ? "!" : "", 3);
 	nav->viewport()->update();
 }
 

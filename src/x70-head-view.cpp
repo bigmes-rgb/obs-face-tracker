@@ -131,7 +131,7 @@ std::vector<check> health(const status &s)
 		h.push_back({lv_good, "Motors powered and holding", "", pg_none});
 	else
 		h.push_back({lv_attention, "Motors are switched off", "Switch them on with \"Motors powered\" below.",
-			     pg_overview});
+			     pg_motors});
 	if (s.pl && s.tl)
 		h.push_back({lv_good, "Travel limits set", "", pg_none});
 	else
@@ -166,7 +166,7 @@ std::vector<check> health(const status &s)
 			     "Restart the head before a service.", pg_none});
 	if (s.update_available())
 		h.push_back(
-			{lv_attention, "Update available: build " + num(s.lat), "On the Software page.", pg_software});
+			{lv_attention, "Update available: build " + num(s.lat), "On the Updates page.", pg_software});
 	else
 		h.push_back({lv_good,
 			     s.lat < 0 ? "Running build " + num(s.fw) + " (newest not checked yet)"
@@ -318,6 +318,19 @@ void update_watch::start(const status &s, double t)
 	why.clear();
 	box_state = waiting;
 	box_words = box ? "Joystick box: next, after the head" : "Joystick box: not switched on";
+	go_pending = false;
+}
+
+bool update_watch::go_now(const status &s, double t)
+{
+	if (!go_pending)
+		return false;
+	const bool still = s.valid && s.answering && s.src == 0 && std::fabs(s.vn[0]) < 1e-3 &&
+			   std::fabs(s.vn[1]) < 1e-3;
+	if (!still && t < go_by)
+		return false;
+	go_pending = false;
+	return true;
 }
 
 void update_watch::feed(const status &s, double t)
@@ -331,6 +344,10 @@ void update_watch::feed(const status &s, double t)
 	if (!s.answering) { // restarting: the download was nearly done, so it is installing now
 		if (end == 0 && stage == 3 && pct >= 95)
 			stage = 4;
+		if (end == 0 && t - t0 > 360.0) { // an update takes 1 to 2 minutes
+			end = 2;
+			why = "The head has not answered for 6 minutes. Check that it is switched on and on the Wi-Fi.";
+		}
 		return;
 	}
 	if (end == 0) {

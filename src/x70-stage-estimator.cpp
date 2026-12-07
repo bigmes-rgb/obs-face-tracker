@@ -9,6 +9,7 @@ static const float ACC_BH = 3.0f;      // body heights / s^2 the movement model 
 static const float ACC_BH_TILT = 2.0f; // up and down people move less
 static const float MEAS_FOL = 0.015f;  // follower noise, body heights (0.3-0.4 % of the width on service footage)
 static const float MEAS_DET = 0.03f;   // detector box / pose noise, body heights
+static const double PACE_S = 1.0;      // s of measurements his pace is taken over
 static const float MEAS_TILT = 0.03f;
 // A measurement farther from the estimate than he can have moved is a jump: four times the filter's own uncertainty,
 // at least JUMP_MIN_BH and at most JUMP_BH body heights. (On the real head a box that took in two people moved the
@@ -101,6 +102,28 @@ bool head_history::at(double t, float &pan, float &tilt) const
 	return true;
 }
 
+// Least-squares slope of the angles over time (degrees per second); false with fewer than min_n points.
+template<class V> static bool lsq_slope(const V &pts, size_t min_n, float &slope)
+{
+	if (pts.size() < min_n)
+		return false;
+	double st_ = 0, sp = 0, stt = 0, stp = 0;
+	const double t0 = pts.front().t;
+	for (const auto &r : pts) {
+		const double x = r.t - t0;
+		st_ += x;
+		sp += r.p;
+		stt += x * x;
+		stp += x * r.p;
+	}
+	const double n = (double)pts.size();
+	const double den = n * stt - st_ * st_;
+	if (den <= 1e-9)
+		return false;
+	slope = (float)((n * stp - st_ * sp) / den);
+	return true;
+}
+
 static void ax_init(stage_estimator::axis &a, float p, float r)
 {
 	a.p = p;
@@ -155,6 +178,7 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 		st.t_last_meas = tc;
 		jumps = 0;
 		recent.clear();
+		pace_pts.clear();
 	} else {
 		if (tc < st.t - 1e-4)
 			return false; // a picture older than the estimate (a detector look while the follower runs)
@@ -182,6 +206,7 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 			ax_init(p, zp, rp);
 			ax_init(t, zt, rt);
 			recent.clear();
+			pace_pts.clear();
 			resets++;
 		}
 		jumps = 0;
@@ -197,22 +222,15 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 	recent.push_back({tc, zp});
 	while (!recent.empty() && tc - recent.front().t > 0.25)
 		recent.erase(recent.begin());
-	if (recent.size() >= 3) {
-		double st_ = 0, sp = 0, stt = 0, stp = 0;
-		const double t0 = recent.front().t;
-		for (const auto &r : recent) {
-			const double x = r.t - t0;
-			st_ += x;
-			sp += r.p;
-			stt += x * x;
-			stp += x * r.p;
-		}
-		const double n = (double)recent.size();
-		const double den = n * stt - st_ * st_;
-		st.vpan_quick = den > 1e-9 ? (float)((n * stp - st_ * sp) / den) : st.pan.v;
-	} else {
+	if (!lsq_slope(recent, 3, st.vpan_quick))
 		st.vpan_quick = st.pan.v;
-	}
+	// his pace: the same over the last second. A walking body speeds up and slows down with every step (1-4 degrees/s
+	// within one walk on the 6 Dec sermon); over a second the steps average out, and the camera follows that.
+	pace_pts.push_back({tc, zp});
+	while (!pace_pts.empty() && tc - pace_pts.front().t > PACE_S)
+		pace_pts.erase(pace_pts.begin());
+	if (pace_pts.back().t - pace_pts.front().t < 0.3 || !lsq_slope(pace_pts, 5, st.vpan_pace))
+		st.vpan_pace = st.pan.v; // too little of his walk seen yet
 	st.head_top_deg = st.tilt.p;
 	if (m.eyes_known) {
 		const float ze = ht + g.tilt_of(m.y_eyes);

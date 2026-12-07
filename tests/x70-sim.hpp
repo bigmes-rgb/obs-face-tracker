@@ -223,6 +223,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			in.subj_pan = p;
 			in.subj_vpan = vp;
 			in.subj_vpan_quick = est.get().vpan_quick;
+			in.subj_vpan_pace = est.get().vpan_pace;
 			in.precise = c.follower;
 			in.subj_age = (float)std::max(0.0, now - est.get().t);
 			in.subj_head = h;

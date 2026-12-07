@@ -21,8 +21,11 @@
 #include "x70-status.hpp"
 #include "x70-v2-types.hpp"
 
-#define X70_BRAIN_ABI 1
-#define X70_BRAIN_ENTRY "x70_brain_module_v1" // the one symbol a brain library exports (the number is the ABI)
+// 2 (Dec 2026): note() and ext() for the telemetry (who did what, next to the recording)
+#define X70_BRAIN_ABI 2
+// The one symbol a brain library exports. Its number is the version of struct module below (unchanged since ABI 1),
+// so a plugin of any ABI can read a brain's ABI and refuse one that does not fit.
+#define X70_BRAIN_ENTRY "x70_brain_module_v1"
 
 namespace x70brain {
 
@@ -89,6 +92,19 @@ public:
 	virtual void v2_out(out_s &out) const = 0;
 	virtual void v2_geom(geom_s &out) const = 0;
 	virtual bool v2_solving() const = 0; // a calibration is being worked out (on its own thread)
+
+	// ---- telemetry (ABI 2, see x70-telemetry.hpp)
+	// Something the plugin saw that the tracking cannot see itself: what a person did (LOCK, pause, a setting changed,
+	// the dock's buttons), what OBS did (a recording or a stream started, the scene on air changed), the tracking
+	// switched to a newer build. 'who' is an x70::actor, t the plugin clock. Any thread. The tracking writes it into
+	// the session's event log next to its own decisions, and into the subtitles of an OBS recording:
+	//   what "recording-start" / "recording-file": detail = the video file's path (a new file: a split);
+	//        "recording-continue": detail = "<t0> <paused seconds> <path>" (handed to a newer tracking mid-recording);
+	//        "recording-stop", "recording-pause", "recording-resume".
+	virtual void note(double t, int who, const char *what, const char *detail) = 0;
+	// Room for a later plugin and tracking to agree on more without a new interface: false when this brain does not
+	// know 'what'.
+	virtual bool ext(const char *what, const std::string &in, std::string &out) = 0;
 
 protected:
 	~instance() = default; // destroyed by its module (module::destroy), never by the shell

@@ -54,7 +54,11 @@ public:
 	int pt_follow_starts() const override { return pt.follow_starts(); }
 	int pt_state() const override { return (int)pt.state(); }
 	int pt_people() const override { return pt.people(); }
-	void pt_take_event(std::string &out) override { out = pt.take_event(); }
+	void pt_take_event(std::string &out) override
+	{
+		out = pt.take_event();
+		v2.presenter_event(out); // (the plugin logs it too)
+	}
 
 	// ---- X70 protocol 2
 	void v2_set_session_dir(const std::string &dir) override { v2.session_dir = dir; }
@@ -109,6 +113,14 @@ public:
 		o.err_tilt = i.law.err_tilt;
 	}
 	bool v2_solving() const override { return v2.solving && !v2.solved; }
+	void note(double t, int who, const char *what, const char *detail) override { v2.note(t, who, what, detail); }
+	bool ext(const char *what, const std::string &in, std::string &out) override
+	{
+		(void)what;
+		(void)in;
+		out.clear();
+		return false;
+	}
 	void v2_geom(x70brain::geom_s &g) const override
 	{
 		g.width = v2.geom.width;

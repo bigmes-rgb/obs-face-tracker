@@ -313,6 +313,55 @@ void v2_handle::handed_over()
 	dir_sent = session_dir;
 	seen = h.inst;
 	refresh();
+	// the new tracking's event log starts with what it is, and carries on the recording's subtitles
+	const double now = last_now;
+	const module *m = h.brain();
+	h.inst->note(now, 5, "tracking-update", (std::string("tracking switched to ") + (m ? m->name : "?")).c_str());
+	recording_s r;
+	{
+		std::lock_guard<std::mutex> lk(rec_mtx);
+		r = recording;
+	}
+	if (r.on) {
+		char b[64];
+		const double paused = r.paused + (r.paused_at >= 0.0 ? now - r.paused_at : 0.0);
+		snprintf(b, sizeof b, "%.6f %.6f ", r.t0, paused);
+		h.inst->note(now, 3, "recording-continue", (b + r.path).c_str());
+		if (r.paused_at >= 0.0)
+			h.inst->note(now, 3, "recording-pause", "");
+	}
+}
+
+void v2_handle::recording_note(double now, const char *what, const std::string &path)
+{
+	{
+		std::lock_guard<std::mutex> lk(rec_mtx);
+		const std::string w = what;
+		if (w == "recording-start" || w == "recording-file") {
+			recording.on = true;
+			recording.t0 = now;
+			recording.paused = 0.0;
+			recording.paused_at = -1.0;
+			recording.path = path;
+		} else if (w == "recording-stop") {
+			recording.on = false;
+		} else if (w == "recording-pause") {
+			if (recording.paused_at < 0.0)
+				recording.paused_at = now;
+		} else if (w == "recording-resume") {
+			if (recording.paused_at >= 0.0)
+				recording.paused += now - recording.paused_at;
+			recording.paused_at = -1.0;
+		}
+	}
+	std::lock_guard<std::mutex> lk(h.mtx);
+	h.inst->note(now, 3, what, path.c_str());
+}
+
+void v2_handle::note(double t, int who, const char *what, const std::string &detail)
+{
+	std::lock_guard<std::mutex> lk(h.mtx);
+	h.inst->note(t, who, what, detail.c_str());
 }
 
 void v2_handle::sync()
@@ -378,6 +427,7 @@ bool v2_handle::tick(double now, float second, ptz_backend *dev, handle &pt, boo
 		     const x70v2_extra &extra, bool &save_calibration)
 {
 	(void)pt; // the brain's own presenter (the same handle)
+	last_now = now;
 	sync();
 	if (session_dir != dir_sent) {
 		h.inst->v2_set_session_dir(session_dir);

@@ -20,6 +20,7 @@
 #include "../src/x70-v2.hpp"
 #endif
 #include "../src/x70-motion-profile.hpp"
+#include "../src/x70-telemetry.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -197,9 +198,121 @@ static void joystick_at(double t, bool &on, float &vp, float &vt)
 		}
 }
 
+#ifndef X70_VIA_BRAIN
+// A head with its tilt direction set the wrong way round (6 Dec 2026): it reports tilting up while the camera tilts
+// down. Calibrated (stored), the operator tilts with the joystick: the tracking must see the picture slide the wrong
+// way, hold tilt, say so on the dock and in the event log, and keep tilt held while the tracker runs. Then the setting
+// is fixed on the head: the next joystick tilts show the right direction, and tilt is free again.
+static int tilt_reversed_test(const std::string &dir)
+{
+	printf("== a head with tilt reversed: found from the picture, tilt held, told; freed once fixed\n");
+	sim_head head;
+	presenter_tracker pt;
+	x70v2_state v2;
+	v2.session_dir = dir;
+	x70v2_settings set;
+	set.f_per_width = F_TRUE / W;
+	set.delay = DELAY;
+	set.back_pan = BACK_PAN;
+	set.back_tilt = BACK_TILT;
+	set.cal_source = "button";
+	v2.apply(set, (uint32_t)W, (uint32_t)H);
+	std::mt19937 rng(9);
+	std::normal_distribution<float> nd(0.0f, 1.0f);
+	struct pic
+	{
+		double arrive;
+		float dx, dy;
+	};
+	std::deque<pic> q;
+	double next_frame = 0, next_tick = 0;
+	float prev_p = 0, prev_phys = 0;
+	bool have = false;
+	const double fix_at = 20.0;
+	float phys_off = 0.0f;
+	double found_at = -1, freed_at = -1;
+	float vtilt_while_held = 0.0f;
+	std::string headline_held;
+	x70v2_extra extra;
+	for (double t = 0.0; t < 30.0; t += 0.001) {
+		// the joystick tilts up and down (pan a little), before and after the fix
+		struct seg
+		{
+			double t0, t1;
+			float vp, vt;
+		};
+		static const seg segs[] = {{3.0, 5.0, 0.0f, 0.4f},  {6.0, 8.0, 0.0f, -0.4f}, {9.0, 11.0, 0.0f, 0.4f},
+					   {22.0, 24.0, 0.0f, 0.4f}, {25.0, 27.0, 0.0f, -0.4f}};
+		head.joystick = (t >= 2.5 && t < 12.0) || (t >= 21.5 && t < 28.0);
+		head.joy_p = head.joy_t = 0.0f;
+		for (const auto &g : segs)
+			if (t >= g.t0 && t < g.t1) {
+				head.joy_p = g.vp;
+				head.joy_t = g.vt;
+			}
+		if (t >= fix_at && t - 0.001 < fix_at) // the head's setting is fixed: same place, the right direction now
+			phys_off = -head.cam_t - head.cam_t;
+		head.step(t, 0.001);
+		// where the lens really points: the opposite of what the head reports, until the fix
+		const float phys = t < fix_at ? -head.cam_t : head.cam_t + phys_off;
+		if (t >= next_frame) {
+			next_frame += 1.0 / 30.0;
+			pic pc{t + DELAY, 0.0f, 0.0f};
+			if (have) {
+				pc.dx = -F_TRUE * std::tan((head.cam_p - prev_p) * RAD) + 0.3f * nd(rng);
+				pc.dy = F_TRUE * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
+			}
+			prev_p = head.cam_p;
+			prev_phys = phys;
+			have = true;
+			q.push_back(pc);
+		}
+		while (!q.empty() && q.front().arrive <= t) {
+			v2.frame(q.front().arrive, true, q.front().dx, q.front().dy, 0.9f);
+			q.pop_front();
+		}
+		if (t >= next_tick) {
+			next_tick += 1.0 / 30.0;
+			bool save = false;
+			v2.tick(t, 1.0f / 30.0f, &head, pt, false, false, false, extra, save);
+			if (v2.tilt_reversed && found_at < 0.0) {
+				found_at = t;
+				x70::status st;
+				std::string h, d, c;
+				v2.get_status(st, h, d, c);
+				headline_held = h + " / " + d;
+			}
+			if (v2.tilt_reversed)
+				vtilt_while_held = std::max(vtilt_while_held, std::fabs(v2.out.law.vtilt));
+			if (found_at > 0.0 && !v2.tilt_reversed && freed_at < 0.0)
+				freed_at = t;
+		}
+	}
+	v2.apply([&] {
+		x70v2_settings o = v2.set;
+		o.session_log = false;
+		return o;
+	}(), (uint32_t)W, (uint32_t)H);
+	check(found_at > 0.0 && found_at < 10.0, "reversed tilt found (s; the joystick tilts from 3 s)", found_at,
+	      "< 10");
+	check(headline_held.find("tilt held") != std::string::npos, "the dock says tilt is held", 1, "1");
+	check(headline_held.find("Flip up / down") != std::string::npos, "...and what to do (Flip up / down)", 1, "1");
+	check(logged("tilt moves the picture the opposite way"), "the OBS log says so", 1, "1");
+	check(vtilt_while_held == 0.0f, "no tilt asked for while it is reversed (deg/s)", vtilt_while_held, "0");
+	check(freed_at > fix_at && freed_at < 26.0, "tilt free again after the fix (s)", freed_at, "20 - 26");
+	check(!v2.pan_reversed, "pan is not called reversed", v2.pan_reversed, "0");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	const std::string dir = argc > 1 ? argv[1] : "x70-v2-test-sessions";
+#ifndef X70_VIA_BRAIN
+	if (argc > 2 && strcmp(argv[2], "tilt-reversed") == 0)
+		return tilt_reversed_test(dir);
+#endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program
 	const bool own_feed = argc > 2 && strcmp(argv[2], "own-feed") == 0;
@@ -409,6 +522,31 @@ int main(int argc, char **argv)
 #endif
 			if (t >= 100.0 && t < 100.0 + 0.5 * frame_dt)
 				v2.want_calibration = true; // the Calibrate button
+			// what the plugin tells the tracking (telemetry): an OBS recording from 20 s to 78 s, paused from 50 to
+			// 55 s (with a switch of the tracking at 75 s, the newer one carries its subtitles on), and the
+			// operator's LOCK at 22 s
+			{
+				static const struct
+				{
+					double t;
+					const char *what;
+				} notes[] = {{20.0, "recording-start"}, {22.0, "lock"},      {50.0, "recording-pause"},
+					     {55.0, "recording-resume"}, {78.0, "recording-stop"}};
+				for (const auto &n : notes)
+					if (t >= n.t && t < n.t + 0.5 * frame_dt) {
+						const std::string video = dir + "/service.mkv";
+						const bool lock = strcmp(n.what, "lock") == 0;
+#ifdef X70_VIA_BRAIN
+						if (lock)
+							v2.note(t, x70::by_person, "lock", "LOCK on the person at the cross (dock)");
+						else
+							v2.recording_note(t, n.what, video);
+#else
+						v2.note(t, lock ? x70::by_person : x70::by_obs, n.what,
+							lock ? "LOCK on the person at the cross (dock)" : video.c_str());
+#endif
+					}
+			}
 			bool save = false;
 			v2.source_on_air = !own_feed; // the program is on air in OBS; the X70's own feed is hidden
 			const bool drove = v2.tick(t, (float)frame_dt, &head, pt, false, follower, false, extra, save);
@@ -699,17 +837,26 @@ int main(int argc, char **argv)
 		check(!x70brain::load_library("/does/not/exist.so", msg), "a missing file is refused", 0, "0");
 	}
 #endif
-	printf(" session log\n");
+	printf(" session log, event log, the recording's subtitles\n");
 	{
-		int rows = 0, cols = 0;
+		int rows = 0, cols = 0, bad_rows = 0;
 		std::string name;
-		std::vector<std::string> names; // one per tracking build in use (a switch starts a new one)
+		std::vector<std::string> names, evnames; // one per tracking build in use (a switch starts a new one)
+		auto ends = [](const std::string &a, const char *b) {
+			const size_t n = strlen(b);
+			return a.size() >= n && a.compare(a.size() - n, n, b) == 0;
+		};
 		if (DIR *d = opendir(dir.c_str())) {
-			while (struct dirent *e = readdir(d))
-				if (strncmp(e->d_name, "session ", 8) == 0)
-					names.push_back(e->d_name);
+			while (struct dirent *e = readdir(d)) {
+				const std::string nm = e->d_name;
+				if (nm.rfind("session ", 0) != 0)
+					continue;
+				(ends(nm, ".events.csv") ? evnames : names).push_back(nm);
+			}
 			closedir(d);
 		}
+		std::sort(names.begin(), names.end());
+		std::sort(evnames.begin(), evnames.end());
 		if (!names.empty())
 			name = names.back();
 		x70v2_settings off = v2.set;
@@ -718,17 +865,19 @@ int main(int argc, char **argv)
 		for (const auto &nm : names) {
 			int file_cols = 0;
 			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
-			char line[2048];
+			char line[4096];
 			while (f && fgets(line, sizeof line, f)) {
 				if (line[0] == '#')
 					continue;
+				int c = 1;
+				for (char *q = line; *q; q++)
+					c += *q == ',';
 				if (file_cols == 0) {
-					file_cols = 1;
-					for (char *c = line; *c; c++)
-						file_cols += *c == ',';
+					file_cols = c;
 					cols = file_cols;
 					continue;
 				}
+				bad_rows += c != file_cols;
 				rows++;
 			}
 			if (f)
@@ -736,8 +885,95 @@ int main(int argc, char **argv)
 			printf("    %s/%s\n", dir.c_str(), nm.c_str());
 		}
 		check(!name.empty(), "session log written", !name.empty(), "1");
-		check(cols == 35, "columns", cols, "35");
-		check(rows > 1100 && rows < 1200, "rows (10 a second for 118 s)", rows, "1100 - 1200");
+		check(cols == 61, "columns", cols, "61");
+		check(bad_rows == 0, "every row has every column", bad_rows, "0");
+		check(rows > 3400 && rows < 3600, "rows (30 a second for 118 s)", rows, "3400 - 3600");
+		// the event log: who did what
+		std::string ev;
+		for (const auto &nm : evnames) {
+			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
+			char line[4096];
+			while (f && fgets(line, sizeof line, f))
+				ev += line;
+			if (f)
+				fclose(f);
+			printf("    %s/%s\n", dir.c_str(), nm.c_str());
+		}
+		auto has = [&ev](const char *a) { return ev.find(a) != std::string::npos; };
+		check(!evnames.empty() && has("t,clock,who,what,detail"), "event log written", !evnames.empty(), "1");
+		check(has(",person,lock,LOCK on the person at the cross (dock)"), "the operator's LOCK (who: person)",
+		      has(",person,lock,"), "1");
+		check(has(",person,hold,holding: joystick in hand"), "the joystick taken (who: person)",
+		      has(",person,hold,"), "1");
+		check(has(",tracker,follow,\"camera follows (he moves right"), "camera follows, and why (who: tracker)",
+		      has(",tracker,follow,"), "1");
+		check(has("heading out of the comfort box"), "...the reason: he heads out of the comfort box", 1, "1");
+		check(has(",tracker,stop,\"camera stops (he stopped"), "camera stops, and why (who: tracker)",
+		      has(",tracker,stop,"), "1");
+		check(has(",obs,recording-start,OBS recording started: service.mkv"), "the OBS recording (who: obs)",
+		      has(",obs,recording-start,"), "1");
+		check(has(",plugin,minute,"), "the minute's numbers", has(",plugin,minute,"), "1");
+		if (!own_feed)
+			check(has(",tracker,offair-hold,\"the picture does not follow the head"),
+			      "off air: why tracking holds (who: tracker)", has(",tracker,offair-hold,"), "1");
+		// the subtitles next to the recording
+		std::string srt;
+		{
+			FILE *f = fopen((dir + "/service.srt").c_str(), "r");
+			char line[4096];
+			while (f && fgets(line, sizeof line, f))
+				srt += line;
+			if (f)
+				fclose(f);
+		}
+		int cues = 0;
+		for (size_t k = srt.find(" --> "); k != std::string::npos; k = srt.find(" --> ", k + 1))
+			cues++;
+		check(!srt.empty(), "subtitles written next to the recording (service.srt)", !srt.empty(), "1");
+		check(srt.rfind("1\n00:00:00,000 --> 00:00:01,000\n", 0) == 0, "the first cue is the recording's first second",
+		      srt.rfind("1\n00:00:00,000", 0) == 0, "1");
+		check(cues >= 52 && cues <= 54, "a cue a second, the pause left out (58 s - 5 s)", cues, "52 - 54");
+		// numbered by the second, one after the other (also across a switch of the tracking)
+		int last_no = 0, out_of_order = 0;
+		{
+			size_t k = 0;
+			while ((k = srt.find(" --> ", k)) != std::string::npos) {
+				const size_t ls = srt.rfind('\n', k);
+				const size_t ps = ls == std::string::npos ? std::string::npos : srt.rfind('\n', ls - 1);
+				const int no = atoi(srt.c_str() + (ps == std::string::npos ? 0 : ps + 1));
+				out_of_order += no != last_no + 1;
+				last_no = no;
+				k += 5;
+			}
+		}
+		check(out_of_order == 0, "cues numbered 1, 2, 3, ... (none twice, none missing)", out_of_order, "0");
+		auto cue_with = [&srt](const char *text, double &at) {
+			const size_t k = srt.find(text);
+			if (k == std::string::npos)
+				return false;
+			const size_t c = srt.rfind(" --> ", k);
+			if (c == std::string::npos || c < 12)
+				return false;
+			int hh, mm, ss, ms;
+			if (sscanf(srt.c_str() + c - 12, "%d:%d:%d,%d", &hh, &mm, &ss, &ms) != 4)
+				return false;
+			at = hh * 3600.0 + mm * 60.0 + ss + ms * 1e-3;
+			return true;
+		};
+		double at_lock = -1, at_follow = -1, at_pause = -1, at_follow2 = -1;
+		cue_with("OPERATOR: LOCK on the person at the cross (dock)", at_lock);
+		cue_with("TRACKER: camera follows (he moves right", at_follow);
+		cue_with("OBS: OBS recording paused", at_pause);
+		cue_with("TRACKER: camera follows (he moves left", at_follow2);
+		check(at_lock >= 2.0 && at_lock < 3.0, "the LOCK shows at its time (s into the video)", at_lock, "2 - 3");
+		framing(at_follow >= 6.0 && at_follow < 7.5, "\"camera follows\" shows when he walks (s into the video)",
+			at_follow, "6 - 7.5 (he starts at 6)");
+		check(at_pause >= 29.0 && at_pause < 31.0, "the pause shows at its time (s into the video)", at_pause,
+		      "29 - 31");
+		framing(at_follow2 >= 25.0 && at_follow2 < 26.5,
+			"his walk back shows at its time (s into the video, before the pause)", at_follow2, "25 - 26.5");
+		check(srt.find("FOLLOWING right") != std::string::npos && srt.find("him: ") != std::string::npos,
+		      "each second says what the camera does and where he is", 1, "1");
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

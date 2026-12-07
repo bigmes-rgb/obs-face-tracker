@@ -105,6 +105,9 @@ def score(t, vs, vc, off, vct, bh):
 
 
 def main(fn):
+    # the session's event log ("session <stamp>.events.csv", what happened and why) sits beside its numbers; score those
+    if fn.endswith('.events.csv'):
+        fn = fn[:-len('.events.csv')] + '.csv'
     rows = load(fn)
     # only the time the head was the tracker's: not calibrating, not held (joystick, preset, blocked, off air, paused)
     v2 = [r for r in rows if fnum(r, 'v2', 0) == 1 and fnum(r, 'v2_calibrating', 0) == 0 and fnum(r, 'held', 0) == 0]

@@ -124,6 +124,12 @@ public:
 	std::string calibration_text() const;
 	bool calibrated() const { return geom.valid(); }
 	bool solving() const { return h.inst->v2_solving(); }
+	// Telemetry: what a person, OBS or the plugin did (x70-brain.hpp note()). Any thread, but never while holding the
+	// presenter handle's lock.
+	void note(double t, int who, const char *what, const std::string &detail);
+	// OBS's recording (what: "recording-start", "-file", "-stop", "-pause", "-resume"; path: the video file): noted,
+	// and kept, so that a newer tracking carries the recording's subtitles on. Any thread (as note()).
+	void recording_note(double t, const char *what, const std::string &path);
 
 	// The presenter handle just switched brains: give the new one this filter's part.
 	void handed_over();
@@ -134,7 +140,15 @@ private:
 	bool applied = false;
 	uint32_t width = 1920, height = 1080;
 	std::string dir_sent;
-	void sync(); // the presenter handle switched brains since: hand over first
+	struct recording_s
+	{
+		bool on = false;
+		double t0 = 0.0, paused = 0.0, paused_at = -1.0;
+		std::string path;
+	} recording;
+	std::mutex rec_mtx;
+	double last_now = 0.0; // the last tick's time
+	void sync();           // the presenter handle switched brains since: hand over first
 	void refresh();
 };
 

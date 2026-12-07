@@ -91,6 +91,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-follow-state.cpp src/presenter-tracker.cpp -o test-follow-state
           ./test-follow-state
+      - name: The wide shot while the person is out of sight (when OBS switches to it and back, losses noted)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-wide-fallback.cpp -o test-wide-fallback
+          ./test-wide-fallback
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"

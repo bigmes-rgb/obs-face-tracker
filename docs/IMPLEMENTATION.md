@@ -545,6 +545,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | Control | What it does |
 | --- | --- |
 | **LOCK** | Follow the person nearest the yellow cross, and only that person. "Choosing the person" becomes Manual, so the tracker waits for them when they leave the picture instead of taking someone else. |
+| **Double-click a person** | In the dock's preview: the same LOCK, on the person under the pointer instead of the one at the cross. No need to turn the camera first. Right-click a person for the same thing ("LOCK on this person"). |
 | **Release** | Follow nobody until LOCK. With the person detector, "Choosing the person" also becomes Manual. Before this change, Release (then called "Reset tracking") cleared the lock, but in Automatic the biggest person was picked again about a second later, so it looked as if nothing had happened. Other detectors keep "Reset tracking", which starts the search again. |
 | **Pause** | Holds the camera. The tracker keeps the person, so Resume carries on with them. |
 | **Follow automatically** | "Choosing the person" goes back to Automatic: the biggest person on stage is followed. |
@@ -553,6 +554,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 
 - **Filter window:** group **1. Who to follow**. First the setting, "Choosing the person" (and, in Automatic, what to do when the person is lost). Under it, a live "Now: …" line and the one action that fits it: **LOCK on the person at the yellow cross** while nobody is locked on, **Release: follow nobody** while somebody is. The lines are "Now: LOCKED on the person you chose", "Now: following nobody", "Now: Automatic, following the biggest person on stage" and "Now: LOCK pressed, taking…". OBS gives every button in this window a row of its own, as wide as its words, and cannot place two side by side or style them. Build 89 stacked both buttons, which looked stuck on, so the window now shows one at a time. The dock has both side by side, with their state in colour, for use during the service. The window refreshes at most once a second while something changes.
 - **Dock:** one row under the status card: LOCK, Release, Pause. Before this, the dock had no LOCK, and Pause and Reset were separate buttons further down.
+- **Dock preview:** double-click a person, or right-click and choose "LOCK on this person". The preview's tooltip says so, and so does LOCK's.
 - **Tuning page on the phone:** "Who to follow" with LOCK and Release side by side, then Follow automatically.
 - **Hotkeys:** "Face Tracker PTZ: lock on the person at the cross" and "Face Tracker PTZ: Release (follow nobody until LOCK)".
 - **OBS WebSocket:** `lock_request` / `release_request` settings, and the filter's `lock` / `reset` calls.
@@ -562,6 +564,8 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | | Dock | Filter window | Preview | Phone pages |
 | --- | --- | --- | --- | --- |
 | LOCK pressed | button amber "Locking..." | "Now: LOCK pressed, taking…" | | button amber "Locking…" |
+| Double-click on a person | an amber ring opens out where you clicked (0.7 s); then as LOCK, in the words "taking the person you double-clicked…" and "LOCKED on the person you double-clicked." | "Now: LOCK, taking the person you double-clicked…" | the ring, then the corners flash as for LOCK | as LOCK |
+| Double-click on nobody | amber: "Nobody there: double-click on a person in the picture to LOCK on them." (6 s). Nothing changes. | | the ring | |
 | LOCK took | button bright green "LOCKED" for 1.5 s, then green; "LOCKED on the person at the yellow cross." | "Now: LOCKED on the person you chose"; the button becomes Release | the green corners flash thick, and a thin green outline stays while locked | "LOCKED ✓" (green); the main page's status gets a green LOCKED ✓ tag |
 | Locked, person out of sight | button amber "LOCKED" | the out-of-picture wording | | status "Lost him", tag LOCKED |
 | LOCK found nobody | red line: "LOCK found nobody in the picture…" (10 s) | the same, in red, in place of the "Now:" line | | red: "LOCK found nobody" |
@@ -593,9 +597,62 @@ A head running older firmware ignores them. The status ids and words are unchang
 - LOCK with nobody in the picture is answered in red;
 - the red answer replaces the filter window's "Now:" line for 10 s, and a LOCK that takes clears it at once;
 - a LOCK that is never looked at is answered after 3 s;
-- the filter window refreshes at most once a second.
+- the filter window refreshes at most once a second;
+- a double-click on the reader's knees, far from the cross, takes the reader from the bigger preacher, with the double-click wording;
+- just outside a person's box still counts; on the empty floor finds nobody, answered in amber at once, and the person followed is kept;
+- with two people overlapping, the one whose upper body is nearer the pointer is taken.
+
+**How a double-click finds the person** (`person_at` in `src/follow-state.hpp`). The dock maps the pointer through the same fit as the preview's drawing, to the picture's pixels, which are the overlay's pixels too. The filter takes it on its next video tick, where the detector's boxes are. It looks among everyone drawn (the grey frames and the person followed):
+
+1. the boxes the point is in, the nearest upper body if there are two;
+2. otherwise a near miss: a fifth of a box's width at the sides, a twentieth of its height above and below.
+
+LOCK is then asked at that person's upper body, the point the tracker measures from, so a neighbour whose head is nearer the pointer is not taken. Unlike the cross's LOCK, which takes the nearest person however far away, a double-click on nobody takes nobody. Nothing in the tracking core changed, so "Update tracking now" is not needed for it; the dock and the filter are part of the plugin and come with the installer.
 
 The end-to-end test (`tests/test-x70-v2.cpp`) checks that the head receives flag 64 within a second of a LOCK, holds it for about 4 s, and gets no 128. Every row of the table was also checked by drawing the dock offscreen (`tests/render-dock-controls.cpp`, not in CI because it needs Qt), and the phone pages in a headless browser with the head's answers simulated.
+
+## The wide shot while the person is out of sight
+
+A tracking camera that has lost its presenter holds a shot of an empty corner of the stage until they come back. Broadcast auto-trackers, and the operators who run them, cut to a wide shot instead and back to the tracking camera once it has found the person again. The filter can do the same with any OBS scene: another camera, the whole room, a slide.
+
+**Setting.** In **1. Who to follow**:
+
+- **While the person is out of sight, show:** "This camera, holding its shot" (the default, as before), or any scene of the collection. A scene that was renamed or deleted stays in the list, marked "(not in this scene collection)".
+- **...after the person is out of sight for:** 3, 5 (default) or 10 seconds. Shown only with a scene chosen.
+
+**What it does** (`src/wide-fallback.hpp` decides; the filter switches):
+
+| When | What happens |
+| --- | --- |
+| The person followed has been out of sight for the time set | OBS switches to the wide scene. The dock says: "Out of sight: showing "…". The camera comes back by itself once it has found the person." |
+| They are back in the picture for 1.5 s (the camera catches up meanwhile) | OBS switches back to the scene it was showing. The dock says "Found the person: back to this camera." in green. |
+| Automatic gave up on them and took the biggest person on stage | The same: back once that person has been seen for 1.5 s. |
+| Release while the wide scene is on | It stays until LOCK takes somebody and they are seen for 1.5 s. |
+| Pause | No wide shot while paused: the operator is holding the camera on purpose. |
+
+**What it never does:**
+
+- It never switches away from a scene in which this camera is not on air (another camera, slides). It needs the X70's source to be on air, and says why it did not switch in the event log.
+- It never switches back over a scene the operator chose meanwhile. Back means "back from our wide shot", only while OBS still shows it.
+- It never switches from OBS's video thread. `obs_frontend_set_current_scene` waits for OBS's window, which may itself be waiting for the video thread: the kind of freeze fixed in build 91. The filter hands the switch to OBS's UI thread (`obs_queue_task`) and is told the outcome on its next tick. The task holds the filter by a weak reference, so a filter removed meanwhile is simply skipped.
+
+**The camera keeps watching while it is off air.** OBS hands a hidden source's frames to its filters (`async_tick` in libobs runs for every source, shown or not), so the tracker still sees the person come back. A capture source set to **Deactivate when not showing** sends no frames while hidden. Then the tracker would never see them, so after 3 s without a look the filter switches back at once. It says on the dock's status line, in red, and in the filter's window that the wide shot is off until that setting is turned off. Choosing the scene again turns it back on.
+
+**Each loss is noted.** Every time the person followed is out of sight for 2 s or more, the event log (`out-of-sight`) and OBS's log get how long it lasted and the most people the detector saw meanwhile, for example "the person was out of sight 38.5 s; the detector saw up to 5 people meanwhile". A long loss with others in view means the person was probably in the picture and not recognised. That is the case better re-identification (OSNet) would fix, so the next services' logs show whether it is worth adding.
+
+**Tested.** `tests/test-wide-fallback.cpp` (in CI) runs the decisions at OBS's tick and look rates:
+
+- out of sight 12 s: wide at 5 s, back 1.5 s after they are seen, the loss noted as 12 s with 2 people;
+- the detector missing looks (0.6 s gaps, ten times): no switch, nothing noted;
+- flicker while coming back: the 1.5 s start again;
+- paused: no switch; resumed with nobody in sight: wide at once;
+- no scene chosen: no switch, losses still noted;
+- camera not on air: asked once, not again for that loss;
+- Automatic giving up, and Release: wide until somebody is followed and seen;
+- a source that stops while hidden: back after 3 s, no more wide shots until the settings change;
+- the setting cleared while wide: OBS left as it is.
+
+The switching itself needs OBS and was checked by compiling it against OBS's headers.
 
 ## The camera link never holds up OBS's video
 
@@ -666,6 +723,8 @@ Everything on the head's own phone page is now in OBS too, so nothing about the 
 | `src/x70-v2.*` | Glue: head reports → lens angle → estimator → law → head; self-calibration; on-air and zoom checks; decision lines, statistics, session log; the status each tick |
 | `src/x70-telemetry.*` | Event log rows, who did it (person, tracker, head, OBS, link, plugin), the recording's subtitles |
 | `src/x70-status.*` | What the tracking is doing, in plain English (the dock, the filter window, the head's pages) |
+| `src/follow-state.hpp` | Who is followed, the answer to LOCK and Release, the person under a double-click in the dock's preview |
+| `src/wide-fallback.hpp` | When OBS switches to the wide shot and back; each loss's length and the people seen meanwhile |
 | `ui/x70-status-card.hpp` | The dock's status card; `tests/render-status-card.cpp` draws it offscreen |
 | `src/x70-head-link.*`, `src/x70-head-view.*` | The head's web interface from OBS, and what the window shows from it (health, alerts, setup steps, the update's steps) |
 | `ui/x70-head-window.*`, `ui/x70-head-widgets.hpp` | The X70 Head window and its parts (cards, switches, stage map, stick, dials) |

@@ -21,6 +21,8 @@
 #include "x70-head-window.hpp"
 #include "tip-text.hpp"
 #include <QDateTime>
+#include <QToolTip>
+#include <QCursor>
 #include <QMessageBox>
 #include <memory>
 
@@ -387,6 +389,28 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	ftWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	connect(ftWidget, &FTWidget::removeDock, this, &FTDock::removeDock);
+	// double-click a person in the preview: LOCK on that person (the filter finds who is under the pointer)
+	connect(ftWidget, &FTWidget::lockAt, this, [this](double x, double y) {
+		OBSSource target = get_source();
+		proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+		calldata_t cd;
+		calldata_init(&cd);
+		calldata_set_float(&cd, "x", x);
+		calldata_set_float(&cd, "y", y);
+		bool can = false;
+		if (ph && proc_handler_call(ph, "lock_at", &cd))
+			calldata_get_bool(&cd, "can_lock", &can);
+		calldata_free(&cd);
+		if (can)
+			QTimer::singleShot(80, this, [this]() { updateFollow(); }); // "Locking..." once it is asked
+		else
+			QToolTip::showText(
+				QCursor::pos(),
+				QString::fromUtf8(obs_module_text(
+					"Nothing to LOCK on here: double-click LOCK works with the X70 tracking "
+					"filter, which follows people. Choose it in the list above the picture.")),
+				ftWidget);
+	});
 
 	notrackButton = new QCheckBox(obs_module_text("Show all region"), this);
 	mainLayout->addWidget(notrackButton);
@@ -545,6 +569,8 @@ void FTDock::updateFollow()
 	}
 	calldata_free(&cd);
 	followRow->show_state((int)packed, can_lock, paused_now);
+	if (ftWidget)
+		ftWidget->setLockable(can_lock);
 }
 
 void FTDock::onStateChanged(void *data, calldata_t *)

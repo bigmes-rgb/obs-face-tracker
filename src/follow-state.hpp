@@ -6,13 +6,50 @@
 // tracker's status (x70-v2.cpp: flags 32 Manual, 64 a LOCK just took, 128 a LOCK found nobody).
 //
 // LOCK: follow the person nearest the yellow cross, and only that person ("Choosing the person" becomes Manual).
+// Double-clicking a person in the dock's preview is the same LOCK, on the person under the pointer instead of the cross.
 // Release: follow nobody until LOCK is pressed (also Manual, or Automatic would take the biggest person again at once).
 // Pause is different: it keeps the person and only holds the camera.
 // No dependency on OBS: tests/test-follow-state.cpp.
 
 #include <string>
+#include <vector>
 
 namespace x70 {
+
+// The person under a double-click in the dock's preview. boxes: everyone the detector sees, in picture pixels. The
+// person whose box the point is in; in two boxes (people overlapping), the one whose upper body is nearer, the point
+// the tracker's LOCK measures from (a quarter of the way down the box). Just outside a box counts too, a fifth of its
+// width at the sides or a twentieth of its height above and below, as a person's outline is thinner than their box
+// in places. -1: nobody there, and nobody is taken (the yellow cross's LOCK takes the nearest person however far).
+struct person_box
+{
+	float x0, y0, x1, y1;
+};
+inline int person_at(const std::vector<person_box> &boxes, float x, float y)
+{
+	for (int pass = 0; pass < 2; pass++) {
+		int best = -1;
+		float best_d = 1e30f;
+		for (size_t i = 0; i < boxes.size(); i++) {
+			const person_box &b = boxes[i];
+			const float w = b.x1 - b.x0, h = b.y1 - b.y0;
+			if (w <= 0.0f || h <= 0.0f)
+				continue;
+			const float mx = pass ? 0.2f * w : 0.0f, my = pass ? 0.05f * h : 0.0f;
+			if (x < b.x0 - mx || x > b.x1 + mx || y < b.y0 - my || y > b.y1 + my)
+				continue;
+			const float dx = x - 0.5f * (b.x0 + b.x1), dy = y - (b.y0 + 0.25f * h);
+			const float d = dx * dx + dy * dy;
+			if (d < best_d) {
+				best_d = d;
+				best = (int)i;
+			}
+		}
+		if (best >= 0)
+			return best;
+	}
+	return -1;
+}
 
 enum follow_who : int {
 	who_auto_none = 0, // Automatic: nobody yet (the biggest person seen is taken)
@@ -26,10 +63,17 @@ public:
 	static constexpr double answer_wait = 3.0; // s: a LOCK that has not taken by then gets told so
 
 	// The operator pressed LOCK or Release (anywhere). The filter does the press itself; this is only its answer.
-	void lock_pressed(double now)
+	// clicked: the LOCK is a double-click on a person in the dock's preview, not the yellow cross.
+	void lock_pressed(double now, bool clicked = false)
 	{
 		pending_since = now;
+		clicked_ = clicked;
 		changed = true;
+	}
+	// A double-click in the preview that was on nobody: nothing was asked of the tracker, only this answer.
+	void lock_missed(double now)
+	{
+		answer(now, "Nobody there: double-click on a person in the picture to LOCK on them.", 2, 6.0);
 	}
 	void release_pressed(double now)
 	{
@@ -53,7 +97,7 @@ public:
 			if (event.find("locked by the operator") != std::string::npos) {
 				pending_since = -1.0;
 				locked_at_ = now;
-				answer(now, "LOCKED on the person at the yellow cross.", 1, 5.0);
+				answer(now, locked_words(), 1, 5.0);
 			} else if (event.find("nobody is in view") != std::string::npos) {
 				pending_since = -1.0;
 				answer(now,
@@ -64,7 +108,7 @@ public:
 				pending_since = -1.0;
 				if (w == who_locked) {
 					locked_at_ = now;
-					answer(now, "LOCKED on the person at the yellow cross.", 1, 5.0);
+					answer(now, locked_words(), 1, 5.0);
 				} else {
 					answer(now,
 					       "LOCK did not take: the tracker has not looked at the picture since. Is this "
@@ -120,11 +164,11 @@ public:
 	}
 
 	// All of it in one int, for the dock and the filter's window (read on OBS's UI thread): bits 0-3 who, 4 lost,
-	// 5 pending, 6 a LOCK took in the last 1.5 s.
+	// 5 pending, 6 a LOCK took in the last 1.5 s, 7 the LOCK pending is a double-click in the preview.
 	int packed(double now) const
 	{
 		return (int)who_ | (lost_ ? 16 : 0) | (pending() ? 32 : 0) |
-		       (locked_at_ >= 0.0 && now - locked_at_ < 1.5 ? 64 : 0);
+		       (locked_at_ >= 0.0 && now - locked_at_ < 1.5 ? 64 : 0) | (pending() && clicked_ ? 128 : 0);
 	}
 
 	// The "Now:" line of "1. Who to follow" in the filter's window, from packed(). level: 0 plain, 2 attention.
@@ -134,7 +178,8 @@ public:
 		const bool l = (packed & 16) != 0;
 		level = 2;
 		if (packed & 32)
-			return "Now: LOCK pressed, taking the person nearest the yellow cross...";
+			return packed & 128 ? "Now: LOCK, taking the person you double-clicked..."
+					    : "Now: LOCK pressed, taking the person nearest the yellow cross...";
 		switch (w) {
 		case who_locked:
 			level = l ? 2 : 0;
@@ -158,11 +203,18 @@ private:
 	bool lost_ = false;
 	double pending_since = -1.0, locked_at_ = -1.0, released_at = -1.0, refreshed_at = -100.0;
 	bool changed = true;
+	bool clicked_ = false;
 	std::string ans;
 	int ans_level = 2;
 	double ans_secs = 0.0;
 	std::string ans_warn;
 	double warn_until = -1.0;
+
+	const char *locked_words() const
+	{
+		return clicked_ ? "LOCKED on the person you double-clicked."
+				: "LOCKED on the person at the yellow cross.";
+	}
 
 	void answer(double now, const char *text, int level, double seconds)
 	{

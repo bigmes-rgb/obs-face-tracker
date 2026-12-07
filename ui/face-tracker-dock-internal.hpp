@@ -10,6 +10,10 @@ struct face_tracker_dock_s
 	volatile long ref;
 
 	obs_source_t *src_monitor;
+
+	// a double-click on a person (LOCK): an amber ring drawn there for a moment, in picture pixels; 0 = none
+	float mark_x, mark_y;
+	uint64_t mark_ns;
 };
 
 static inline void face_tracker_dock_addref(struct face_tracker_dock_s *data)

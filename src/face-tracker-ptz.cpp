@@ -83,6 +83,7 @@ public:
 };
 
 static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how);
+static void cb_lock_at(void *data, calldata_t *cd);
 static void release_person(struct face_tracker_ptz *s, const char *how);
 static void x70_note(struct face_tracker_ptz *s, int who, const char *what, const std::string &detail);
 static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, bool report);
@@ -509,6 +510,10 @@ struct x70_follow_host
 	x70::follow_state fs;
 	std::atomic<int> packed{(int)x70::who_auto_none};
 	std::atomic<bool> person{false}; // the person detector is in use: LOCK and Release apply
+	// a double-click on a person in the dock's preview (UI thread), taken on the next tick (video thread, where the
+	// detector's boxes are): the point in picture pixels
+	bool point_req = false;
+	float point_x = 0.0f, point_y = 0.0f;
 };
 
 static int x70_follow_packed(struct face_tracker_ptz *s)
@@ -830,6 +835,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	proc_handler_add(ph, "void get_state()", cb_get_state, s);
 	proc_handler_add(ph, "void set_state()", cb_set_state, s);
 	proc_handler_add(ph, "void get_follow(out int follow, out bool can_lock)", cb_get_follow, s);
+	proc_handler_add(ph, "void lock_at(in float x, in float y, out bool can_lock)", cb_lock_at, s);
 	proc_handler_add(
 		ph,
 		"void get_x70_status(out string headline, out string detail, out string calibration, "
@@ -888,14 +894,12 @@ static void ftptz_destroy(void *data)
 	bfree(s);
 }
 
-// Operator: follow the person who is nearest to the yellow cross right now. Locking on someone also switches
-// "Choosing the person" to Manual (and saves it): the camera then stays with that person and never gives the lock
-// to somebody else. (On the real head LOCK was pressed six times in three minutes, several times on the same
-// person.)
-static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
+// Operator: follow the person who is nearest to the point (x, y in picture pixels) right now: the yellow cross, or the
+// person double-clicked in the dock's preview. Locking on someone also switches "Choosing the person" to Manual (and
+// saves it): the camera then stays with that person and never gives the lock to somebody else. (On the real head LOCK
+// was pressed six times in three minutes, several times on the same person.)
+static void lock_on_person_at(struct face_tracker_ptz *s, float x, float y, const char *how, bool clicked)
 {
-	const float x = (float)s->known_width * (0.5f + s->track_x);
-	const float y = (float)s->known_height * (0.5f - s->track_y);
 	bool to_manual = false;
 	if (!s->ftm->follow_manual) {
 		s->ftm->follow_manual = true;
@@ -908,19 +912,76 @@ static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
 		}
 		blog(LOG_INFO, "[face-tracker] LOCK: choosing the person is now Manual (only the person locked on)");
 	}
+	char at[48];
+	snprintf(at, sizeof at, " at %d,%d", (int)x, (int)y);
 	x70_note(s, x70::by_person, "lock",
-		 std::string("LOCK on the person at the cross (") + how + ")" +
-			 (to_manual ? "; choosing the person is now Manual" : ""));
+		 std::string(clicked ? "LOCK on the person double-clicked (" : "LOCK on the person at the cross (") +
+			 how + ")" + at + (to_manual ? "; choosing the person is now Manual" : ""));
 	s->ftm->presenter.request_lock(x, y);
 	// its answer (LOCKED, or nobody there) comes after the next look: on the dock's status line, the filter's
 	// window and the head's pages
 	if (s->follow) {
 		std::lock_guard<std::mutex> lk(s->follow->m);
-		s->follow->fs.lock_pressed(x70_now());
+		s->follow->fs.lock_pressed(x70_now(), clicked);
 		s->follow->packed = s->follow->fs.packed(x70_now());
 	}
 	if (s->ui)
-		s->ui->say("LOCK: taking the person nearest the yellow cross...", 2, x70_now(), 3.0, true);
+		s->ui->say(clicked ? "LOCK: taking the person you double-clicked..."
+				   : "LOCK: taking the person nearest the yellow cross...",
+			   2, x70_now(), 3.0, true);
+}
+
+static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
+{
+	lock_on_person_at(s, (float)s->known_width * (0.5f + s->track_x), (float)s->known_height * (0.5f - s->track_y),
+			  how, false);
+}
+
+// The dock's preview was double-clicked at (x, y), in picture pixels (as the overlay draws: the person's corners, the
+// grey frames round everyone else). Taken on the next tick, where the detector's boxes are. can_lock: false when the
+// person detector is not in use (nobody to lock on), so the dock can say so instead of doing nothing.
+static void cb_lock_at(void *data, calldata_t *cd)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	double x = 0.0, y = 0.0;
+	calldata_get_float(cd, "x", &x);
+	calldata_get_float(cd, "y", &y);
+	const bool can = s->follow && s->follow->person;
+	if (can) {
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		s->follow->point_req = true;
+		s->follow->point_x = (float)x;
+		s->follow->point_y = (float)y;
+	}
+	calldata_set_bool(cd, "can_lock", can);
+}
+
+// The double-click, on the video thread: the person under the pointer (follow-state.hpp, person_at) among everyone
+// the detector sees and the person followed now. LOCK is asked at that person's upper body, the point the tracker
+// measures from, so the tracker takes that person and not a neighbour whose head is nearer the pointer. Nobody under
+// the pointer: nobody is taken, and the answer says to double-click on a person.
+static void lock_at_point(struct face_tracker_ptz *s, float x, float y)
+{
+	std::vector<x70::person_box> boxes;
+	for (const auto &r : s->ftm->detect_rects) {
+		if (r.score >= 0.3f) // as the overlay: only the ones drawn
+			boxes.push_back({(float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1});
+	}
+	x70::person_box p;
+	if (s->ftm->presenter.predict(x70_now(), p.x0, p.y0, p.x1, p.y1))
+		boxes.push_back(p);
+	const int i = x70::person_at(boxes, x, y);
+	if (i < 0) {
+		char b[96];
+		snprintf(b, sizeof b, "double-click in the dock's preview at %d,%d: nobody there (%d people seen)",
+			 (int)x, (int)y, (int)boxes.size());
+		x70_note(s, x70::by_person, "lock", b);
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		s->follow->fs.lock_missed(x70_now());
+		return;
+	}
+	const x70::person_box &b = boxes[(size_t)i];
+	lock_on_person_at(s, 0.5f * (b.x0 + b.x1), b.y0 + 0.25f * (b.y1 - b.y0), "the dock's preview", true);
 }
 
 // Operator: follow nobody until LOCK is pressed. With the person detector this also makes "Choosing the person" Manual:
@@ -966,8 +1027,18 @@ static void x70_follow_tick(struct face_tracker_ptz *s)
 	s->follow->person = person;
 	std::string said;
 	said.swap(s->ftm->presenter_said);
+	bool clicked = false;
+	float cx = 0.0f, cy = 0.0f;
+	{
+		std::lock_guard<std::mutex> lk(s->follow->m);
+		std::swap(clicked, s->follow->point_req);
+		cx = s->follow->point_x;
+		cy = s->follow->point_y;
+	}
 	if (!person)
 		return;
+	if (clicked)
+		lock_at_point(s, cx, cy);
 	const double now = x70_now();
 	std::string text;
 	int level = 0;

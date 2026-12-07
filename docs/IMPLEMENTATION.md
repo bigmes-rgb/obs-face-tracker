@@ -545,6 +545,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | Control | What it does |
 | --- | --- |
 | **LOCK** | Follow the person nearest the yellow cross, and only that person. "Choosing the person" becomes Manual, so the tracker waits for them when they leave the picture instead of taking someone else. |
+| **Double-click a person** | In the dock's preview: the same LOCK, on the person under the pointer instead of the one at the cross. No need to turn the camera first. Right-click a person for the same thing ("LOCK on this person"). |
 | **Release** | Follow nobody until LOCK. With the person detector, "Choosing the person" also becomes Manual. Before this change, Release (then called "Reset tracking") cleared the lock, but in Automatic the biggest person was picked again about a second later, so it looked as if nothing had happened. Other detectors keep "Reset tracking", which starts the search again. |
 | **Pause** | Holds the camera. The tracker keeps the person, so Resume carries on with them. |
 | **Follow automatically** | "Choosing the person" goes back to Automatic: the biggest person on stage is followed. |
@@ -553,6 +554,7 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 
 - **Filter window:** group **1. Who to follow**. First the setting, "Choosing the person" (and, in Automatic, what to do when the person is lost). Under it, a live "Now: …" line and the one action that fits it: **LOCK on the person at the yellow cross** while nobody is locked on, **Release: follow nobody** while somebody is. The lines are "Now: LOCKED on the person you chose", "Now: following nobody", "Now: Automatic, following the biggest person on stage" and "Now: LOCK pressed, taking…". OBS gives every button in this window a row of its own, as wide as its words, and cannot place two side by side or style them. Build 89 stacked both buttons, which looked stuck on, so the window now shows one at a time. The dock has both side by side, with their state in colour, for use during the service. The window refreshes at most once a second while something changes.
 - **Dock:** one row under the status card: LOCK, Release, Pause. Before this, the dock had no LOCK, and Pause and Reset were separate buttons further down.
+- **Dock preview:** double-click a person, or right-click and choose "LOCK on this person". The preview's tooltip says so, and so does LOCK's.
 - **Tuning page on the phone:** "Who to follow" with LOCK and Release side by side, then Follow automatically.
 - **Hotkeys:** "Face Tracker PTZ: lock on the person at the cross" and "Face Tracker PTZ: Release (follow nobody until LOCK)".
 - **OBS WebSocket:** `lock_request` / `release_request` settings, and the filter's `lock` / `reset` calls.
@@ -562,6 +564,8 @@ This follows broadcast auto-trackers: Sony's PTZ Auto Framing labels its state a
 | | Dock | Filter window | Preview | Phone pages |
 | --- | --- | --- | --- | --- |
 | LOCK pressed | button amber "Locking..." | "Now: LOCK pressed, taking…" | | button amber "Locking…" |
+| Double-click on a person | an amber ring opens out where you clicked (0.7 s); then as LOCK, in the words "taking the person you double-clicked…" and "LOCKED on the person you double-clicked." | "Now: LOCK, taking the person you double-clicked…" | the ring, then the corners flash as for LOCK | as LOCK |
+| Double-click on nobody | amber: "Nobody there: double-click on a person in the picture to LOCK on them." (6 s). Nothing changes. | | the ring | |
 | LOCK took | button bright green "LOCKED" for 1.5 s, then green; "LOCKED on the person at the yellow cross." | "Now: LOCKED on the person you chose"; the button becomes Release | the green corners flash thick, and a thin green outline stays while locked | "LOCKED ✓" (green); the main page's status gets a green LOCKED ✓ tag |
 | Locked, person out of sight | button amber "LOCKED" | the out-of-picture wording | | status "Lost him", tag LOCKED |
 | LOCK found nobody | red line: "LOCK found nobody in the picture…" (10 s) | the same, in red, in place of the "Now:" line | | red: "LOCK found nobody" |
@@ -593,7 +597,17 @@ A head running older firmware ignores them. The status ids and words are unchang
 - LOCK with nobody in the picture is answered in red;
 - the red answer replaces the filter window's "Now:" line for 10 s, and a LOCK that takes clears it at once;
 - a LOCK that is never looked at is answered after 3 s;
-- the filter window refreshes at most once a second.
+- the filter window refreshes at most once a second;
+- a double-click on the reader's knees, far from the cross, takes the reader from the bigger preacher, with the double-click wording;
+- just outside a person's box still counts; on the empty floor finds nobody, answered in amber at once, and the person followed is kept;
+- with two people overlapping, the one whose upper body is nearer the pointer is taken.
+
+**How a double-click finds the person** (`person_at` in `src/follow-state.hpp`). The dock maps the pointer through the same fit as the preview's drawing, to the picture's pixels, which are the overlay's pixels too. The filter takes it on its next video tick, where the detector's boxes are. It looks among everyone drawn (the grey frames and the person followed):
+
+1. the boxes the point is in, the nearest upper body if there are two;
+2. otherwise a near miss: a fifth of a box's width at the sides, a twentieth of its height above and below.
+
+LOCK is then asked at that person's upper body, the point the tracker measures from, so a neighbour whose head is nearer the pointer is not taken. Unlike the cross's LOCK, which takes the nearest person however far away, a double-click on nobody takes nobody. Nothing in the tracking core changed, so "Update tracking now" is not needed for it; the dock and the filter are part of the plugin and come with the installer.
 
 The end-to-end test (`tests/test-x70-v2.cpp`) checks that the head receives flag 64 within a second of a LOCK, holds it for about 4 s, and gets no 128. Every row of the table was also checked by drawing the dock offscreen (`tests/render-dock-controls.cpp`, not in CI because it needs Qt), and the phone pages in a headless browser with the head's answers simulated.
 

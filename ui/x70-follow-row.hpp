@@ -30,8 +30,9 @@ public:
 		pause->setCheckable(true);
 		lock->setToolTip(wrapped_tip(
 			"Follow the person nearest the yellow cross, and only that person (Choosing the person becomes "
-			"Manual). Aim the camera so the person is on the cross, then press. Lit green while locked on someone; the "
-			"line above says whether it took. The hotkey and the head's phone page do the same."));
+			"Manual). Aim the camera so the person is on the cross, then press. Or double-click the person in the "
+			"picture below. Lit green while locked on someone; the line above says whether it took. The hotkey "
+			"and the head's phone page do the same."));
 		row->addWidget(lock, 1);
 		row->addWidget(release, 1);
 		row->addWidget(pause, 1);

@@ -1,7 +1,9 @@
 // LOCK and Release, end to end through the real presenter tracker (src/presenter-tracker.cpp) and the answer every
 // place shows (src/follow-state.hpp): who is followed, the press's answer, the "Now:" line, when the filter's window is
 // drawn again. The plugin's part is done here as face-tracker-ptz.cpp does it: LOCK = Manual + request_lock at the
-// yellow cross; Release = Manual + forget the person (the manager's reset). Exit code = number of failed checks.
+// yellow cross; Release = Manual + forget the person (the manager's reset); a double-click in the dock's preview =
+// person_at on the detector's boxes, then the same LOCK at that person's upper body. Exit code = number of failed
+// checks.
 #include "../src/follow-state.hpp"
 #include "../src/presenter-tracker.hpp"
 #include <cstdio>
@@ -54,11 +56,27 @@ struct rig
 			t += 1.0 / 30.0;
 		}
 	}
-	void lock_at(float x, float y)
+	void lock_at(float x, float y, bool clicked = false)
 	{
 		manual = true;
 		pt.request_lock(x, y);
-		fs.lock_pressed(t);
+		fs.lock_pressed(t, clicked);
+	}
+	// a double-click in the dock's preview at (x, y), as face-tracker-ptz.cpp's lock_at_point: false when nobody
+	// was there (and nothing was asked of the tracker)
+	bool double_click(const std::vector<pt_det> &dets, float x, float y)
+	{
+		std::vector<x70::person_box> boxes;
+		for (const pt_det &d : dets)
+			boxes.push_back({d.x0, d.y0, d.x1, d.y1});
+		const int i = x70::person_at(boxes, x, y);
+		if (i < 0) {
+			fs.lock_missed(t);
+			return false;
+		}
+		const x70::person_box &b = boxes[(size_t)i];
+		lock_at(0.5f * (b.x0 + b.x1), b.y0 + 0.25f * (b.y1 - b.y0), true);
+		return true;
 	}
 	void release()
 	{
@@ -111,8 +129,8 @@ int main()
 	      "Now line says LOCK pressed (amber)", follow_state::now_words(r.fs.packed(r.t), lvl));
 	r.look(turned);
 	check(!r.fs.pending(), "the next look answers it");
-	check(r.fs.take_answer(text, level, secs) && level == 1 && text.find("LOCKED") == 0, "answer: LOCKED (green)",
-	      text);
+	check(r.fs.take_answer(text, level, secs) && level == 1 && text == "LOCKED on the person at the yellow cross.",
+	      "answer: LOCKED on the person at the yellow cross (green)", text);
 	check(r.fs.who() == who_locked, "who: locked (Manual)", num((float)r.fs.who()));
 	check(r.followed_x() > 910.0f && r.followed_x() < 1010.0f, "the reader is followed (x 960)", num(r.followed_x()));
 	check((r.fs.packed(r.t) & 64) != 0, "the preview pulses (a LOCK took in the last 1.5 s)");
@@ -200,6 +218,56 @@ int main()
 	check(!n.fs.pending() && n.fs.take_answer(text, level, secs) && level == 3 &&
 		      text.find("did not take") != std::string::npos,
 	      "3 s: did not take (red)", text);
+
+	printf("== Double-click a person in the dock's preview\n");
+	{
+		rig d;
+		for (int i = 0; i < 8; i++)
+			d.look(turned); // Automatic: the bigger preacher (x 410)
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "Automatic follows the preacher first",
+		      num(d.followed_x()));
+		// on the reader's knees, far below the cross
+		check(d.double_click(turned, 1000.0f, 760.0f), "a double-click on the reader's knees finds the reader");
+		check((d.fs.packed(d.t) & (32 | 128)) == (32 | 128), "pending, as a double-click (bits 5 and 7)");
+		check(follow_state::now_words(d.fs.packed(d.t), lvl).find("you double-clicked") != std::string::npos,
+		      "Now line: taking the person you double-clicked", follow_state::now_words(d.fs.packed(d.t), lvl));
+		d.look(turned);
+		check(d.fs.take_answer(text, level, secs) && level == 1 &&
+			      text == "LOCKED on the person you double-clicked.",
+		      "answer: LOCKED on the person you double-clicked (green)", text);
+		check(d.fs.who() == who_locked && d.followed_x() > 910.0f && d.followed_x() < 1010.0f,
+		      "the reader is followed (x 960)", num(d.followed_x()));
+		check((d.fs.packed(d.t) & 128) == 0, "bit 7 goes with the pending LOCK");
+		for (int i = 0; i < 8; i++)
+			d.look(turned);
+		check(d.followed_x() > 910.0f && d.followed_x() < 1010.0f, "still the reader 2 s later",
+		      num(d.followed_x()));
+
+		check(d.double_click(turned, 538.0f + 20.0f, 500.0f), "just outside the preacher's box counts (20 px)");
+		d.look(turned);
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "...and takes the preacher", num(d.followed_x()));
+		d.fs.take_answer(text, level, secs);
+
+		check(!d.double_click(turned, 1600.0f, 900.0f), "a double-click on the empty floor finds nobody");
+		check(d.fs.take_answer(text, level, secs) && level == 2 && text.find("Nobody there") == 0,
+		      "answer at once: Nobody there (amber), not a red problem", text);
+		check(!d.fs.pending() && d.fs.warning(d.t).empty(), "nothing pending, no red line in the filter's window");
+		d.look(turned);
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "the preacher is still followed",
+		      num(d.followed_x()));
+
+		// two people overlapping: A at x 900 (600 px tall), B a step behind at x 1000 (500 px)
+		const std::vector<pt_det> overlap = {person(900.0f, 300.0f, 600.0f, 3), person(1000.0f, 350.0f, 500.0f, 40)};
+		std::vector<person_box> ob;
+		for (const pt_det &p : overlap)
+			ob.push_back({p.x0, p.y0, p.x1, p.y1});
+		check(person_at(ob, 950.0f, 360.0f) == 0, "overlapping: near A's head takes A",
+		      num((float)person_at(ob, 950.0f, 360.0f)));
+		check(person_at(ob, 990.0f, 480.0f) == 1, "overlapping: on B's chest takes B",
+		      num((float)person_at(ob, 990.0f, 480.0f)));
+		check(person_at(ob, 1080.0f, 700.0f) == 1, "only in B's box: B", num((float)person_at(ob, 1080.0f, 700.0f)));
+		check(person_at({}, 500.0f, 500.0f) == -1, "nobody seen: nobody");
+	}
 
 	printf("== the filter's window is drawn again when who changes, at most once a second\n");
 	follow_state f;

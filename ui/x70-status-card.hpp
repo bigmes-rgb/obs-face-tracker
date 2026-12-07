@@ -10,6 +10,7 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QLabel>
+#include "tip-text.hpp"
 #include <QProgressBar>
 #include <QResizeEvent>
 #include <QString>
@@ -87,6 +88,7 @@ public:
 			tip += "\n" + why;
 		if (!calibration.isEmpty())
 			tip += "\n" + calibration;
+		tip = wrapped_tip(tip);
 		if (toolTip() != tip)
 			setToolTip(tip);
 	}

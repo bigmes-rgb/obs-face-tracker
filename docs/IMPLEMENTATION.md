@@ -608,6 +608,25 @@ Now:
 
 `tests/test-x70-link.cpp` mode `slow-connect` checks this. Its address has a full listening queue, so the connection hangs. Five settings changes during the try each return in under 50 ms. The link then gives up on the dead address after 1.5 s and connects to the pretend head at the new address. Against the build-89 link, the first settings change was still waiting after 60 s, when the test was stopped.
 
+## The X70 head inside OBS
+
+Everything on the head's own phone page is now in OBS too, so nothing about the head needs a phone or a browser.
+
+- **The X70 Head window** (Tools → X70 Head, or **Head ▸** in the dock). It talks to the head that the selected Face Tracker filter drives: the camera address, port 80. It has the head page's colours and eight pages:
+  - **Overview**: what needs someone now (default password, a motor driver not answering, setup steps left, an update), each with a button to where it is fixed; Follow the presenter and Motors powered; where the camera aims, top speed, who moves it; the head page's nine-line health check.
+  - **Drive & presets**: the stage map (double-click to aim there), an on-screen stick (drag, or the arrow keys; Shift for full speed) with what each axis is doing under it, Precise / Normal / Fast, and the six presets (click to go; the ⋯ corner or a right-click names, replaces or deletes one).
+  - **Movement**: Calm / Balanced / Lively worked out for the gears, and the exact top speed, joystick speed and smoothness. The tracking's own feel stays in the filter's settings (a button opens them).
+  - **Guided setup**: the six steps as on the head's page (directions, also for the joystick box; centre; gears, measured by the head turning the camera itself or typed; left/right and up/down limits with the reversed-stick check; movement feel), with a checklist to redo any step.
+  - **Calibration**: flip left/right or up/down (head, and the joystick box on its own), the limits on two dials with set and clear for each end, the gears, and the centre.
+  - **Software**: head and joystick box builds, Check now, and **Update head and joystick box** with the head page's six steps (restart into update mode, GitHub, download with its percentage, install, the head on the new build, the joystick box). It sends Stop first, since the head updates only when still, and asks once more if the head was still moving. It asks first while OBS streams or records. Update automatically. The tracking's own update and the plugin installer link.
+  - **Network**: addresses, Wi-Fi strength, uptime and memory, and the Wi-Fi form. Only what is typed is sent: an empty name or password keeps the saved one, and the second network is sent only when its box is ticked, because the head forgets network 2 when it receives an empty name for it. A password without its network's name is refused, because the head would ignore it. Saving asks first, says what will change, and tells how to recover with the X70-Head Wi-Fi.
+  - **Diagnostics**: Recent events (`/log`) and Why it moves (`/diag`), with Refresh and Copy.
+  - A STOP button is always in the header (also Ctrl+.). The stick stops when the window is hidden, the page changes or the head stops answering.
+- **The dock's head line**, under Calibrate and Record: the head's build, Wi-Fi and the joystick box, with one tag for what needs someone (Setup 4/6, Update 48, Password) that opens the window where it is fixed; the saved presets as buttons (the one the camera is at is lit amber); and when the tracker finds a direction turned the wrong way round, the fix as one button (Flip up / down). The tracker's finding is read from its status words, so the tracking interface did not change.
+- **One update button** at the bottom of the dock: Check for updates asks GitHub for the newest tracking (switched to at once, as before) and the newest head build. When the head has a newer build, the button becomes **Update all** and updates the head and the joystick box too, asking first while OBS is live. The head line follows each step.
+- **How it talks to the head** (`src/x70-head-link.*`): its own thread per head, shared by the window and the docks, so OBS never waits for the head. It asks for the status every 5 s for the dock, twice a second while the window is open, and every second while the head restarts for an update. Commands are queued and each answer is the head's full status, so a change shows at once. Nothing is stored in OBS: the head keeps its settings.
+- **Tests**: `tests/test-x70-head-link.cpp` (CI) drives every request against `tests/mock-head.py`, which behaves like the head, including the update with its restarts. `tests/render-head-window.cpp` and `tests/render-dock-head.cpp` draw the window and the dock offscreen against it.
+
 ## Telemetry
 
 | Where | What |
@@ -648,6 +667,9 @@ Now:
 | `src/x70-telemetry.*` | Event log rows, who did it (person, tracker, head, OBS, link, plugin), the recording's subtitles |
 | `src/x70-status.*` | What the tracking is doing, in plain English (the dock, the filter window, the head's pages) |
 | `ui/x70-status-card.hpp` | The dock's status card; `tests/render-status-card.cpp` draws it offscreen |
+| `src/x70-head-link.*`, `src/x70-head-view.*` | The head's web interface from OBS, and what the window shows from it (health, alerts, setup steps, the update's steps) |
+| `ui/x70-head-window.*`, `ui/x70-head-widgets.hpp` | The X70 Head window and its parts (cards, switches, stage map, stick, dials) |
+| `ui/x70-head-strip.hpp` | The head's line, presets and fix in the dock |
 | `tools/check_status_words.py` | The head's pages say exactly what the plugin says |
 | `src/frame-worker.*` | Frame scaling off OBS's video thread |
 | `src/libvisca-thread.*` | Camera link, protocol 2, link telemetry |

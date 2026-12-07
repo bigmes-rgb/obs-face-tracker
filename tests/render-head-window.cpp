@@ -1,0 +1,104 @@
+// Opens the X70 Head window offscreen against tests/mock-head.py and saves every page as a picture, so the look and
+// the wiring can be checked without OBS or a head. Not part of the CI build (needs Qt 6 Widgets):
+//   g++ -std=c++17 -fPIC -pthread -Isrc -Iui $(pkg-config --cflags Qt6Widgets) tests/render-head-window.cpp
+//       ui/x70-head-window.cpp src/x70-head-link.cpp src/x70-head-view.cpp src/x70-status.cpp
+//       $(pkg-config --libs Qt6Widgets Qt6Gui) -o render-head-window   (one line)
+//   python3 tests/mock-head.py --port 8790 --state ready --fw 47 --lat 48 &
+//   QT_QPA_PLATFORM=offscreen ./render-head-window 127.0.0.1:8790 <folder>
+#include "x70-head-window.hpp"
+#include "x70-head-view.hpp"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QListWidget>
+#include <QPixmap>
+#include <QPushButton>
+#include <QWidget>
+#include <cstdio>
+
+static void wait_ms(int ms)
+{
+	QElapsedTimer t;
+	t.start();
+	while (t.elapsed() < ms)
+		QApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+// presses the visible button with this text (as a person would); false if there is none
+static bool press(QWidget *w, const QString &text)
+{
+	for (QPushButton *b : w->findChildren<QPushButton *>())
+		if (b->isVisible() && b->isEnabled() && b->text() == text) {
+			b->click();
+			return true;
+		}
+	printf("no button \"%s\"\n", text.toUtf8().constData());
+	return false;
+}
+
+int main(int argc, char **argv)
+{
+	QApplication app(argc, argv);
+	const std::string addr = argc > 1 ? argv[1] : "127.0.0.1:8790";
+	const QString dir = argc > 2 ? argv[2] : ".";
+	x70_head_hooks hk;
+	hk.address = [addr]() { return addr; };
+	hk.tracking_line = []() { return std::string("Tracking build 31 in use, the newest."); };
+	hk.update_tracking = []() {};
+	hk.tracking_busy = []() { return false; };
+	hk.live = []() { return false; };
+	hk.open_tracking_settings = []() {};
+	static const char *names[] = {"overview",    "drive",    "movement", "setup",
+				      "calibration", "software", "network",  "diagnostics"};
+	x70_head_window_open(nullptr, hk, 0);
+	QWidget *w = x70_head_window();
+	wait_ms(1500);
+	int saved = 0;
+	for (int p = 0; p < x70head::pg_count; p++) {
+		x70_head_window_open(nullptr, hk, p);
+		wait_ms(p == x70head::pg_diagnostics ? 1500 : 400);
+		const QString f = QString("%1/head-%2-%3.png").arg(dir).arg(p + 1).arg(names[p]);
+		if (w->grab().save(f))
+			saved++;
+	}
+	const QString mode = argc > 3 ? argv[3] : "";
+	auto shot = [&](const char *name) {
+		wait_ms(500);
+		w->grab().save(QString("%1/head-%2.png").arg(dir, name));
+	};
+	if (mode == "wizard") { // the guided setup: open it at its first open step, and walk through the limits
+		x70_head_window_open(nullptr, hk, x70head::pg_setup);
+		wait_ms(300);
+		press(w, "Continue");
+		shot("wizard-a");
+		press(w, "Set the down limit here");
+		shot("wizard-b");
+		press(w, "Set the up limit here");
+		shot("wizard-c");
+		press(w, "Next");
+		shot("wizard-d");
+	} else if (mode == "update") { // the update of the head and the joystick box, step by step
+		x70_head_window_open(nullptr, hk, x70head::pg_software);
+		wait_ms(300);
+		press(w, "Check now");
+		wait_ms(2500);
+		press(w, "Update head and joystick box");
+		shot("update-a");
+		wait_ms(5000);
+		shot("update-b");
+		wait_ms(14000);
+		shot("update-c");
+		wait_ms(8000);
+		shot("update-d");
+	} else if (mode == "sheet") { // a question before switching the motors off
+		x70_head_window_open(nullptr, hk, x70head::pg_overview);
+		wait_ms(300);
+		for (QWidget *c : w->findChildren<QWidget *>())
+			(void)c;
+		press(w, "Change it");
+		shot("network-from-alert");
+	}
+	printf("saved %d pages\n", saved);
+	x70_head_window_close();
+	return saved == x70head::pg_count ? 0 : 1;
+}

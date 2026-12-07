@@ -834,7 +834,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 		ph,
 		"void get_x70_status(out string headline, out string detail, out string calibration, "
 		"out int level, out int id, out int progress, out int countdown, out int dir, out string notice, "
-		"out int notice_level, out int recording_left)",
+		"out int notice_level, out int recording_left, out string head_address, out int reversed)",
 		cb_get_x70_status, s);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
@@ -3176,6 +3176,24 @@ static void cb_get_x70_status(void *data, calldata_t *cd)
 	}
 	const flight_recorder &rec = s->ftm->rec;
 	calldata_set_int(cd, "recording_left", rec.on() ? (long long)std::max(0.0, 300.0 - rec.elapsed(now)) : -1);
+	// For the head's line in the dock and the X70 Head window: where the head's own web interface is (the camera
+	// address; port 80), and a direction the tracker saw turned the wrong way round (bit 0 pan, bit 1 tilt). Read
+	// from the words, so the tracking core's interface stays as it is.
+	std::string head_address;
+	{
+		obs_data_t *set = obs_source_get_settings(s->context);
+		const char *type = obs_data_get_string(set, "ptz-type");
+		if (type && strcmp(type, "visca-over-tcp") == 0)
+			head_address = obs_data_get_string(set, "ptz.visca-over-tcp.address");
+		obs_data_release(set);
+	}
+	calldata_set_string(cd, "head_address", head_address.c_str());
+	int reversed = 0;
+	if (h.find("(tilt held: reversed)") != std::string::npos)
+		reversed |= 2;
+	if (h.find("(pan reversed)") != std::string::npos || d.rfind("Tilt and pan turns", 0) == 0)
+		reversed |= 1;
+	calldata_set_int(cd, "reversed", reversed);
 }
 
 static void cb_set_state(void *data, calldata_t *cd)

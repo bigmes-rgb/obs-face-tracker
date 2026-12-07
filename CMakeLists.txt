@@ -115,6 +115,9 @@ if (WITH_DOCK)
 		${PLUGIN_SOURCES}
 		ui/face-tracker-dock.cpp
 		ui/face-tracker-widget.cpp
+		ui/x70-head-window.cpp
+		src/x70-head-link.cpp
+		src/x70-head-view.cpp
 	)
 endif()
 
@@ -132,6 +135,10 @@ if (WITH_DOCK)
 	find_package(Qt${QT_VERSION} COMPONENTS Widgets Core Gui)
 	set(plugin_additional_incs ${plugin_additional_incs} src)
 	set(plugin_additional_libs ${plugin_additional_libs} Qt::Gui Qt::Widgets)
+	# the X70 Head window talks to the head's web interface (x70-head-link.cpp)
+	if (OS_WINDOWS)
+		set(plugin_additional_libs ${plugin_additional_libs} ws2_32)
+	endif()
 	# Only for Wayland with Qt before 6.9, where it comes with Qt Gui
 	if (OS_LINUX AND Qt${QT_VERSION}Core_VERSION VERSION_LESS 6.9)
 		find_package(Qt6 QUIET COMPONENTS GuiPrivate)

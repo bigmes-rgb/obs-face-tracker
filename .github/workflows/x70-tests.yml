@@ -74,6 +74,15 @@ jobs:
           # the head received the tracker's status for its phone pages, exactly as sent
           grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
           echo "the status for the phone pages reached the head exactly as sent"
+      - name: The X70 Head window's link against a pretend head (settings, presets, stick, Wi-Fi form, the whole update)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -pthread tests/test-x70-head-link.cpp src/x70-head-link.cpp src/x70-head-view.cpp src/x70-status.cpp -o test-x70-head-link
+          port=$((8100 + RANDOM % 200))
+          python3 tests/mock-head.py --port $port --state ready --fw 47 --lat 48 & MP=$!
+          sleep 0.7
+          ./test-x70-head-link 127.0.0.1:$port; rc=$?
+          kill $MP || true
+          exit $rc
       - name: Telemetry parts (CSV, subtitle cues of a recording, pauses, a recording carried on by a newer tracking)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-telemetry.cpp src/x70-telemetry.cpp -o test-x70-telemetry

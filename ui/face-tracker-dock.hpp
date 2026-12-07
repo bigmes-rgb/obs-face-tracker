@@ -41,6 +41,13 @@ public:
 	class X70FollowRow *followRow = nullptr;
 	bool paused_now = false;
 	void updateFollow();
+	// the X70 head itself, under Calibrate and Record (x70-head-strip.hpp): its line, its presets, the fix for a
+	// direction turned the wrong way round; the X70 Head window (x70-head-window.hpp); and one update button at the
+	// bottom for the tracking, the head and the joystick box
+	class X70HeadStrip *headStrip = nullptr;
+	struct FTDockHead *head = nullptr;
+	void updateHead(const std::string &address, int reversed);
+	void updateAll();
 
 	bool updating_widget = false;
 	bool in_updateState = false;

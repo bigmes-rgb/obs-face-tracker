@@ -4,8 +4,11 @@
 //  - calibration that needs no button: the camera's degrees per pixel, video delay and gear play are measured from
 //    any ordinary movement (joystick, presets, tracking) while the X70 is on air; the button only measures at once;
 //  - the check that the picture follows the head (another camera on air), and the correction for a zoom;
-//  - telemetry: a line each minute in the OBS log ("X70-STATS2"), a line for each decision the camera makes, and an
-//    always-on session log of every tick (10 a second) for scoring a whole service afterwards.
+//  - telemetry: a line each minute in the OBS log ("X70-STATS2"), a line for each decision the camera makes, an
+//    always-on session log (up to 30 rows a second) for scoring a whole service afterwards, the event log (who did
+//    what and why: a person, the tracker, the head, OBS, the link) and subtitles for each OBS recording
+//    (x70-telemetry.hpp);
+//  - the check that tilt and pan move the picture the right way (a head set up with an axis reversed).
 // The tested core (estimator, law, calibration, background shift) lives in the x70-*.cpp files; this is the glue.
 
 #include <atomic>
@@ -22,6 +25,7 @@
 #include "x70-framing-law.hpp"
 #include "x70-stage-estimator.hpp"
 #include "x70-status.hpp"
+#include "x70-telemetry.hpp"
 
 #include "x70-v2-types.hpp"
 
@@ -77,6 +81,12 @@ struct x70v2_state
 	bool camera_shift(double t_from, double t_to, float &dx, float &dy) const;
 	bool calibrated() const { return geom.valid(); }
 	int protocol_seen() const { return protocol; }
+	// Telemetry from the plugin (x70-brain.hpp note()); any thread.
+	void note(double t, int who, const char *what, const char *detail);
+	// What the presenter tracker said (it picked someone, lost him, ...): into the event log.
+	void presenter_event(const std::string &e);
+	// Tilt (or pan) moves the picture the wrong way: the head's direction for that axis is reversed.
+	bool tilt_reversed = false, pan_reversed = false;
 
 private:
 	uint32_t width = 1920, height = 1080;
@@ -155,10 +165,61 @@ private:
 	void *cpu_info = nullptr;
 	void stats(float second, const x70::law_input &in, bool found, ptz_backend *dev, const x70v2_extra &extra);
 
-	// session log: every tick, 10 a second
+	// session log: every tick, up to 30 a second
 	FILE *session = nullptr;
 	double session_next = 0.0;
 	bool session_failed = false;
 	long session_rows = 0;
+	std::string session_stamp; // "session 2026-12-07 10-31-07": the event log is "<stamp>.events.csv"
+	void session_open(double now);
 	void session_write(double now, const x70v2_extra &extra, int presenter_state);
+
+	// ---- telemetry: the event log and the recording's subtitles (x70-telemetry.hpp)
+	x70::event_inbox inbox;
+	double t_now = 0.0; // this tick's time (for what is said from inside it)
+	double wall0 = 0.0; // the wall clock (s since 1970) at plugin time t_wall0
+	double t_wall0 = 0.0;
+	FILE *events = nullptr;
+	long events_rows = 0;
+	std::vector<x70::tel_event> events_wait; // said before the event log could be opened
+	x70::subtitle_track srt;
+	FILE *srt_f = nullptr;
+	std::string srt_path;
+	// Say it: in the event log (and the subtitles), and in the OBS log when log_level >= 0 (prefixed "X70: ").
+	void say(int who, const char *what, int log_level, const char *fmt, ...)
+#ifdef __GNUC__
+		__attribute__((format(printf, 5, 6)))
+#endif
+		;
+	void tel(const x70::tel_event &e);
+	void tel_notes(double now);
+	void srt_open(const std::string &video, double t0, double paused, double now);
+	void srt_close(double now);
+	void srt_tick(double now);
+	std::string state_line() const;
+	std::string clock_text(double t) const;
+	// what the telemetry watches for changes (each change is an event)
+	int tel_link = -1, tel_protocol = -1, tel_hs[2] = {-1, -1}, tel_pt = -1, tel_status = -1;
+	unsigned tel_flags = 0;
+	double tel_flag_t[32] = {0};
+	// values of this tick for the session row (set in tick_drive)
+	struct row_s
+	{
+		bool pt_ok = false;
+		float pt_x0 = 0, pt_y0 = 0, pt_x1 = 0, pt_y1 = 0;
+		bool precise = false, head_cut = false, paused = false;
+		int hs[2] = {-1, -1};
+		int head_flags = -1;
+		float subj_age = 0, gm_dy = 0;
+		double gm_t = 0;
+		int status_id = 0;
+		bool link_up = false;
+	} row;
+
+	// ---- does each axis move the picture the right way? (see check_directions)
+	int tilt_dir_score = 0, pan_dir_score = 0;
+	double dir_check_t = 0.0;
+	float dir_last_ratio[2] = {0, 0};  // the last answer of each axis (1 right, -1 reversed, 0 none)
+	double dir_ev_t[2] = {-1e9, -1e9}; // when each axis last gave an answer
+	void check_directions(double now);
 };

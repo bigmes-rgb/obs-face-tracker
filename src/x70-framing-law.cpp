@@ -102,9 +102,11 @@ law_output framing_law::step(const law_input &in, float dt)
 	// tilt is the calm axis: gentler limits
 	o.tilt_lim = profile_limits{0.6f * set.accel * H, 0.8f * set.decel * H, 0.6f * set.jerk * H};
 
+	o.pace = in.subj_vpan_pace;
 	if (!in.obeyed) {
 		// The head is not ours (blocked, joystick in hand, motors off, preset): ask nothing, start from rest after.
 		reset();
+		o.flags |= LF_NOT_OURS;
 		o.pmode = pm;
 		o.tmode = tm;
 		return o;
@@ -149,6 +151,8 @@ law_output framing_law::step(const law_input &in, float dt)
 		tm = tilt_mode::rest;
 		tilt_out_t = tilt_on_t = 0.0f;
 		tilt_f_ok = false;
+		o.flags |= LF_LOST;
+		o.v_rule = o.vpan;
 		o.pmode = pm;
 		o.tmode = tm;
 		last_vpan = o.vpan;
@@ -227,8 +231,17 @@ law_output framing_law::step(const law_input &in, float dt)
 	}
 	const bool drifted = drift_out && sgn(e_stand) == drift_side &&
 			     (pan_f - drift_p0) * (float)drift_side > set.drift_dist * bh * (in.precise ? 1.0f : 1.5f);
-	const bool start = (on_t >= t_on && moved && out_conf >= set.confirm) || std::fabs(e) > far_px ||
-			   (drifted && moved);
+	const bool start_walk = on_t >= t_on && moved && out_conf >= set.confirm;
+	const bool start_far = std::fabs(e) > far_px;
+	const bool start = start_walk || start_far || (drifted && moved);
+	if (on_t >= t_on)
+		o.flags |= LF_FAST;
+	if (heading_out)
+		o.flags |= LF_HEADING_OUT;
+	if (moved)
+		o.flags |= LF_MOVED;
+	if (drifted)
+		o.flags |= LF_DRIFTED;
 #ifdef X70_LAW_DEBUG
 	if (start && pm != pan_mode::follow)
 		fprintf(stderr,
@@ -242,6 +255,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	case pan_mode::hold:
 		if (start) {
 			pm = pan_mode::follow;
+			o.start_why = start_walk ? START_WALK : (start_far ? START_FAR : START_DRIFT);
 			out_t = 0.0f;
 			// far off: the camera catches up with him, and finishes the move (near the framing point, as a reframe)
 			// even if he stands
@@ -267,6 +281,8 @@ law_output framing_law::step(const law_input &in, float dt)
 		// second, not moved forward with a speed that is mostly noise while he stands: a step that ends just outside
 		// the box flickered in and out of it, and the reframe came 5 s late)
 		out_t = (std::fabs(e_stand) > C && !fast) ? out_t + dt : std::max(0.0f, out_t - 2.0f * dt);
+		if (out_t > 0.0f)
+			o.flags |= LF_OUTSIDE;
 		if (out_t >= set.reframe_after)
 			pm = pan_mode::reframe;
 	}
@@ -307,9 +323,15 @@ law_output framing_law::step(const law_input &in, float dt)
 		float trim = set.kp * gap;
 		const float brake = 0.7f * o.pan_lim.decel; // a margin for the jerk-limited start of the braking
 		const float trim_cap = std::sqrt(2.0f * brake * std::fabs(gap));
-		if (std::fabs(trim) > trim_cap)
+		if (std::fabs(trim) > trim_cap) {
 			trim = (float)sgn(trim) * trim_cap;
+			o.flags |= LF_TRIM_CAPPED;
+		}
 		o.vpan = vff + trim;
+		o.vff = vff;
+		o.trim = trim;
+		if (stopping)
+			o.flags |= LF_STOPPING;
 		// An operator following a walk never swings back: at most the camera stops (and a slow reframe follows if
 		// he is left outside the comfort box). But once he is no longer walking that way and is far off on the
 		// other side, the camera chased a wrong measurement (or he turned round): it goes back to him. (It froze
@@ -318,9 +340,14 @@ law_output framing_law::step(const law_input &in, float dt)
 			if (walk_t >= set.walk_grace && e * (float)dir < 0.0f && std::fabs(e) > far_px) {
 				dir = sgn(o.vpan);
 				catching = true;
-			} else
+				o.flags |= LF_TURN_BACK;
+			} else {
 				o.vpan = 0.0f;
+				o.flags |= LF_NO_SWING_BACK;
+			}
 		}
+		if (catching)
+			o.flags |= LF_CATCHING;
 		break;
 	}
 	case pan_mode::reframe:
@@ -333,6 +360,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		break;
 	}
 	o.vpan = clampf(o.vpan, -set.v_max * W, set.v_max * W);
+	o.v_rule = o.vpan;
 	// While following, changes of speed are eased over cmd_tau: what is left of the rhythm of his steps and of the
 	// jitter of his measured place does not reach the head. (The head's own S-curve only limits how fast the speed may
 	// change; it passes on every change that is slow enough.) Also a false start (a sway read as a walk) stays small.
@@ -342,8 +370,12 @@ law_output framing_law::step(const law_input &in, float dt)
 	if (pm == pan_mode::follow && set.cmd_tau > 0.0f && cmd_prev != 0.0f) {
 		const bool slowing = sgn(o.vpan) != sgn(cmd_prev) || std::fabs(o.vpan) < std::fabs(cmd_prev);
 		const bool ahead = e * (float)sgn(cmd_prev) < -C;
-		if (!(slowing && ahead))
+		if (!(slowing && ahead)) {
 			o.vpan = cmd_prev + (o.vpan - cmd_prev) * std::min(1.0f, dt / set.cmd_tau);
+			o.flags |= LF_EASED;
+		} else {
+			o.flags |= LF_AHEAD_BRAKE;
+		}
 	}
 	cmd_prev = o.vpan;
 	last_err = e;
@@ -362,6 +394,7 @@ law_output framing_law::step(const law_input &in, float dt)
 			if (u != 0.0f) {
 				o.vpan = u;
 				planned = true;
+				o.flags |= LF_PLANNED;
 			}
 		} else {
 			plan_last_u = 0.0f;
@@ -431,8 +464,12 @@ law_output framing_law::step(const law_input &in, float dt)
 		} else if (tm != tilt_mode::must) {
 			tm = tilt_mode::rest;
 		}
-		if (tilt_hold_t > 0.0f)
+		if (tilt_hold_t > 0.0f) {
 			tm = tilt_mode::rest;
+			o.flags |= LF_TILT_HELD;
+		}
+		if (in.head_cut)
+			o.flags |= LF_HEAD_CUT;
 		// While tilt brings his head back (must, reframe), the head point must come back with it. If it keeps
 		// moving with the camera instead, it is not his head (the follower's box stuck at the edge of the picture,
 		// say): moving on would run away (it climbed 6 degrees in 4 s on the real head). Then tilt stops and waits

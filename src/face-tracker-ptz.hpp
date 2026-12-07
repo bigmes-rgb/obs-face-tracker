@@ -32,7 +32,8 @@ struct face_tracker_ptz
 	class ft_manager_for_ftptz *ftm;
 	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
 	x70brain::v2_handle *v2; // X70 head protocol 2: stage estimator, operator law, calibration (in the tracking core)
-	struct x70_ui_state *ui; // the buttons' answers for the dock and the filter's window
+	struct x70_ui_state *ui;  // the buttons' answers for the dock and the filter's window
+	struct x70_tel_host *tel; // telemetry: what a person or OBS did, for the tracking's event log
 
 	float track_z, track_x, track_y;
 

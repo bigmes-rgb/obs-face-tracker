@@ -1,4 +1,5 @@
 #include <obs-module.h>
+#include <obs-frontend-api.h>
 #include <util/platform.h>
 #include <util/threading.h>
 #include <graphics/vec2.h>
@@ -6,6 +7,7 @@
 #include "plugin-macros.generated.h"
 #include "texture-object.h"
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <string>
 #include <graphics/matrix4.h>
@@ -22,6 +24,7 @@
 #include "dummy-backend.hpp"
 #include "frame-worker.hpp"
 #include "x70-brain-host.hpp"
+#include "x70-telemetry.hpp"
 #include "x70-update.hpp"
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -76,7 +79,9 @@ public:
 	std::shared_ptr<texture_object> get_cvtex() override { return cvtex_cache; };
 };
 
-static void lock_on_person_at_cross(struct face_tracker_ptz *s);
+static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how);
+static void x70_note(struct face_tracker_ptz *s, int who, const char *what, const std::string &detail);
+static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, bool report);
 
 // The everyday settings are named choices. Each stands for a number; "custom" uses the number set under Advanced.
 struct choice_s
@@ -92,7 +97,7 @@ static const choice_s ch_seats[] = {{"none", 0.0}, {"low", 15.0}, {"medium", 28.
 
 static bool pairs_apply_names(obs_data_t *settings);
 static bool ftptz_record_clicked(obs_properties_t *, obs_property_t *, void *data);
-static void x70_request_calibration(struct face_tracker_ptz *s);
+static void x70_request_calibration(struct face_tracker_ptz *s, const char *how);
 
 static double choice_value(obs_data_t *settings, const char *choice_key, const choice_s *table, const char *number_key)
 {
@@ -234,6 +239,8 @@ static void ftptz_update(void *data, obs_data_t *settings)
 {
 	auto *s = (struct face_tracker_ptz *)data;
 
+	// telemetry: what was changed (in this window or by the phone page) since the last time
+	x70_settings_note(s, settings, true);
 	s->ftm->update(settings);
 	s->ftm->scale = roundf(s->ftm->scale);
 	s->track_z = obs_data_get_double(settings, "track_z");
@@ -303,7 +310,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 	// The phone page asks for a lock by changing this number.
 	const long long lock_request = obs_data_get_int(settings, "lock_request");
 	if (s->lock_request_seen >= 0 && lock_request != s->lock_request_seen)
-		lock_on_person_at_cross(s);
+		lock_on_person_at_cross(s, "the phone page");
 	s->lock_request_seen = lock_request;
 	if (s->v2) {
 		x70v2_settings v;
@@ -328,7 +335,7 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		// the phone page asks for a calibration by changing this number
 		const long long cal_request = obs_data_get_int(settings, "calibrate_request");
 		if (s->cal_request_seen >= 0 && cal_request != s->cal_request_seen)
-			x70_request_calibration(s);
+			x70_request_calibration(s, "the phone page");
 		s->cal_request_seen = cal_request;
 	}
 	s->e_deadband.v[0] = (float)obs_data_get_double(settings, "e_deadband_x") * 1e-2;
@@ -480,6 +487,182 @@ static double x70_now()
 	return (double)os_gettime_ns() * 1e-9;
 }
 
+// ---- Telemetry on the plugin's side (x70-telemetry.hpp): what a person or OBS did, handed to the tracking for its
+// event log and the subtitles of OBS's recording, so that afterwards it is plain what was done on purpose (LOCK,
+// pause, a setting, the filter switched off, a scene cut) and what the tracker decided by itself.
+struct x70_tel_host
+{
+	std::mutex m;
+	std::map<std::string, std::string> settings; // the filter's settings as last seen
+	bool have_settings = false;
+	obs_output_t *rec_out = nullptr; // OBS's recording output, while its file splits are watched
+};
+
+static void x70_note(struct face_tracker_ptz *s, int who, const char *what, const std::string &detail)
+{
+	if (s && s->v2)
+		s->v2->note(x70_now(), who, what, detail);
+}
+
+static std::map<std::string, std::string> x70_settings_map(obs_data_t *settings)
+{
+	std::map<std::string, std::string> m;
+	for (obs_data_item_t *it = obs_data_first(settings); it; obs_data_item_next(&it)) {
+		const char *name = obs_data_item_get_name(it);
+		char b[64];
+		switch (obs_data_item_gettype(it)) {
+		case OBS_DATA_STRING: {
+			const char *v = obs_data_item_get_string(it);
+			m[name] = v ? v : "";
+			break;
+		}
+		case OBS_DATA_NUMBER:
+			if (obs_data_item_numtype(it) == OBS_DATA_NUM_INT)
+				snprintf(b, sizeof b, "%lld", obs_data_item_get_int(it));
+			else
+				snprintf(b, sizeof b, "%g", obs_data_item_get_double(it));
+			m[name] = b;
+			break;
+		case OBS_DATA_BOOLEAN:
+			m[name] = obs_data_item_get_bool(it) ? "on" : "off";
+			break;
+		default:
+			break;
+		}
+	}
+	return m;
+}
+
+// The filter's settings: the first time, all of them into the event log; after that, each change (made in this window
+// or by the head's phone page: a person) with its old and new value. report = false: take the settings as they are
+// now without saying anything (the plugin itself just wrote them: a calibration, LOCK's Manual).
+static void x70_settings_note(struct face_tracker_ptz *s, obs_data_t *settings, bool report)
+{
+	if (!s || !s->tel || !s->v2)
+		return;
+	std::map<std::string, std::string> now = x70_settings_map(settings);
+	std::string changes;
+	bool first;
+	{
+		std::lock_guard<std::mutex> lk(s->tel->m);
+		first = !s->tel->have_settings;
+		if (report && !first) {
+			// (asks to LOCK or calibrate are said as such; the calibration's text follows its numbers)
+			static const char *skip[] = {"lock_request", "calibrate_request", "x70_cal_msg", nullptr};
+			for (const auto &kv : now) {
+				bool skipped = false;
+				for (int i = 0; skip[i]; i++)
+					skipped = skipped || kv.first == skip[i];
+				auto it = s->tel->settings.find(kv.first);
+				const std::string before = it == s->tel->settings.end() ? "(none)" : it->second;
+				if (skipped || before == kv.second)
+					continue;
+				if (!changes.empty())
+					changes += "; ";
+				changes += kv.first + ": " + before + " -> " + kv.second;
+			}
+		}
+		s->tel->settings.swap(now);
+		s->tel->have_settings = true;
+	}
+	if (first) {
+		const char *json = obs_data_get_json(settings);
+		x70_note(s, x70::by_plugin, "settings",
+			 std::string("the filter's settings at the start: ") + (json ? json : ""));
+	} else if (!changes.empty()) {
+		x70_note(s, x70::by_person, "setting", "settings changed (filter window or phone page): " + changes);
+	}
+}
+
+static void x70_rec_file_changed(void *data, calldata_t *cd)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	const char *next = calldata_string(cd, "next_file");
+	if (s->v2 && next)
+		s->v2->recording_note(x70_now(), "recording-file", next);
+}
+
+static void x70_rec_unwatch(struct face_tracker_ptz *s)
+{
+	obs_output_t *o = nullptr;
+	{
+		std::lock_guard<std::mutex> lk(s->tel->m);
+		o = s->tel->rec_out;
+		s->tel->rec_out = nullptr;
+	}
+	if (o) {
+		signal_handler_disconnect(obs_output_get_signal_handler(o), "file_changed", x70_rec_file_changed, s);
+		obs_output_release(o);
+	}
+}
+
+// OBS's own events: a recording (its file, for the subtitles), a stream, the scene on air, OBS closing.
+static void x70_frontend_event(enum obs_frontend_event ev, void *data)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	if (!s || !s->v2 || !s->tel)
+		return;
+	switch (ev) {
+	case OBS_FRONTEND_EVENT_RECORDING_STARTED: {
+		std::string path;
+		if (obs_output_t *o = obs_frontend_get_recording_output()) {
+			obs_data_t *st = obs_output_get_settings(o);
+			const char *p = obs_data_get_string(st, "path");
+			if (!p || !*p)
+				p = obs_data_get_string(st, "url");
+			path = p ? p : "";
+			obs_data_release(st);
+			x70_rec_unwatch(s);
+			// a split into a new file (OBS's automatic file splitting): the subtitles follow it
+			signal_handler_connect(obs_output_get_signal_handler(o), "file_changed", x70_rec_file_changed,
+					       s);
+			std::lock_guard<std::mutex> lk(s->tel->m);
+			s->tel->rec_out = o; // (the reference is kept until it stops)
+		}
+		s->v2->recording_note(x70_now(), "recording-start", path);
+		break;
+	}
+	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+		x70_rec_unwatch(s);
+		s->v2->recording_note(x70_now(), "recording-stop", "");
+		break;
+	case OBS_FRONTEND_EVENT_RECORDING_PAUSED:
+		s->v2->recording_note(x70_now(), "recording-pause", "");
+		break;
+	case OBS_FRONTEND_EVENT_RECORDING_UNPAUSED:
+		s->v2->recording_note(x70_now(), "recording-resume", "");
+		break;
+	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
+		x70_note(s, x70::by_obs, "streaming", "OBS streaming started");
+		break;
+	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
+		x70_note(s, x70::by_obs, "streaming", "OBS streaming stopped");
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+		if (obs_source_t *sc = obs_frontend_get_current_scene()) {
+			const char *n = obs_source_get_name(sc);
+			x70_note(s, x70::by_obs, "scene", std::string("scene on air: ") + (n ? n : ""));
+			obs_source_release(sc);
+		}
+		break;
+	case OBS_FRONTEND_EVENT_EXIT:
+		x70_note(s, x70::by_obs, "exit", "OBS is closing");
+		break;
+	default:
+		break;
+	}
+}
+
+// The filter switched off or on (the dock's button, the eye in OBS's filter list): a person.
+static void x70_enable_changed(void *data, calldata_t *cd)
+{
+	auto *s = (struct face_tracker_ptz *)data;
+	bool on = true;
+	calldata_get_bool(cd, "enabled", &on);
+	x70_note(s, x70::by_person, "filter",
+		 on ? "the tracking filter was switched on" : "the tracking filter was switched off");
+}
+
 // Why the head cannot calibrate right now, in words for the operator; empty: it can.
 static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
 {
@@ -526,10 +709,12 @@ static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
 }
 
 // Calibrate (the filter's button, the dock's button or the phone page): start it, or say why not.
-static void x70_request_calibration(struct face_tracker_ptz *s)
+static void x70_request_calibration(struct face_tracker_ptz *s, const char *how)
 {
 	const double now = x70_now();
 	const std::string why = x70_cannot_calibrate(s);
+	x70_note(s, x70::by_person, "calibrate",
+		 std::string("Calibrate pressed (") + how + ")" + (why.empty() ? "" : ": " + why));
 	if (!why.empty()) {
 		if (s->ui)
 			s->ui->say(why, why == "Already calibrating." ? 2 : 3, now, 12.0);
@@ -603,6 +788,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->cal_request_seen = -1;
 	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
 	s->ui = new x70_ui_state;
+	s->tel = new x70_tel_host;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 
 	obs_source_update(context, settings);
@@ -620,6 +806,8 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
 	signal_handler_add_array(sh, ftptz_signals);
+	signal_handler_connect(sh, "enable", x70_enable_changed, s);
+	obs_frontend_add_event_callback(x70_frontend_event, s);
 
 	return s;
 }
@@ -634,6 +822,10 @@ static void ftptz_destroy(void *data)
 		obs_hotkey_unregister(s->hotkey_reset);
 	if (s->hotkey_lock != OBS_INVALID_HOTKEY_ID)
 		obs_hotkey_unregister(s->hotkey_lock);
+	obs_frontend_remove_event_callback(x70_frontend_event, s);
+	signal_handler_disconnect(obs_source_get_signal_handler(s->context), "enable", x70_enable_changed, s);
+	if (s->tel)
+		x70_rec_unwatch(s);
 
 	delete s->ftm;
 	bfree(s->ptz_type);
@@ -653,6 +845,8 @@ static void ftptz_destroy(void *data)
 	s->v2 = nullptr;
 	delete s->ui;
 	s->ui = nullptr;
+	delete s->tel;
+	s->tel = nullptr;
 	video_scaler_destroy(s->scaler);
 	bfree(s->scaler_buffer);
 
@@ -663,31 +857,38 @@ static void ftptz_destroy(void *data)
 // "Choosing the person" to Manual (and saves it): the camera then stays with that person and never gives the lock
 // to somebody else. (On the real head LOCK was pressed six times in three minutes, several times on the same
 // person.)
-static void lock_on_person_at_cross(struct face_tracker_ptz *s)
+static void lock_on_person_at_cross(struct face_tracker_ptz *s, const char *how)
 {
 	const float x = (float)s->known_width * (0.5f + s->track_x);
 	const float y = (float)s->known_height * (0.5f - s->track_y);
+	bool to_manual = false;
 	if (!s->ftm->follow_manual) {
 		s->ftm->follow_manual = true;
+		to_manual = true;
 		obs_data_t *settings = obs_source_get_settings(s->context);
 		if (settings) {
 			obs_data_set_string(settings, "follow_mode", "manual");
+			x70_settings_note(s, settings, false); // (said here, not as a change of the settings later)
 			obs_data_release(settings);
 		}
 		blog(LOG_INFO, "[face-tracker] LOCK: choosing the person is now Manual (only the person locked on)");
 	}
+	x70_note(s, x70::by_person, "lock",
+		 std::string("LOCK on the person at the cross (") + how + ")" +
+			 (to_manual ? "; choosing the person is now Manual" : ""));
 	s->ftm->presenter.request_lock(x, y);
 }
 
 static bool ftptz_lock_person(obs_properties_t *, obs_property_t *, void *data)
 {
-	lock_on_person_at_cross((struct face_tracker_ptz *)data);
+	lock_on_person_at_cross((struct face_tracker_ptz *)data, "the filter's window");
 	return false;
 }
 
 static bool ftptz_reset_tracking(obs_properties_t *, obs_property_t *, void *data)
 {
 	auto *s = (struct face_tracker_ptz *)data;
+	x70_note(s, x70::by_person, "reset", "Reset tracking");
 
 	s->detect_err = f3(0, 0, 0);
 	s->filter_int = f3(0, 0, 0);
@@ -874,7 +1075,7 @@ static bool show_advanced_modified(obs_properties_t *props, obs_property_t *, ob
 static bool ftptz_calibrate_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
 	auto *s = (struct face_tracker_ptz *)data;
-	x70_request_calibration(s);
+	x70_request_calibration(s, "the filter's window");
 	return true; // the window is drawn again with the answer in its status line
 }
 
@@ -1496,6 +1697,7 @@ static bool hotkey_cb_pause(void *data, obs_hotkey_pair_id id, obs_hotkey_t *hot
 	if (s->is_paused)
 		return false;
 	s->is_paused = true;
+	x70_note(s, x70::by_person, "pause", "tracking paused (hotkey)");
 	emit_state_changed(s);
 	return true;
 }
@@ -1510,6 +1712,7 @@ static bool hotkey_cb_pause_resume(void *data, obs_hotkey_pair_id id, obs_hotkey
 	if (!s->is_paused)
 		return false;
 	s->is_paused = false;
+	x70_note(s, x70::by_person, "pause", "tracking resumed (hotkey)");
 	emit_state_changed(s);
 	return true;
 }
@@ -1527,7 +1730,7 @@ static void hotkey_cb_lock(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, b
 	UNUSED_PARAMETER(id);
 	UNUSED_PARAMETER(hotkey);
 	if (pressed)
-		lock_on_person_at_cross((struct face_tracker_ptz *)data);
+		lock_on_person_at_cross((struct face_tracker_ptz *)data, "hotkey");
 }
 
 static void register_hotkeys(struct face_tracker_ptz *s, obs_source_t *target)
@@ -2146,9 +2349,11 @@ static void x70_record_toggle(struct face_tracker_ptz *s)
 	flight_recorder &rec = s->ftm->rec;
 	if (rec.on()) {
 		rec.stop();
+		x70_note(s, x70::by_person, "record", "Record stopped");
 		x70_record_saved(s, rec.path());
 		return;
 	}
+	x70_note(s, x70::by_person, "record", "Record pressed: recording 5 minutes for analysis");
 	obs_data_t *settings = obs_source_get_settings(s->context);
 	std::string header = std::string("plugin ") + PLUGIN_VERSION + " settings " + obs_data_get_json(settings);
 	obs_data_release(settings);
@@ -2225,6 +2430,7 @@ static void x70v2_store_calibration(struct face_tracker_ptz *s)
 	obs_data_set_double(settings, "x70_cal_back_tilt", v.back_tilt);
 	obs_data_set_string(settings, "x70_cal_source", v.cal_source.c_str());
 	obs_data_set_string(settings, "x70_cal_msg", s->v2->calibration_text().c_str());
+	x70_settings_note(s, settings, false); // (the tracking said it; not a person's change)
 	obs_data_release(settings);
 }
 
@@ -2804,6 +3010,7 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "paused", &is_paused);
 	if (is_paused != s->is_paused) {
 		s->is_paused = is_paused;
+		x70_note(s, x70::by_person, "pause", is_paused ? "tracking paused (dock)" : "tracking resumed (dock)");
 		emit_state_changed(s);
 	}
 
@@ -2816,7 +3023,7 @@ static void cb_set_state(void *data, calldata_t *cd)
 	bool calibrate = false;
 	calldata_get_bool(cd, "calibrate", &calibrate);
 	if (calibrate)
-		x70_request_calibration(s);
+		x70_request_calibration(s, "dock");
 	bool record = false;
 	calldata_get_bool(cd, "record", &record);
 	if (record)

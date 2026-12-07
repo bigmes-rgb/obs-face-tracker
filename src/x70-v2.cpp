@@ -2,7 +2,11 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdarg>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include "plugin-macros.generated.h"
 #ifndef X70_BUILD
@@ -10,6 +14,12 @@
 #endif
 
 static const float RADF = 3.14159265f / 180.0f;
+using x70::by_head;
+using x70::by_link;
+using x70::by_obs;
+using x70::by_person;
+using x70::by_plugin;
+using x70::by_tracker;
 
 x70v2_state::~x70v2_state()
 {
@@ -17,6 +27,13 @@ x70v2_state::~x70v2_state()
 		solver.join();
 	if (session)
 		fclose(session);
+	if (events)
+		fclose(events);
+	if (srt_f) {
+		// the second so far (OBS is closing, or a newer tracking carries the subtitles on from here)
+		fputs(srt.stop(t_now).c_str(), srt_f);
+		fclose(srt_f);
+	}
 	if (cpu_info)
 		os_cpu_usage_info_destroy((os_cpu_usage_info_t *)cpu_info);
 }
@@ -69,6 +86,12 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 		fclose(session);
 		session = nullptr;
 	}
+	if (!set.session_log && events) {
+		fclose(events);
+		events = nullptr;
+	}
+	// a reversed axis holds tilt until moves show the right direction again
+	law.set.pan_only = set.pan_only || tilt_reversed;
 }
 
 void x70v2_state::frame(double t, bool ok, float dx, float dy, float conf)
@@ -80,6 +103,8 @@ void x70v2_state::frame(double t, bool ok, float dx, float dy, float conf)
 		cal.add_picture(t, ok ? dx : 0.0f, ok ? dy : 0.0f, ok ? conf : 0.0f);
 	out.gm_dx = ok ? dx : 0.0f;
 	out.gm_conf = ok ? conf : 0.0f;
+	row.gm_dy = ok ? dy : 0.0f;
+	row.gm_t = t;
 }
 
 bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy) const
@@ -106,13 +131,13 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 void x70v2_state::check_picture_follows(double now, float second)
 {
 	if ((int)source_on_air != last_on_air) {
-		blog(LOG_INFO, "%s",
-		     source_on_air
-			     ? "X70: the tracker watches a source that is on air in OBS. If it is the switcher's "
-			       "program, tracking holds while another camera is on air (the picture does not follow "
-			       "the head then)."
-			     : "X70: the tracker watches a source that is not on air in OBS: the X70's own feed. It "
-			       "keeps tracking whatever the switcher shows.");
+		say(by_obs, "on-air", LOG_INFO, "%s",
+		    source_on_air
+			    ? "the tracker watches a source that is on air in OBS. If it is the switcher's "
+			      "program, tracking holds while another camera is on air (the picture does not follow "
+			      "the head then)."
+			    : "the tracker watches a source that is not on air in OBS: the X70's own feed. It "
+			      "keeps tracking whatever the switcher shows.");
 		last_on_air = (int)source_on_air;
 		if (!source_on_air)
 			notlive_left = 0.0f;
@@ -160,11 +185,11 @@ void x70v2_state::check_picture_follows(double now, float second)
 			notlive_next = std::min(60.0f, 2.0f * notlive_left);
 			minute_notlive++;
 			const double e = quick ? e1 : e3, m = quick ? m1 : m3;
-			blog(LOG_INFO,
-			     "X70: the picture does not follow the head (the lens turned %.1f degrees in the last %s, the "
-			     "picture slid %.0f%% of that: is the X70 on air in this picture?): tracking holds for %.0f s",
-			     e / geom.f_px / RADF, quick ? "second" : "3 seconds", 100.0 * std::max(0.0, m / e),
-			     notlive_left);
+			say(by_tracker, "offair-hold", LOG_INFO,
+			    "the picture does not follow the head (the lens turned %.1f degrees in the last %s, the "
+			    "picture slid %.0f%% of that%s: is the X70 on air in this picture?): tracking holds for %.0f s",
+			    e / geom.f_px / RADF, quick ? "second" : "3 seconds", 100.0 * m / e,
+			    m < -0.4 * e ? ", the wrong way: is pan reversed on the head?" : "", notlive_left);
 		}
 		return;
 	}
@@ -185,9 +210,9 @@ void x70v2_state::check_picture_follows(double now, float second)
 		zoom_factor = std::max(0.5f, std::min(2.0f, zoom_factor * (float)step));
 		geom.f_px = set.f_per_width * (float)width * zoom_factor;
 		if (std::fabs(zoom_factor - 1.0f) > 0.1f && std::fabs(before - 1.0f) <= 0.1f)
-			blog(LOG_INFO,
-			     "X70: the picture is %.0f%% %s than at the calibration (zoomed?): tracking adjusted",
-			     100.0f * std::fabs(zoom_factor - 1.0f), zoom_factor > 1.0f ? "narrower" : "wider");
+			say(by_tracker, "zoom", LOG_INFO,
+			    "the picture is %.0f%% %s than at the calibration (zoomed?): tracking adjusted",
+			    100.0f * std::fabs(zoom_factor - 1.0f), zoom_factor > 1.0f ? "narrower" : "wider");
 	}
 }
 
@@ -275,6 +300,7 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	solved = false;
 	if (!solving_auto) {
 		blog(result.ok ? LOG_INFO : LOG_WARNING, "X70 calibration: %s", result.message.c_str());
+		say(by_plugin, "calibration", -1, "Calibrate finished: %s", result.message.c_str());
 		if (result.ok && result.delay_impossible)
 			blog(LOG_WARNING,
 			     "X70 calibration: the video delay came out at %.0f ms, which cannot be (a picture takes at least "
@@ -307,14 +333,14 @@ void x70v2_state::finish_solve(bool &save_calibration)
 		return;
 	}
 	// automatic: only a close fit counts, and only the values the movement could tell apart are used
-	blog(LOG_INFO,
-	     "X70: automatic calibration try: %s fit %.2f%%, picture %.2f degrees wide, delay %.0f ms (%s), gear play "
-	     "pan %.2f (%s) / tilt %.2f (%s) degrees",
-	     result.ok && result.r2 >= 0.99f ? "accepted," : "not used,", 100.0 * result.r2,
-	     result.f_px > 0.0f ? 2.0 * std::atan(0.5 * width / result.f_px) / RADF : 0.0, 1000.0 * result.delay,
-	     result.delay_measured ? "measured" : (result.delay_impossible ? "impossible: not used" : "not measurable"),
-	     result.backlash_pan, result.backlash_pan_measured ? "measured" : "not measurable", result.backlash_tilt,
-	     result.backlash_tilt_measured ? "measured" : "not measurable");
+	say(by_plugin, "auto-calibration", LOG_INFO,
+	    "automatic calibration try: %s fit %.2f%%, picture %.2f degrees wide, delay %.0f ms (%s), gear play "
+	    "pan %.2f (%s) / tilt %.2f (%s) degrees",
+	    result.ok && result.r2 >= 0.99f ? "accepted," : "not used,", 100.0 * result.r2,
+	    result.f_px > 0.0f ? 2.0 * std::atan(0.5 * width / result.f_px) / RADF : 0.0, 1000.0 * result.delay,
+	    result.delay_measured ? "measured" : (result.delay_impossible ? "impossible: not used" : "not measurable"),
+	    result.backlash_pan, result.backlash_pan_measured ? "measured" : "not measurable", result.backlash_tilt,
+	    result.backlash_tilt_measured ? "measured" : "not measurable");
 	if (!result.ok || result.r2 < 0.99f) {
 		auto_rejected++;
 		return;
@@ -396,8 +422,38 @@ void x70v2_state::finish_solve(bool &save_calibration)
 bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut, bool following,
 		       bool paused, const x70v2_extra &extra, bool &save_calibration)
 {
+	t_now = now;
+	if (t_wall0 <= 0.0) {
+		wall0 = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::system_clock::now().time_since_epoch())
+				.count() *
+			1e-3;
+		t_wall0 = now;
+	}
+	// what the plugin saw (people, OBS) came before this tick's decisions
+	tel_notes(now);
+	// the camera link, as the tracking sees it
+	const int link = dev ? (dev->link_up() ? 1 : 0) : -1;
+	if (link != tel_link) {
+		if (link == 0)
+			say(by_link, "link", -1, "the camera does not answer");
+		else if (link == 1 && tel_link == 0)
+			say(by_link, "link", -1, "the camera answers again");
+		tel_link = link;
+	}
+	row.link_up = link == 1;
+	const int proto = dev ? dev->protocol() : -1;
+	if (proto != tel_protocol) {
+		if (proto >= 0)
+			say(by_link, "protocol", -1, "%s",
+			    proto == 2 ? "an X70 head with protocol 2 (tracking in degrees)"
+				       : (proto == 1 ? "an X70 head without protocol 2 (the older tracking)"
+						     : "a camera that is not an X70 head"));
+		tel_protocol = proto;
+	}
 	const bool drove = tick_drive(now, second, dev, pt, head_cut, following, paused, extra, save_calibration);
 	update_status(now, dev, pt, paused, extra);
+	srt_tick(now);
 	return drove;
 }
 
@@ -472,7 +528,22 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	if ((int)st.id != last_status_id) {
 		// the decisions have their own lines; this one names the state everyone sees
 		blog(LOG_INFO, "X70 status: %s (%s)", h.c_str(), x70::level_name(st.level));
+		say(by_tracker, "status", -1, "status: %s", h.c_str());
 		last_status_id = (int)st.id;
+	}
+	row.status_id = (int)st.id;
+	if (tilt_reversed || pan_reversed) {
+		const char *axis = tilt_reversed && pan_reversed ? "Tilt and pan" : (tilt_reversed ? "Tilt" : "Pan");
+		h += tilt_reversed ? " (tilt held: reversed)" : " (pan reversed)";
+		d = std::string(axis) +
+		    " turns the camera the opposite way to what the head reports, so the tracker would chase the wrong "
+		    "way" +
+		    (tilt_reversed ? " (tilt is held until this is fixed)" : "") +
+		    ". On the head's page: Setup, Advanced calibration, " +
+		    (tilt_reversed ? "Flip up / down" : "Flip left / right") +
+		    ". Then check the joystick's direction; if it is now reversed, use Reverse on the joystick box's "
+		    "page. " +
+		    d;
 	}
 	{
 		std::lock_guard<std::mutex> lk(status_mutex);
@@ -585,6 +656,9 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 			blog(LOG_WARNING,
 			     "X70 calibration: not started, the head is not free (tracking blocked, joystick "
 			     "in hand, motors off or going to a preset)");
+			say(by_plugin, "calibration", -1,
+			    "Calibrate not started: the head is not free (tracking blocked, joystick, motors off or a "
+			    "preset)");
 		} else {
 			if (solving) { // an automatic one is running: let it finish first, then start
 				want_calibration = true;
@@ -594,6 +668,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 				cal.begin(now);
 				blog(LOG_INFO,
 				     "X70 calibration: started (the camera moves a few degrees and comes back, about 10 s)");
+				say(by_plugin, "calibration", -1,
+				    "Calibrate started: the camera moves a few degrees and comes back (about 10 s)");
 			}
 		}
 	}
@@ -604,6 +680,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 			cal.end();
 			blog(LOG_WARNING,
 			     "X70 calibration: stopped, the head was taken over (joystick, blocked, motors off)");
+			say(by_person, "calibration", -1,
+			    "Calibrate stopped: the head was taken over (joystick, blocked, motors off)");
 		} else if (!cal.script(now - cal.started_at(), vp, vt)) {
 			cal.end();
 			solving = true;
@@ -654,6 +732,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	}
 	est.expire(now, 1.5);
 	check_picture_follows(now, second);
+	check_directions(now);
 
 	// ---- the operator
 	const int h0 = dev->head_state(0), h1 = dev->head_state(1);
@@ -666,6 +745,21 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	if (reason == 0 && paused)
 		reason = 7;
 	const bool held = reason != 0;
+	row.hs[0] = h0;
+	row.hs[1] = h1;
+	row.paused = paused;
+	row.precise = following;
+	row.head_cut = head_cut;
+	row.head_flags = have_flags ? last_flags : -1;
+	for (int a = 0; a < 2; a++) {
+		const int hs_now = a == 0 ? h0 : h1;
+		if (hs_now != tel_hs[a]) {
+			// (blocked, joystick, motors off and presets are the holds below; a limit is the head's own)
+			if (hs_now == 3)
+				say(by_head, "limit", -1, "%s is at its limit", a == 0 ? "pan" : "tilt");
+			tel_hs[a] = hs_now;
+		}
+	}
 	x70::law_input in;
 	in.t = now;
 	float p = 0, vp = 0, hh = 0, vh = 0;
@@ -695,6 +789,9 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	in.head_cut = head_cut;
 	in.obeyed = !held;
 	in.precise = following;
+	row.subj_age = in.subj_age;
+	row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
+	law.set.pan_only = set.pan_only || tilt_reversed;
 	out.law = law.step(in, second);
 	// the head has one profile for both axes: the pan limits (tilt asks for small, slow moves only)
 	dev->set_profile(out.law.pan_lim.accel, out.law.pan_lim.decel, out.law.pan_lim.jerk);
@@ -719,10 +816,13 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	return true;
 }
 
-// One line in the OBS log for each decision, so a service can be followed afterwards.
+// One line for each decision, in the OBS log and the event log, with what decided it, so a service can be followed
+// afterwards: who had the head, why the camera started following (he walked out of the comfort box, he was far off,
+// he drifted out slowly), why it stopped, reframed, refused to swing back, braked, and what tilt did.
 void x70v2_state::log_decisions(const x70::law_input &in)
 {
 	const float W = std::max(0.5f, in.width_deg), bh = std::max(0.2f, in.body_deg);
+	const auto &lw = out.law;
 	if (out.held_reason != last_held) {
 		static const char *why[] = {"",
 					    "tracking blocked on the head",
@@ -732,65 +832,131 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 					    "going to a preset",
 					    "the X70 is not on air",
 					    "tracking paused"};
+		// a person did it (the block switch, the joystick, the motors, a preset, pause), or OBS (off air)
+		const int who = out.held_reason == 6 ? by_obs : by_person;
 		if (out.held_reason)
-			blog(LOG_INFO, "X70: holding: %s", why[std::min(7, std::max(0, out.held_reason))]);
+			say(who, "hold", LOG_INFO, "holding: %s", why[std::min(7, std::max(0, out.held_reason))]);
 		else if (last_held > 0)
-			blog(LOG_INFO, "X70: the head is free again");
+			say(last_held == 6 ? by_obs : by_person, "hold", LOG_INFO, "the head is free again");
 		last_held = out.held_reason;
 	}
-	const int pm = (int)out.law.pmode;
+	const int pm = (int)lw.pmode;
+	const float off = 100.0f * lw.err_pan / W;
+	const char *side = lw.err_pan > 0 ? "right" : "left";
 	if (pm != last_pmode) {
-		const float off = 100.0f * out.law.err_pan / W;
-		switch (out.law.pmode) {
+		switch (lw.pmode) {
 		case x70::pan_mode::follow:
-			blog(LOG_INFO,
-			     "X70: camera follows (he moves %s at %.2f body heights/s, %.0f%% off the framing point)",
-			     in.subj_vpan > 0 ? "right" : "left", std::fabs(in.subj_vpan) / bh, off);
+			if (lw.start_why == x70::START_FAR)
+				say(by_tracker, "follow", LOG_INFO,
+				    "camera follows: he is far off (%.0f%% %s of the framing point), catching up",
+				    std::fabs(off), side);
+			else if (lw.start_why == x70::START_DRIFT)
+				say(by_tracker, "follow", LOG_INFO,
+				    "camera follows: he drifted slowly %s out of the comfort box and kept going (%.0f%% off)",
+				    side, std::fabs(off));
+			else
+				say(by_tracker, "follow", LOG_INFO,
+				    "camera follows (he moves %s at %.2f body heights/s, pace %.2f, %.0f%% off the framing "
+				    "point, heading out of the comfort box)",
+				    in.subj_vpan > 0 ? "right" : "left", std::fabs(in.subj_vpan) / bh,
+				    std::fabs(lw.pace) / bh, std::fabs(off));
 			break;
 		case x70::pan_mode::hold:
-			blog(LOG_INFO, "X70: camera stops (he stopped, %.0f%% off the framing point)", off);
+			say(by_tracker, "stop", LOG_INFO,
+			    "camera stops (he stopped: %.2f body heights/s, %.0f%% %s of the framing point)",
+			    std::fabs(in.subj_vpan_quick) / bh, std::fabs(off), side);
 			break;
 		case x70::pan_mode::reframe:
-			blog(LOG_INFO, "X70: camera reframes slowly (he stands %.0f%% off the framing point)", off);
+			say(by_tracker, "reframe", LOG_INFO,
+			    "camera reframes slowly (he has stood %.0f%% %s of the framing point, outside the comfort box)",
+			    std::fabs(off), side);
 			break;
 		case x70::pan_mode::pursue:
-			blog(LOG_INFO, "X70: camera turns after him (lost at the edge of the picture)");
+			say(by_tracker, "pursue", LOG_INFO, "camera turns after him (lost at the edge of the picture)");
 			break;
 		default:
 			// (following can end in still within one step, when the camera had already stopped: say that it
 			// stopped following, not only that it is still)
-			if (last_pmode == (int)x70::pan_mode::follow)
-				blog(LOG_INFO, "X70: camera stops (he stopped, %.0f%% off the framing point)", off);
+			if (lw.flags & x70::LF_NOT_OURS) {
+				// the hold above says it
+			} else if (lw.flags & x70::LF_LOST)
+				say(by_tracker, "still", LOG_INFO, "camera still (he is not seen)");
+			else if (last_pmode == (int)x70::pan_mode::follow)
+				say(by_tracker, "stop", LOG_INFO,
+				    "camera stops (he stopped, %.0f%% %s of the framing point)", std::fabs(off), side);
+			else if (last_pmode == (int)x70::pan_mode::reframe)
+				say(by_tracker, "still", LOG_INFO,
+				    "camera still: reframed (%.0f%% off the framing point)", std::fabs(off));
 			else if (last_pmode >= 0)
-				blog(LOG_INFO, "X70: camera still (%.0f%% off the framing point)", off);
+				say(by_tracker, "still", LOG_INFO, "camera still (%.0f%% off the framing point)",
+				    std::fabs(off));
 			break;
 		}
 		last_pmode = pm;
-		if (out.law.pmode == x70::pan_mode::follow)
+		if (lw.pmode == x70::pan_mode::follow)
 			minute_follow_starts++;
 	}
-	const int tm = (int)out.law.tmode;
+	// within a follow: the moments that shape it (each said once when it begins, at most every 2 s)
+	{
+		struct fl_s
+		{
+			unsigned bit;
+			const char *what, *text;
+		};
+		static const fl_s fl[] = {
+			{x70::LF_STOPPING, "slowing",
+			 "slows with him: his speed over the last quarter second fell below half his pace"},
+			{x70::LF_NO_SWING_BACK, "no-swing-back", "will not swing back against his walk: stops instead"},
+			{x70::LF_TURN_BACK, "turn-back",
+			 "turns back to him: he is far off on the other side (a wrong reading, or he turned round)"},
+			{x70::LF_AHEAD_BRAKE, "ahead-brake",
+			 "brakes at once: the camera got ahead of him by more than the comfort box"},
+			{x70::LF_TRIM_CAPPED, "trim-capped",
+			 "catches up no faster than it can brake before the framing point"},
+		};
+		for (const auto &f : fl) {
+			const bool on = (lw.flags & f.bit) != 0, was = (tel_flags & f.bit) != 0;
+			int k = 0;
+			while (k < 31 && !((f.bit >> k) & 1u))
+				k++;
+			if (on && !was && in.t - tel_flag_t[k] >= 2.0) {
+				say(by_tracker, f.what, -1, "%s (%.0f%% %s of the framing point)", f.text,
+				    std::fabs(off), side);
+				tel_flag_t[k] = in.t;
+			}
+		}
+		tel_flags = lw.flags;
+	}
+	const int tm = (int)lw.tmode;
 	if (tm != last_tmode) {
 		const float H = std::max(0.3f, in.height_deg);
-		const float off = 100.0f * out.law.err_tilt / H;
-		if (out.law.tmode == x70::tilt_mode::must)
-			blog(LOG_INFO, "X70: tilt moves at once (the head is at the edge of the picture)");
-		else if (out.law.tmode == x70::tilt_mode::reframe)
-			blog(LOG_INFO, "X70: tilt reframes slowly (head %.0f%% of the height from its place)", off);
-		else if (out.law.tmode == x70::tilt_mode::follow)
-			blog(LOG_INFO, "X70: tilt follows (he moves up or down)");
+		const float toff = 100.0f * lw.err_tilt / H;
+		if (lw.tmode == x70::tilt_mode::must)
+			say(by_tracker, "tilt", LOG_INFO, "tilt moves at once (%s)",
+			    in.head_cut ? "his head is cut off at the top of the picture"
+					: "the head is near the edge of the picture");
+		else if (lw.tmode == x70::tilt_mode::reframe)
+			say(by_tracker, "tilt", LOG_INFO,
+			    "tilt reframes slowly (head %.0f%% of the height %s its place)", std::fabs(toff),
+			    toff > 0 ? "above" : "below");
+		else if (lw.tmode == x70::tilt_mode::follow)
+			say(by_tracker, "tilt", LOG_INFO, "tilt follows (he moves %s)",
+			    in.subj_vtilt > 0 ? "up" : "down");
+		else if (last_tmode > 0)
+			say(by_tracker, "tilt", -1, "tilt still");
 		last_tmode = tm;
 	}
-	if (out.law.tilt_unsure) {
-		blog(LOG_INFO, "X70: tilt stops: the head point moved with the camera (not his head: the box stuck at "
-			       "the edge of the picture?); waiting for the detector to show him");
+	if (lw.tilt_unsure) {
+		say(by_tracker, "tilt-unsure", LOG_INFO,
+		    "tilt stops: the head point moved with the camera (not his head: the box stuck at the edge of the "
+		    "picture? or is tilt reversed on the head?); waiting for the detector to show him");
 		minute_tilt_unsure++;
 	}
 	if (est.restarts() != last_est_restarts) {
 		if (last_est_restarts >= 0) {
-			blog(LOG_INFO,
-			     "X70: his position jumped (a box moved onto someone else, or took in two people?); "
-			     "not read as a walk, started again where he is now");
+			say(by_tracker, "jump", LOG_INFO,
+			    "his position jumped (a box moved onto someone else, or took in two people?); not read as a "
+			    "walk, started again where he is now");
 			minute_jumps += est.restarts() - last_est_restarts;
 		}
 		last_est_restarts = est.restarts();
@@ -914,31 +1080,42 @@ void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_
 	const int fol_n = extra.follow_results - extra_follow_results0;
 	const int fol_ms = extra.follow_ms_sum - extra_follow_ms0;
 	const float m = minute_t;
-	blog(LOG_INFO,
-	     "X70-STATS2 secs=%.0f tracker_secs=%.0f travel_while_moving=%.0f%% moving_while_still=%.1f%% lag_s=%.2f reversals_per_min=%.1f "
-	     "off_p99=%.1f%% tilt_moves=%d seen=%.0f%% follows=%d | rest=%.0f%% follow=%.0f%% hold=%.0f%% reframe=%.0f%% "
-	     "pursue=%.0f%% | held_blocked=%.0f%% held_joystick=%.0f%% held_motors=%.0f%% held_preset=%.0f%% "
-	     "held_offair=%.0f%% held_paused=%.0f%% notlive_events=%d | link_per_s=%.0f rtt_ms=%.0f rtt_p95_ms=%.0f "
-	     "rtt_max_ms=%.0f link_fail=%d reconnects=%d reports_per_s=%.0f | meas_per_s=%.0f look_age_ms=%.0f "
-	     "det_ms_max=%d follower_ms=%.1f follower_restarts=%d people_max=%d frame_worker_ms=%.1f | "
-	     "obs_lagged=%.1f%% obs_cpu=%.0f%% | picture_deg=%.1f zoom=%.2f delay_ms=%.0f backlash_pan=%.2f "
-	     "backlash_tilt=%.2f calibration=%s auto_ok=%d auto_rejected=%d | feel=%s box=%.0f%% tilt=%s | "
-	     "position_jumps=%d tilt_unsure=%d",
-	     m, minute_ours_t, tt > 0 ? 100.0 * tw / tt : 100.0, still ? 100.0 * still_mv / still : 0.0, lag,
-	     minute_ours_t > 1.0f ? rev * 60.0f / minute_ours_t : 0.0f, 100.0f * off99, tilt_moves,
-	     100.0f * minute_seen_t / m, minute_follow_starts, 100.0f * minute_mode_t[0] / m,
-	     100.0f * minute_mode_t[1] / m, 100.0f * minute_mode_t[2] / m, 100.0f * minute_mode_t[3] / m,
-	     100.0f * minute_mode_t[4] / m, 100.0f * minute_held_t[1] / m, 100.0f * minute_held_t[2] / m,
-	     100.0f * minute_held_t[4] / m, 100.0f * minute_held_t[5] / m, 100.0f * minute_held_t[6] / m,
-	     100.0f * minute_held_t[7] / m, minute_notlive, ls.exchanges / m, ls.rtt_median_ms, ls.rtt_p95_ms,
-	     ls.rtt_max_ms, ls.failures, ls.reconnects, minute_reports / m, minute_meas / m,
-	     minute_look_n ? minute_look_age / minute_look_n : 0.0, minute_det_ms_max,
-	     fol_n > 0 ? (float)fol_ms / fol_n : 0.0f, extra.follow_starts - extra_follow_starts0, minute_people_max,
-	     n ? (float)(minute_fw_ms / n) : 0.0f, total ? 100.0 * lagged / total : 0.0, cpu, geom.width_deg(),
-	     zoom_factor, 1000.0f * geom.video_delay, set.back_pan, set.back_tilt,
-	     set.cal_source.empty() ? "none" : set.cal_source.c_str(), auto_accepted, auto_rejected, set.feel.c_str(),
-	     200.0f * set.comfort, set.pan_only ? "off" : (set.tilt_locked ? "locked" : "calm"), minute_jumps,
-	     minute_tilt_unsure);
+	char line[2400];
+	snprintf(
+		line, sizeof line,
+		"X70-STATS2 secs=%.0f tracker_secs=%.0f travel_while_moving=%.0f%% moving_while_still=%.1f%% lag_s=%.2f reversals_per_min=%.1f "
+		"off_p99=%.1f%% tilt_moves=%d seen=%.0f%% follows=%d | rest=%.0f%% follow=%.0f%% hold=%.0f%% reframe=%.0f%% "
+		"pursue=%.0f%% | held_blocked=%.0f%% held_joystick=%.0f%% held_motors=%.0f%% held_preset=%.0f%% "
+		"held_offair=%.0f%% held_paused=%.0f%% notlive_events=%d | link_per_s=%.0f rtt_ms=%.0f rtt_p95_ms=%.0f "
+		"rtt_max_ms=%.0f link_fail=%d reconnects=%d reports_per_s=%.0f | meas_per_s=%.0f look_age_ms=%.0f "
+		"det_ms_max=%d follower_ms=%.1f follower_restarts=%d people_max=%d frame_worker_ms=%.1f | "
+		"obs_lagged=%.1f%% obs_cpu=%.0f%% | picture_deg=%.1f zoom=%.2f delay_ms=%.0f backlash_pan=%.2f "
+		"backlash_tilt=%.2f calibration=%s auto_ok=%d auto_rejected=%d | feel=%s box=%.0f%% tilt=%s | "
+		"position_jumps=%d tilt_unsure=%d",
+		m, minute_ours_t, tt > 0 ? 100.0 * tw / tt : 100.0, still ? 100.0 * still_mv / still : 0.0, lag,
+		minute_ours_t > 1.0f ? rev * 60.0f / minute_ours_t : 0.0f, 100.0f * off99, tilt_moves,
+		100.0f * minute_seen_t / m, minute_follow_starts, 100.0f * minute_mode_t[0] / m,
+		100.0f * minute_mode_t[1] / m, 100.0f * minute_mode_t[2] / m, 100.0f * minute_mode_t[3] / m,
+		100.0f * minute_mode_t[4] / m, 100.0f * minute_held_t[1] / m, 100.0f * minute_held_t[2] / m,
+		100.0f * minute_held_t[4] / m, 100.0f * minute_held_t[5] / m, 100.0f * minute_held_t[6] / m,
+		100.0f * minute_held_t[7] / m, minute_notlive, ls.exchanges / m, ls.rtt_median_ms, ls.rtt_p95_ms,
+		ls.rtt_max_ms, ls.failures, ls.reconnects, minute_reports / m, minute_meas / m,
+		minute_look_n ? minute_look_age / minute_look_n : 0.0, minute_det_ms_max,
+		fol_n > 0 ? (float)fol_ms / fol_n : 0.0f, extra.follow_starts - extra_follow_starts0, minute_people_max,
+		n ? (float)(minute_fw_ms / n) : 0.0f, total ? 100.0 * lagged / total : 0.0, cpu, geom.width_deg(),
+		zoom_factor, 1000.0f * geom.video_delay, set.back_pan, set.back_tilt,
+		set.cal_source.empty() ? "none" : set.cal_source.c_str(), auto_accepted, auto_rejected,
+		set.feel.c_str(), 200.0f * set.comfort, set.pan_only ? "off" : (set.tilt_locked ? "locked" : "calm"),
+		minute_jumps, minute_tilt_unsure);
+	blog(LOG_INFO, "%s", line);
+	{
+		x70::tel_event ev;
+		ev.t = t_now;
+		ev.who = by_plugin;
+		ev.what = "minute";
+		ev.detail = line + 11; // (without "X70-STATS2 ")
+		tel(ev);               // (not into the subtitles: too long to read)
+	}
 	minute_jumps = minute_tilt_unsure = 0;
 	minute.clear();
 	minute_t = minute_seen_t = minute_ours_t = 0.0f;
@@ -956,71 +1133,460 @@ void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_
 	auto_accepted = auto_rejected = 0;
 }
 
-// The session log: one row 10 times a second for as long as OBS runs with the X70 head, in the recordings folder
-// ("sessions"), the newest 40 kept. Columns as the flight recorder's protocol-2 columns, so
-// tools/score_recording.py scores a whole service.
+// The session log: one row up to 30 times a second for as long as OBS runs with the X70 head, in the recordings
+// folder ("sessions"), the newest 40 kept (and at most 3 GB of them). The first columns are the flight recorder's
+// protocol-2 columns, so tools/score_recording.py scores a whole service; the columns after motor_tilt say what decided
+// each step (law_flags: x70::LF_* in x70-framing-law.hpp), what the head said of each axis (head_st_*: 0 obeys,
+// 1 blocked, 2 joystick, 3 at a limit, 4 motors off, 5 preset), the person's box, the background's vertical shift
+// and the status on the dock. Next to it, "<same name>.events.csv": the event log (x70-telemetry.hpp).
+void x70v2_state::session_open(double now)
+{
+	os_mkdirs(session_dir.c_str());
+	// keep the newest 40 logs, and no more than 3 GB of them (with their event logs)
+	struct f_s
+	{
+		std::string name;
+		long long size;
+	};
+	std::vector<f_s> names;
+	if (os_dir_t *d = os_opendir(session_dir.c_str())) {
+		while (struct os_dirent *e = os_readdir(d)) {
+			const std::string nm = e->d_name;
+			if (!e->directory && nm.rfind("session ", 0) == 0 && nm.size() > 11 &&
+			    nm.compare(nm.size() - 4, 4, ".csv") == 0 &&
+			    nm.compare(nm.size() - 11, 11, ".events.csv") != 0) {
+				const std::string full = session_dir + "/" + nm;
+				const std::string ev = full.substr(0, full.size() - 4) + ".events.csv";
+				long long sz = os_get_file_size(full.c_str());
+				if (os_file_exists(ev.c_str()))
+					sz += os_get_file_size(ev.c_str());
+				names.push_back({nm, sz});
+			}
+		}
+		os_closedir(d);
+	}
+	std::sort(names.begin(), names.end(), [](const f_s &x, const f_s &y) { return x.name < y.name; });
+	long long total = 0;
+	for (const auto &f : names)
+		total += f.size;
+	const long long cap = 3LL * 1024 * 1024 * 1024;
+	for (size_t i = 0; i < names.size(); i++) {
+		if (names.size() - i < 40 && total < cap)
+			break;
+		const std::string full = session_dir + "/" + names[i].name;
+		os_unlink(full.c_str());
+		os_unlink((full.substr(0, full.size() - 4) + ".events.csv").c_str());
+		total -= names[i].size;
+	}
+	const time_t tt = time(nullptr);
+	struct tm lt;
+#ifdef _WIN32
+	localtime_s(&lt, &tt);
+#else
+	localtime_r(&tt, &lt);
+#endif
+	char fn[64];
+	strftime(fn, sizeof fn, "session %Y-%m-%d %H-%M-%S", &lt);
+	// never over an earlier log (a tracking update switched to within the same second starts its own)
+	std::string base = session_dir + "/" + fn;
+	for (int k = 2; os_file_exists((base + ".csv").c_str()) && k < 100; k++)
+		base = session_dir + "/" + fn + " (" + std::to_string(k) + ")";
+	const std::string path = base + ".csv";
+	session = os_fopen(path.c_str(), "w");
+	if (!session) {
+		session_failed = true;
+		blog(LOG_WARNING, "X70: could not write the session log %s", path.c_str());
+		return;
+	}
+	session_stamp = base;
+	blog(LOG_INFO,
+	     "X70: session log %s (up to 30 rows a second; tools/score_recording.py scores it), event log %s.events.csv",
+	     path.c_str(), base.c_str());
+	fprintf(session, "# X70 session log, plugin %s, tracking build %d; t %.3f = %s\n", PLUGIN_VERSION,
+		(int)X70_BUILD, now, clock_text(now).c_str());
+	fprintf(session,
+		"t,pic_w,pic_h,v2,v2_found,v2_calibrating,held,held_reason,cam_pan,cam_tilt,cam_vpan,"
+		"cam_vtilt,subj_pan,subj_vpan,subj_vq,subj_head,body_deg,err_pan,err_tilt,cmd_vpan,cmd_vtilt,"
+		"pan_mode,tilt_mode,f_px,video_delay,zoom,presenter_state,people,look_age_ms,det_ms,gm_dx,"
+		"gm_conf,protocol,motor_pan,motor_tilt,"
+		"subj_pace,subj_age,precise,law_flags,start_why,vff,trim,v_rule,head_st_pan,head_st_tilt,head_flags,"
+		"link_up,on_air,paused,head_cut,status_id,pt_x0,pt_y0,pt_x1,pt_y1,gm_dy,gm_t,tilt_check,pan_check,"
+		"tilt_reversed,pan_reversed\n");
+	events = os_fopen((base + ".events.csv").c_str(), "w");
+	if (events) {
+		fprintf(events,
+			"# X70 event log, plugin %s, tracking build %d. who: person = someone did it on purpose, "
+			"tracker = the tracking decided it, head / obs / link / plugin = the system\n",
+			PLUGIN_VERSION, (int)X70_BUILD);
+		fprintf(events, "t,clock,who,what,detail\n");
+		for (const auto &e : events_wait)
+			tel(e);
+		events_wait.clear();
+	}
+}
+
 void x70v2_state::session_write(double now, const x70v2_extra &extra, int presenter_state)
 {
-	if (!set.session_log || session_dir.empty() || session_failed || now < session_next - 0.005)
+	if (!set.session_log || session_dir.empty() || session_failed || now < session_next - 0.002)
 		return;
-	session_next += 0.1; // on a fixed schedule: ten rows a second whatever the tick rate
+	session_next += 1.0 / 30.0; // on a fixed schedule: at most 30 rows a second whatever the tick rate
 	if (session_next < now - 0.2)
-		session_next = now + 0.1;
+		session_next = now + 1.0 / 30.0;
 	if (!session) {
-		os_mkdirs(session_dir.c_str());
-		// keep the newest 40 logs
-		std::vector<std::string> names;
-		if (os_dir_t *d = os_opendir(session_dir.c_str())) {
-			while (struct os_dirent *e = os_readdir(d)) {
-				const std::string nm = e->d_name;
-				if (!e->directory && nm.rfind("session ", 0) == 0 && nm.size() > 4 &&
-				    nm.compare(nm.size() - 4, 4, ".csv") == 0)
-					names.push_back(nm);
-			}
-			os_closedir(d);
-		}
-		std::sort(names.begin(), names.end());
-		for (size_t i = 0; i + 39 < names.size(); i++)
-			os_unlink((session_dir + "/" + names[i]).c_str());
-		const time_t tt = time(nullptr);
-		struct tm lt;
-#ifdef _WIN32
-		localtime_s(&lt, &tt);
-#else
-		localtime_r(&tt, &lt);
-#endif
-		char fn[64];
-		strftime(fn, sizeof fn, "session %Y-%m-%d %H-%M-%S", &lt);
-		// never over an earlier log (a tracking update switched to within the same second starts its own)
-		std::string path = session_dir + "/" + fn + ".csv";
-		for (int k = 2; os_file_exists(path.c_str()) && k < 100; k++)
-			path = session_dir + "/" + fn + " (" + std::to_string(k) + ").csv";
-		session = os_fopen(path.c_str(), "w");
-		if (!session) {
-			session_failed = true;
-			blog(LOG_WARNING, "X70: could not write the session log %s", path.c_str());
+		session_open(now);
+		if (!session)
 			return;
-		}
-		blog(LOG_INFO, "X70: session log %s (10 rows a second; tools/score_recording.py scores it)",
-		     path.c_str());
-		fprintf(session, "# X70 session log, plugin %s, tracking build %d\n", PLUGIN_VERSION, (int)X70_BUILD);
-		fprintf(session,
-			"t,pic_w,pic_h,v2,v2_found,v2_calibrating,held,held_reason,cam_pan,cam_tilt,cam_vpan,"
-			"cam_vtilt,subj_pan,subj_vpan,subj_vq,subj_head,body_deg,err_pan,err_tilt,cmd_vpan,cmd_vtilt,"
-			"pan_mode,tilt_mode,f_px,video_delay,zoom,presenter_state,people,look_age_ms,det_ms,gm_dx,"
-			"gm_conf,protocol,motor_pan,motor_tilt\n");
 	}
 	const auto &o = out;
+	const auto &r = row;
 	fprintf(session,
 		"%.3f,%u,%u,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.4f,%.4f,%.3f,%.3f,%d,%d,%.1f,"
-		"%.3f,%.3f,%d,%d,%.0f,%d,%.2f,%.2f,%d,%.4f,%.4f\n",
+		"%.3f,%.3f,%d,%d,%.0f,%d,%.2f,%.2f,%d,%.4f,%.4f,"
+		"%.3f,%.3f,%d,%u,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%.2f,%.3f,%.2f,%.2f,%d,%d\n",
 		now, width, height, (int)o.active, (int)o.found, (int)o.calibrating, (int)o.held, o.held_reason,
 		o.cam_pan, o.cam_tilt, o.cam_vpan, o.cam_vtilt, o.subj_pan, o.subj_vpan, o.subj_vq, o.subj_head,
 		o.body_deg, o.law.err_pan, o.law.err_tilt, o.law.vpan, o.law.vtilt, (int)o.law.pmode, (int)o.law.tmode,
 		geom.f_px, geom.video_delay, zoom_factor, presenter_state, extra.people, extra.look_age_ms,
-		extra.det_ms, o.gm_dx, o.gm_conf, protocol, motor_pan, motor_tilt);
-	if (++session_rows % 10 == 0)
+		extra.det_ms, o.gm_dx, o.gm_conf, protocol, motor_pan, motor_tilt, o.law.pace, r.subj_age,
+		(int)r.precise, o.law.flags, o.law.start_why, o.law.vff, o.law.trim, o.law.v_rule, r.hs[0], r.hs[1],
+		r.head_flags, (int)r.link_up, (int)source_on_air, (int)r.paused, (int)r.head_cut, r.status_id,
+		r.pt_ok ? r.pt_x0 : -1.0f, r.pt_ok ? r.pt_y0 : -1.0f, r.pt_ok ? r.pt_x1 : -1.0f,
+		r.pt_ok ? r.pt_y1 : -1.0f, r.gm_dy, r.gm_t, dir_last_ratio[1], dir_last_ratio[0], (int)tilt_reversed,
+		(int)pan_reversed);
+	if (++session_rows % 30 == 0)
 		fflush(session); // once a second: a crash loses at most a second
+}
+
+// ---------------- telemetry: the event log and the recording's subtitles
+
+void x70v2_state::note(double t, int who, const char *what, const char *detail)
+{
+	x70::tel_event e;
+	e.t = t;
+	e.who = who;
+	e.what = what ? what : "";
+	e.detail = detail ? detail : "";
+	inbox.push(e);
+}
+
+void x70v2_state::presenter_event(const std::string &e)
+{
+	if (!e.empty())
+		say(by_tracker, "presenter", -1, "%s", e.c_str());
+}
+
+std::string x70v2_state::clock_text(double t) const
+{
+	if (t_wall0 <= 0.0)
+		return std::string();
+	const double w = wall0 + (t - t_wall0);
+	const time_t tt = (time_t)std::floor(w);
+	struct tm lt;
+#ifdef _WIN32
+	localtime_s(&lt, &tt);
+#else
+	localtime_r(&tt, &lt);
+#endif
+	char b[48], c[64];
+	strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &lt);
+	snprintf(c, sizeof c, "%s.%03d", b, std::min(999, (int)((w - std::floor(w)) * 1000.0)));
+	return c;
+}
+
+void x70v2_state::tel(const x70::tel_event &e)
+{
+	if (!set.session_log)
+		return;
+	if (!events) {
+		if (events_wait.size() < 2000)
+			events_wait.push_back(e);
+		return;
+	}
+	fprintf(events, "%.3f,%s,%s,%s,%s\n", e.t, clock_text(e.t).c_str(), x70::actor_name(e.who),
+		x70::csv_field(e.what).c_str(), x70::csv_field(e.detail).c_str());
+	fflush(events); // events are few: each one is on disk at once
+	events_rows++;
+}
+
+void x70v2_state::say(int who, const char *what, int log_level, const char *fmt, ...)
+{
+	char b[1200];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof b, fmt, ap);
+	va_end(ap);
+	if (log_level >= 0)
+		blog(log_level, "X70: %s", b);
+	x70::tel_event e;
+	e.t = t_now;
+	e.who = who;
+	e.what = what;
+	e.detail = b;
+	tel(e);
+	// (not in the subtitles: the status, which each second's line already says, and the setup the tracking finds
+	// at its start)
+	if (strcmp(what, "status") != 0 && strcmp(what, "protocol") != 0 && strcmp(what, "on-air") != 0)
+		srt.event(e);
+}
+
+static std::string file_name_of(const std::string &path)
+{
+	const size_t k = path.find_last_of("/\\");
+	return k == std::string::npos ? path : path.substr(k + 1);
+}
+
+// What the plugin saw: written as it came. A recording's notes also open, split, pause and close its subtitles.
+void x70v2_state::tel_notes(double now)
+{
+	std::vector<x70::tel_event> in;
+	inbox.take(in);
+	for (auto &e : in) {
+		if (e.what == "recording-start" || e.what == "recording-file") {
+			const std::string video = e.detail;
+			if (srt.on())
+				srt_close(e.t);
+			e.detail = (e.what == "recording-start" ? "OBS recording started: "
+								: "OBS recording, next file: ") +
+				   file_name_of(video);
+			tel(e);
+			srt_open(video, e.t, 0.0, now);
+			srt.event(e);
+			continue;
+		}
+		if (e.what == "recording-continue") {
+			// "<t0> <paused> <path>": a newer tracking carries on the subtitles of a recording already running
+			double t0 = 0.0, paused = 0.0;
+			int used = 0;
+			if (sscanf(e.detail.c_str(), "%lf %lf %n", &t0, &paused, &used) >= 2 && used > 0) {
+				const std::string video = e.detail.substr((size_t)used);
+				if (srt.on())
+					srt_close(e.t);
+				srt_open(video, t0, paused, now);
+				e.detail =
+					"OBS recording continues (a newer tracking took over): " + file_name_of(video);
+			}
+			tel(e);
+			continue;
+		}
+		if (e.what == "recording-stop") {
+			e.detail = "OBS recording stopped";
+			tel(e);
+			srt.event(e);
+			srt_close(e.t);
+			continue;
+		}
+		if (e.what == "recording-pause") {
+			e.detail = "OBS recording paused";
+			tel(e);
+			srt.event(e);
+			srt.pause(e.t);
+			continue;
+		}
+		if (e.what == "recording-resume") {
+			srt.resume(e.t);
+			e.detail = "OBS recording resumed";
+			tel(e);
+			srt.event(e);
+			continue;
+		}
+		tel(e);
+		srt.event(e);
+	}
+}
+
+// The subtitles go next to the video: "<video name>.srt" (VLC and most players show them by themselves), or
+// "<video name>.x70.srt" when an .srt of that name is already there.
+void x70v2_state::srt_open(const std::string &video, double t0, double paused, double now)
+{
+	if (!set.session_log || video.empty())
+		return;
+	const size_t slash = video.find_last_of("/\\"), dot = video.find_last_of('.');
+	const std::string base = (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+					 ? video.substr(0, dot)
+					 : video;
+	const bool carry_on = paused > 0.0 || now - t0 > 2.0; // "recording-continue": add to the same file
+	std::string path = base + ".srt";
+	if (carry_on && !os_file_exists(path.c_str()) && os_file_exists((base + ".x70.srt").c_str()))
+		path = base + ".x70.srt";
+	else if (!carry_on && os_file_exists(path.c_str()))
+		path = base + ".x70.srt";
+	// carried on: the cues go on from the last number in the file
+	long next_no = 1;
+	if (carry_on) {
+		if (FILE *f = os_fopen(path.c_str(), "r")) {
+			char line[1024], prev[1024] = "";
+			while (fgets(line, sizeof line, f)) {
+				if (strstr(line, " --> "))
+					next_no = std::max(next_no, atol(prev) + 1);
+				snprintf(prev, sizeof prev, "%s", line);
+			}
+			fclose(f);
+		}
+	}
+	srt_f = os_fopen(path.c_str(), carry_on ? "a" : "w");
+	if (!srt_f) {
+		blog(LOG_WARNING, "X70: could not write the recording's subtitles %s", path.c_str());
+		return;
+	}
+	srt_path = path;
+	srt.start(t0, paused, next_no, carry_on ? now : -1.0);
+	blog(LOG_INFO, "X70: subtitles for the recording: %s (what the camera did, and who caused each event)",
+	     path.c_str());
+}
+
+void x70v2_state::srt_close(double now)
+{
+	const std::string text = srt.stop(now);
+	if (srt_f) {
+		fputs(text.c_str(), srt_f);
+		fclose(srt_f);
+		srt_f = nullptr;
+	}
+}
+
+void x70v2_state::srt_tick(double now)
+{
+	if (!srt.on())
+		return;
+	const std::string text = srt.tick(now, state_line());
+	if (!text.empty() && srt_f) {
+		fputs(text.c_str(), srt_f);
+		fflush(srt_f);
+	}
+}
+
+// What the camera is doing, in one line for the subtitles.
+std::string x70v2_state::state_line() const
+{
+	char b[300];
+	if (protocol < 2)
+		return protocol == 1 ? "X70 head without protocol 2: the older tracking"
+				     : (protocol == 0 ? "no X70 head answering" : "");
+	if (out.calibrating)
+		return "CALIBRATING (the camera's own moves)";
+	if (!geom.valid())
+		return "learning the camera (the older tracking meanwhile)";
+	const float W = std::max(0.5f, geom.width_deg());
+	const float bh = std::max(0.2f, out.body_deg);
+	std::string pan;
+	if (out.held) {
+		static const char *why[] = {"",
+					    "TRACKING BLOCKED ON THE HEAD",
+					    "JOYSTICK IN HAND",
+					    "",
+					    "MOTORS OFF",
+					    "GOING TO A PRESET",
+					    "ANOTHER CAMERA ON AIR",
+					    "PAUSED"};
+		pan = std::string("HELD: ") + why[std::min(7, std::max(0, out.held_reason))];
+	} else {
+		switch (out.law.pmode) {
+		case x70::pan_mode::follow:
+			snprintf(b, sizeof b, "FOLLOWING %s at %.1f deg/s (his pace %.2f body h/s)",
+				 out.law.vpan >= 0 ? "right" : "left", std::fabs(out.law.vpan),
+				 std::fabs(out.law.pace) / bh);
+			pan = b;
+			break;
+		case x70::pan_mode::hold:
+			pan = "STOPPING (he stopped)";
+			break;
+		case x70::pan_mode::reframe:
+			pan = "REFRAMING slowly";
+			break;
+		case x70::pan_mode::pursue:
+			pan = "TURNING AFTER HIM (lost at the edge)";
+			break;
+		default:
+			pan = "STILL";
+			break;
+		}
+	}
+	std::string him;
+	if (!out.found) {
+		him = "him: not seen";
+	} else {
+		const float off = 100.0f * out.law.err_pan / W;
+		if (std::fabs(off) < 1.0f)
+			him = "him: on the mark";
+		else {
+			snprintf(b, sizeof b, "him: %.0f%% %s of the mark", std::fabs(off), off > 0 ? "right" : "left");
+			him = b;
+		}
+	}
+	std::string tilt;
+	if (tilt_reversed)
+		tilt = "tilt: HELD (reversed on the head?)";
+	else if (set.pan_only)
+		tilt = "tilt: off";
+	else {
+		static const char *tn[] = {"still", "reframing", "following", "moving at once"};
+		tilt = std::string("tilt: ") + tn[std::min(3, std::max(0, (int)out.law.tmode))];
+	}
+	return pan + " | " + him + " | " + tilt;
+}
+
+// Does each axis move the picture the way the head says it turns? (6 Dec 2026: the head reported tilting up while the
+// picture showed the camera tilting down: its tilt direction was set the wrong way round on the head, and the tracker
+// kept asking for more "up"; the camera "just moved down".) Every half second, over the last 1.5 s: where the lens
+// turned (by the head's reports), the background must slide one way; when it clearly slides the other way, in two
+// separate stretches of movement, that axis is reversed. Tilt is then held, and the dock says what to do. For pan the
+// "picture does not follow" check already holds tracking; this names the cause. Cleared once moves show the right
+// direction again (after the head's setting is changed; joystick moves count).
+void x70v2_state::check_directions(double now)
+{
+	if (now - dir_check_t < 0.5 || !geom.valid() || gm_recent.size() < 4)
+		return;
+	dir_check_t = now;
+	double e[2] = {0.0, 0.0}, m[2] = {0.0, 0.0};
+	for (size_t i = gm_recent.size() - 1; i >= 1; i--) {
+		if (now - gm_recent[i].t > 1.5)
+			break;
+		float p1, t1, p2, t2;
+		if (gm_recent[i].conf < 0.6f || !hist.at(gm_recent[i - 1].t - geom.video_delay, p1, t1) ||
+		    !hist.at(gm_recent[i].t - geom.video_delay, p2, t2))
+			continue;
+		// the camera turns right: the background slides left; it tilts up: the background slides down
+		const double ep = -geom.f_px * std::tan((p2 - p1) * RADF);
+		const double et = geom.f_px * std::tan((t2 - t1) * RADF);
+		e[0] += std::fabs(ep);
+		m[0] += gm_recent[i].dx * (ep >= 0.0 ? 1.0 : -1.0);
+		e[1] += std::fabs(et);
+		m[1] += gm_recent[i].dy * (et >= 0.0 ? 1.0 : -1.0);
+	}
+	for (int a = 0; a < 2; a++) {
+		const double need = 0.03 * (a == 0 ? width : height); // 3 % of the picture
+		dir_last_ratio[a] = e[a] >= need ? (float)(m[a] / e[a]) : 0.0f;
+		if (e[a] < need || now - dir_ev_t[a] < 1.5) // one answer for each stretch of 1.5 s
+			continue;
+		const double r = m[a] / e[a];
+		int &score = a == 0 ? pan_dir_score : tilt_dir_score;
+		if (r < -0.4) {
+			score = std::min(score, 0) - 1;
+			dir_ev_t[a] = now;
+		} else if (r > 0.4) {
+			score = std::max(score, 0) + 1;
+			dir_ev_t[a] = now;
+		}
+		bool &rev = a == 0 ? pan_reversed : tilt_reversed;
+		const char *axis = a == 0 ? "pan" : "tilt";
+		if (!rev && score <= -2) {
+			rev = true;
+			say(by_head, a == 0 ? "pan-reversed" : "tilt-reversed", LOG_WARNING,
+			    "%s moves the picture the opposite way to what the head reports (the background slid %.0f%% of "
+			    "the expected amount, the wrong way, twice): %s is reversed on the head%s. On the head's page: "
+			    "Setup, Advanced calibration, %s",
+			    axis, 100.0 * std::fabs(r), axis, a == 1 ? "; tilt is held until it is fixed" : "",
+			    a == 0 ? "Flip left / right" : "Flip up / down");
+			if (a == 1)
+				law.set.pan_only = true;
+		} else if (rev && score >= 2) {
+			rev = false;
+			say(by_head, a == 0 ? "pan-reversed" : "tilt-reversed", LOG_INFO,
+			    "%s moves the picture the right way again%s", axis, a == 1 ? ": tilt is free again" : "");
+			if (a == 1)
+				law.set.pan_only = set.pan_only;
+		}
+	}
 }
 
 std::string x70v2_state::calibration_text() const

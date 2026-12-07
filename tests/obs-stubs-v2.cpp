@@ -103,4 +103,9 @@ bool os_file_exists(const char *path)
 {
 	return access(path, F_OK) == 0;
 }
+int64_t os_get_file_size(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 ? (int64_t)st.st_size : -1;
+}
 }

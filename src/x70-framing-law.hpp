@@ -112,6 +112,39 @@ struct law_output
 	float err_pan = 0.0f, err_tilt = 0.0f; // degrees off the framing point / headroom place (looked ahead)
 	profile_limits pan_lim, tilt_lim;      // the head's profile limits for these speeds, degrees
 	bool tilt_unsure = false; // this step: tilt stopped, the head point moved with the camera (not his head)
+
+	// Why (telemetry: the session log and the event log say what decided each step)
+	int start_why = 0;   // this step started following: START_* below
+	unsigned flags = 0;  // LF_* below
+	float pace = 0.0f;   // his pace (his speed over the last second), degrees / s
+	float vff = 0.0f;    // following: his speed the camera takes on (his pace, or less while he stops)
+	float trim = 0.0f;   // following: the trim toward the framing point (and lead room)
+	float v_rule = 0.0f; // the pan speed the rules asked for, before the easing and the planner
+};
+
+enum law_start : int {
+	START_WALK = 1,  // he walks out of the comfort box (travelling, moved, heading out)
+	START_FAR = 2,   // he is far off the framing point
+	START_DRIFT = 3, // he drifted slowly out of the comfort box and kept going
+};
+enum law_flag : unsigned {
+	LF_FAST = 1u << 0,          // he travels (faster than v_on, the same way long enough to count)
+	LF_HEADING_OUT = 1u << 1,   // ... and is heading out of the comfort box
+	LF_MOVED = 1u << 2,         // he moved from where he stood
+	LF_DRIFTED = 1u << 3,       // he drifted slowly out of the comfort box and kept going
+	LF_STOPPING = 1u << 4,      // following: his speed over the last quarter second says he is stopping
+	LF_CATCHING = 1u << 5,      // following because he was far off (the move ends on him)
+	LF_NO_SWING_BACK = 1u << 6, // following: a speed back against his walk was refused (stopped instead)
+	LF_TURN_BACK = 1u << 7,     // following: turned back to him (it chased a wrong reading, or he turned round)
+	LF_AHEAD_BRAKE = 1u << 8,   // following: ahead of him by more than the comfort box: braked at once
+	LF_EASED = 1u << 9,         // following: the speed change was eased (cmd_tau)
+	LF_TRIM_CAPPED = 1u << 10,  // following: the trim was held to what the head can still brake from
+	LF_PLANNED = 1u << 11,      // the planner (Predictive) chose the pan speed
+	LF_OUTSIDE = 1u << 12,      // he stands outside the comfort box (the reframe clock runs)
+	LF_LOST = 1u << 13,         // not seen this step
+	LF_NOT_OURS = 1u << 14,     // the head is not the tracker's (blocked, joystick, preset, ...)
+	LF_TILT_HELD = 1u << 15,    // tilt held after a head point that moved with the camera
+	LF_HEAD_CUT = 1u << 16,     // tilt: his head is at (or past) the top of the picture
 };
 
 class framing_law {

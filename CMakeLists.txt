@@ -85,6 +85,7 @@ set(PLUGIN_SOURCES
 	src/x70-calibration.cpp
 	src/x70-status.cpp
 	src/x70-v2.cpp
+	src/x70-telemetry.cpp
 	src/x70-brain-core.cpp
 	src/x70-brain-host.cpp
 	src/x70-update.cpp
@@ -217,6 +218,7 @@ add_library(x70-brain MODULE
 	src/x70-calibration.cpp
 	src/x70-status.cpp
 	src/x70-v2.cpp
+	src/x70-telemetry.cpp
 )
 target_compile_definitions(x70-brain PRIVATE X70_BRAIN_LIBRARY)
 target_include_directories(x70-brain PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)

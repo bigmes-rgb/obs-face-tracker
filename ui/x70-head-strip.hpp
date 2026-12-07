@@ -165,8 +165,8 @@ public:
 		const auto al = x70head::alerts(s);
 		if (!al.empty() && updating.isEmpty()) {
 			const auto &a = al.front();
-			static const char *short_words[x70head::pg_count] = {"", "",       "",         "Setup",
-									     "", "Update", "Password", "Motors"};
+			static const char *short_words[x70head::pg_count] = {
+				"", "", "", "Setup", "", "Update", "Password", "Motors", "Motors"};
 			QString t = short_words[a.go >= 0 && a.go < x70head::pg_count ? a.go : 0];
 			if (a.go == x70head::pg_setup)
 				t = QString("Setup %1/6").arg(s.setup_done());
@@ -239,7 +239,7 @@ public:
 			fixButton->setText(fix_axis ? "Flip up / down" : "Flip left / right");
 			fixButton->setToolTip(wrapped_tip(
 				QString("Turns round %1 on the head (as Calibration, Flip %2 does). Then try the joystick box: "
-					"if it now goes the wrong way, flip it in the X70 Head window, Calibration, Joystick "
+					"if it now goes the wrong way, flip it in the X70 Head window, Setup, Fine-tuning, Joystick "
 					"box only.")
 					.arg(fix_axis ? "tilt" : "pan", fix_axis ? "up / down" : "left / right")));
 			fixRow->show();

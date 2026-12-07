@@ -131,7 +131,7 @@ std::vector<check> health(const status &s)
 		h.push_back({lv_good, "Motors powered and holding", "", pg_none});
 	else
 		h.push_back({lv_attention, "Motors are switched off", "Switch them on with \"Motors powered\" below.",
-			     pg_overview});
+			     pg_motors});
 	if (s.pl && s.tl)
 		h.push_back({lv_good, "Travel limits set", "", pg_none});
 	else
@@ -166,7 +166,7 @@ std::vector<check> health(const status &s)
 			     "Restart the head before a service.", pg_none});
 	if (s.update_available())
 		h.push_back(
-			{lv_attention, "Update available: build " + num(s.lat), "On the Software page.", pg_software});
+			{lv_attention, "Update available: build " + num(s.lat), "On the Updates page.", pg_software});
 	else
 		h.push_back({lv_good,
 			     s.lat < 0 ? "Running build " + num(s.fw) + " (newest not checked yet)"

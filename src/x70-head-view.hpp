@@ -24,6 +24,7 @@ enum page {
 	pg_software,
 	pg_network,
 	pg_diagnostics,
+	pg_motors, // (the motors switch, on the System page)
 	pg_count
 };
 

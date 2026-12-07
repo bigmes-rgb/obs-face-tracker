@@ -90,6 +90,9 @@ static double now_s()
 // The head the X70 Head window shows: the one the dock last showed (UI thread only).
 static std::string window_head;
 static OBSWeakSource window_filter;
+// what that dock's search for the head is doing, for the window; and the window's "Look for it now", for that dock
+static std::string window_finding;
+static bool window_find_now = false;
 
 // No dock has shown a head yet (the window opened from the Tools menu): the first Face Tracker filter that drives a
 // camera over the network.
@@ -146,6 +149,39 @@ static x70_head_hooks window_hooks()
 	h.update_tracking = []() { x70update::start(); };
 	h.tracking_busy = []() { return x70update::busy(); };
 	h.live = []() { return obs_frontend_streaming_active() || obs_frontend_recording_active(); };
+	// the tracker's calibration of the camera, from the filter the window's head belongs to
+	h.calibration = [](int &progress, bool &busy) {
+		progress = -1;
+		busy = false;
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		std::string words;
+		if (!ph)
+			return words;
+		calldata_t cd;
+		calldata_init(&cd);
+		if (proc_handler_call(ph, "get_x70_status", &cd)) {
+			const char *c = calldata_string(&cd, "calibration");
+			words = c ? c : "";
+			busy = calldata_int(&cd, "id") == 5; // x70::st_calibrating
+			progress = (int)calldata_int(&cd, "progress");
+		}
+		calldata_free(&cd);
+		return words;
+	};
+	h.calibrate = []() {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		if (!ph)
+			return;
+		calldata_t cd;
+		uint8_t stack[128];
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_bool(&cd, "calibrate", true);
+		proc_handler_call(ph, "set_state", &cd);
+	};
+	h.finding = []() { return window_finding; };
+	h.find_head = []() { window_find_now = true; };
 	return h;
 }
 
@@ -758,6 +794,10 @@ void FTDock::updateHead(const std::string &address, int reversed)
 		const bool there = head->link && s.valid && s.online;
 		const bool updating_now = head->up.active && head->up.end == 0;
 		const bool replaceable = !there && head_address_replaceable(filter, address);
+		if (window_find_now && (address == window_head || window_head.empty())) {
+			window_find_now = false; // the X70 Head window's "Look for it now"
+			head->finder.find_now();
+		}
 		head->finder.tick(now, address, there || updating_now, replaceable);
 		if (there && s.fw > 0)
 			head_seen_at(filter, address);
@@ -781,6 +821,12 @@ void FTDock::updateHead(const std::string &address, int reversed)
 					  .arg(head->finder.next_in(now) >= 90.0
 						       ? QString("%1 min").arg((int)(head->finder.next_in(now) / 60.0 + 0.5))
 						       : QString("%1 s").arg((int)head->finder.next_in(now)));
+		if (address == window_head || window_head.empty()) { // for the X70 Head window, as a sentence
+			std::string f = finding.toStdString();
+			if (!f.empty())
+				f[0] = (char)toupper((unsigned char)f[0]);
+			window_finding = f;
+		}
 	}
 
 	if (!head->link && !finding.isEmpty()) {

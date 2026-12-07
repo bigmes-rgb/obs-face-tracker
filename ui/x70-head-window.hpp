@@ -18,6 +18,12 @@ struct x70_head_hooks
 	std::function<void()> update_tracking;        // fetch the newest tracking core now
 	std::function<bool()> tracking_busy;          // ... while it runs
 	std::function<bool()> live; // OBS is streaming or recording: ask before anything that stops the head
+	// the tracker's own calibration of the camera (from the picture): its words ("" not measured yet), and while it
+	// runs, busy and its percent
+	std::function<std::string(int &progress, bool &busy)> calibration;
+	std::function<void()> calibrate;      // run it now
+	std::function<std::string()> finding; // what OBS's search for the head is doing ("" nothing)
+	std::function<void()> find_head;      // look for the head on the network now
 };
 
 // page: x70head::page (-1 keeps the one shown last)

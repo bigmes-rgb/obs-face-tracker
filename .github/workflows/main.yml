@@ -6,6 +6,10 @@ on:
       - '**.md'
     branches:
       - main
+      # A build on low-cpu itself saves the build caches where every new pull request into low-cpu can use them
+      # (GitHub lets a pull request use only its own caches and its base branch's). Without it each new pull
+      # request built ncnn and dlib from scratch: about 14 min on Windows instead of 5.
+      - low-cpu
     tags:
       - '*'
   pull_request:
@@ -14,6 +18,10 @@ on:
     branches:
       - main
       - low-cpu
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   artifactName: ${{ contains(github.ref_name, '/') && 'artifact' || github.ref_name }}
@@ -42,7 +50,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: linux-obs${{ matrix.obs }}-${{ matrix.ubuntu }}-ccache
+          key: linux-obs${{ matrix.obs }}-${{ matrix.ubuntu }}-ccache-${{ github.sha }}
+          restore-keys: |
+            linux-obs${{ matrix.obs }}-${{ matrix.ubuntu }}-ccache-
 
       - name: Setup ccache
         run: |
@@ -107,193 +117,6 @@ jobs:
           path: |
             logs/*
 
-  macos_build:
-    runs-on: macos-26
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - obs: 33
-            arch: 'universal'
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - name: Setup Environment
-        id: setup
-        run: |
-          set -e
-          echo '::group::Set up code signing'
-          if [[ '${{ secrets.MACOS_SIGNING_APPLICATION_IDENTITY }}' != '' && \
-                '${{ secrets.MACOS_SIGNING_INSTALLER_IDENTITY }}' != '' && \
-                '${{ secrets.MACOS_SIGNING_CERT }}' != '' ]]; then
-            echo "haveCodesignIdent=true" >> $GITHUB_OUTPUT
-          else
-            echo "haveCodesignIdent=false" >> $GITHUB_OUTPUT
-          fi
-          if [[ '${{ secrets.MACOS_NOTARIZATION_USERNAME }}' != '' && \
-                '${{ secrets.MACOS_NOTARIZATION_PASSWORD }}' != '' ]]; then
-            echo "haveNotarizationUser=true" >> $GITHUB_OUTPUT
-          else
-            echo "haveNotarizationUser=false" >> $GITHUB_OUTPUT
-          fi
-          echo '::endgroup::'
-          echo '::group::Set up ccache'
-          brew install ccache
-          ccache --set-config=cache_dir="${{ github.workspace }}/.ccache"
-          ccache --set-config=compression=true
-          echo '::endgroup::'
-
-      - name: Restore ccache
-        id: ccache-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: macos-obs${{ matrix.obs }}-${{ matrix.arch }}-ccache
-
-      - name: Install Apple Developer Certificate
-        if: ${{ github.event_name != 'pull_request' && steps.setup.outputs.haveCodesignIdent == 'true' }}
-        uses: apple-actions/import-codesign-certs@fe74d46e82474f87e1ba79832ad28a4013d0e33a # v6.1.0
-        with:
-          keychain-password: ${{ github.run_id }}
-          p12-file-base64: ${{ secrets.MACOS_SIGNING_CERT }}
-          p12-password: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
-
-      - name: Set Signing Identity
-        if: ${{ startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request' && steps.setup.outputs.haveCodesignIdent == 'true' && steps.setup.outputs.haveNotarizationUser == 'true' }}
-        run: |
-          set -e
-          TEAM_ID=$(echo "${{ secrets.MACOS_SIGNING_APPLICATION_IDENTITY }}" | sed 's/.*(\([A-Za-z0-9]*\))$/\1/')
-          xcrun notarytool store-credentials AC_PASSWORD \
-            --apple-id "${{ secrets.MACOS_NOTARIZATION_USERNAME }}" \
-            --team-id "$TEAM_ID" \
-            --password "${{ secrets.MACOS_NOTARIZATION_PASSWORD }}"
-
-      - name: Download obs-studio development environment
-        id: obsdeps
-        uses: norihiro/obs-studio-devel-action@v3
-        with:
-          arch: ${{ matrix.arch }}
-          obs: ${{ matrix.obs }}
-          verbose: true
-
-      - name: Download dlib-models
-        run: |
-          set -ex
-          mkdir data/dlib_hog_model
-          curl -LO https://github.com/norihiro/obs-face-tracker/releases/download/0.7.0-hogdata/frontal_face_detector.dat.bz2
-          bunzip2 < frontal_face_detector.dat.bz2 > data/dlib_hog_model/frontal_face_detector.dat
-          git clone --depth 1 https://github.com/davisking/dlib-models
-          mkdir data/{dlib_cnn_model,dlib_face_landmark_model}
-          bunzip2 < dlib-models/mmod_human_face_detector.dat.bz2 > data/dlib_cnn_model/mmod_human_face_detector.dat
-          bunzip2 < dlib-models/shape_predictor_5_face_landmarks.dat.bz2 > data/dlib_face_landmark_model/shape_predictor_5_face_landmarks.dat
-          cp dlib/LICENSE.txt data/LICENSE-dlib
-          cp dlib-models/LICENSE data/LICENSE-dlib-models
-
-      - name: Build plugin
-        run: |
-          arch=${{ matrix.arch }}
-          GIT_TAG=$(git describe --tags --always)
-          PKG_SUFFIX=-${GIT_TAG}-obs${{ matrix.obs }}-macos-${{ matrix.arch }}
-          set -e
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_PREFIX_PATH="$PWD/release/" \
-            -DCMAKE_OSX_ARCHITECTURES=${arch/#universal/x86_64;arm64} \
-            -D PKG_SUFFIX=$PKG_SUFFIX \
-            -D X70_BUILD=${{ github.run_number }} \
-            -D OBS_BUNDLE_CODESIGN_IDENTITY='${{ secrets.MACOS_SIGNING_APPLICATION_IDENTITY }}' \
-            ${{ steps.obsdeps.outputs.PLUGIN_CMAKE_OPTIONS }}
-          cmake --build build --config RelWithDebInfo
-
-      - name: Prepare package
-        run: |
-          set -ex
-          . build/ci/ci_includes.generated.sh
-          cmake --install build --config RelWithDebInfo --prefix=release
-
-      - name: Codesign
-        if: ${{ github.event_name != 'pull_request' && steps.setup.outputs.haveCodesignIdent == 'true' }}
-        run: |
-          . build/ci/ci_includes.generated.sh
-          set -ex
-          files=(
-            $(find release/${PLUGIN_NAME}.plugin/ -name '*.dylib')
-            release/${PLUGIN_NAME}.plugin/Contents/MacOS/${PLUGIN_NAME}
-          )
-          for dylib in "${files[@]}"; do
-            codesign --force --sign "${{ secrets.MACOS_SIGNING_APPLICATION_IDENTITY }}" "$dylib"
-          done
-          for dylib in "${files[@]}"; do
-            codesign -vvv --deep --strict "$dylib"
-          done
-
-      - name: Package
-        run: |
-          . build/ci/ci_includes.generated.sh
-          set -ex
-          zipfile=$PWD/package/${PLUGIN_NAME}${PKG_SUFFIX}.zip
-          mkdir package
-          (cd release/ && zip -r $zipfile ${PLUGIN_NAME}.plugin)
-          packagesbuild \
-            --build-folder $PWD/package/ \
-            build/installer-macOS.generated.pkgproj
-          # the tracking core on its own, for "Update tracking now"
-          abi=$(sed -n 's/^#define X70_BRAIN_ABI \([0-9]*\).*/\1/p' src/x70-brain.hpp)
-          lib=$(find build -name x70-brain.dylib | head -n 1)
-          cp "$lib" "package/x70-brain-${{ github.run_number }}-macos-universal-abi${abi}.dylib"
-          lipo -info package/x70-brain-*.dylib
-          ls -l package
-
-      - name: Productsign
-        if: ${{ github.event_name != 'pull_request' && steps.setup.outputs.haveCodesignIdent == 'true' }}
-        run: |
-          . build/ci/ci_includes.generated.sh
-          pkgfile=package/${PLUGIN_NAME}${PKG_SUFFIX}.pkg
-          set -e
-          productsign --sign "${{ secrets.MACOS_SIGNING_INSTALLER_IDENTITY }}" $pkgfile package/${PLUGIN_NAME}-signed.pkg
-          mv package/${PLUGIN_NAME}-signed.pkg $pkgfile
-
-      - name: Notarize
-        if: ${{ startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request' && steps.setup.outputs.haveCodesignIdent == 'true' }}
-        uses: norihiro/macos-notarize-action@v1
-        with:
-          path: package/*
-          keychainProfile: AC_PASSWORD
-          verbose: true
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.artifactName }}-macos-obs${{ matrix.obs }}-${{ matrix.arch }}
-          path: package/*
-
-      - name: 'Setup with onsdriver'
-        uses: noris-plugins-for-obs/onsdriver@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          obs-plugins: package/*.pkg
-          first-time-log: ./logs/
-          obs-version: ${{ matrix.obs-onsdriver }}
-
-      - name: 'Test with onsdriver'
-        run: |
-          python -m unittest discover test-onsdriver/
-
-      - name: 'Upload logs of onsdriver'
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-${{ env.artifactName }}-macos-obs${{ matrix.obs }}-${{ matrix.arch }}
-          path: |
-            logs/*
-
   windows_build:
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -328,7 +151,11 @@ jobs:
           mkdir data/dlib_hog_model
           curl -LO https://github.com/norihiro/obs-face-tracker/releases/download/0.7.0-hogdata/frontal_face_detector.dat.bz2
           bunzip2 < frontal_face_detector.dat.bz2 > data/dlib_hog_model/frontal_face_detector.dat
-          git clone --depth 1 https://github.com/davisking/dlib-models
+          # the two models and the licence only (cloning the whole dlib-models repository took a minute)
+          mkdir dlib-models
+          for f in mmod_human_face_detector.dat.bz2 shape_predictor_5_face_landmarks.dat.bz2 LICENSE; do
+            curl -sSLf --retry 3 -o dlib-models/$f https://raw.githubusercontent.com/davisking/dlib-models/master/$f
+          done
           mkdir data/{dlib_cnn_model,dlib_face_landmark_model}
           7z x dlib-models/mmod_human_face_detector.dat.bz2 -so > data/dlib_cnn_model/mmod_human_face_detector.dat
           7z x dlib-models/shape_predictor_5_face_landmarks.dat.bz2 -so > data/dlib_face_landmark_model/shape_predictor_5_face_landmarks.dat
@@ -393,11 +220,11 @@ jobs:
             logs/*
 
   x70_release:
-    # This fork only: publish the installers of the low-cpu branch as a release, so there is one short download link.
-    # The Windows installer is required; the Mac installer is added when the Mac build succeeded. The tracking core
-    # files (x70-brain-*) are what "Update tracking now" in a running plugin downloads.
-    if: ${{ always() && github.repository == 'bigmes-rgb/obs-face-tracker' && github.event_name == 'pull_request' && github.head_ref == 'low-cpu' && needs.windows_build.result == 'success' }}
-    needs: [windows_build, macos_build]
+    # This fork only: publish the Windows installer of the low-cpu branch as a release, so there is one short download
+    # link. The tracking core file (x70-brain-*) is what "Update tracking now" in a running plugin downloads.
+    # The Mac build was dropped in December 2026 (it often waited 15 min for a Mac machine); x70-95 has the last one.
+    if: ${{ github.repository == 'bigmes-rgb/obs-face-tracker' && github.event_name == 'pull_request' && github.head_ref == 'low-cpu' }}
+    needs: [windows_build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -414,20 +241,12 @@ jobs:
           files+=(FaceTracker-X70-for-OBS-33.exe)
           cp win/x70-brain-*.dll .
           files+=(x70-brain-*.dll)
-          mac=no
-          if [ "${{ needs.macos_build.result }}" = success ] && \
-             gh run download ${{ github.run_id }} --repo ${{ github.repository }} -n artifact-macos-obs33-universal -D mac; then
-            cp mac/*.pkg FaceTracker-X70-for-OBS-33-macOS.pkg
-            cp mac/x70-brain-*.dylib .
-            files+=(FaceTracker-X70-for-OBS-33-macOS.pkg x70-brain-*.dylib)
-            mac=yes
-          fi
           cat > notes.md <<'NOTES'
-          Tracking plugin for the X70 pan/tilt head. OBS 33, Windows and Mac.
+          Tracking plugin for the X70 pan/tilt head. OBS 33 on Windows.
 
           **Install on Windows:** close OBS, run `FaceTracker-X70-for-OBS-33.exe`, reopen OBS. Windows may warn about an unknown publisher (More info, then Run anyway).
 
-          **Install on a Mac:** close OBS, open `FaceTracker-X70-for-OBS-33-macOS.pkg`. It is not signed by Apple: if macOS refuses to open it, open System Settings, Privacy & Security, and click Open Anyway next to its name; then run it again. Reopen OBS.
+          **Mac:** no longer built. The last Mac installer is in release x70-95.
 
           **Update while OBS runs:** in the Face Tracker dock, press **Update tracking now**. It fetches the newest tracking from here (the `x70-brain-*` files, checked against GitHub's checksums) and switches to it without stopping the stream; tracking pauses for a moment and picks the presenter up again. Only the tracking itself is updated this way; when a release says it needs the full installer, install it as above.
 
@@ -445,14 +264,10 @@ jobs:
 
           Based on norihiro/obs-face-tracker (GPL-2.0). Person detection: YOLOX (Apache-2.0) run by ncnn (BSD-3-Clause). Source: the `low-cpu` branch of this repository.
           NOTES
-          if [ $mac = no ]; then
-            echo "" >> notes.md
-            echo "(The Mac build did not succeed this time; the Mac installer of an earlier release still works.)" >> notes.md
-          fi
           tag="x70-${{ github.run_number }}"
           if gh release view "$tag" --repo ${{ github.repository }} > /dev/null 2>&1; then
-            # A re-run (for example after the Mac build got no machine): add the files to the release of this build
-            # and refresh its notes, rather than failing because the release already exists.
+            # A re-run: add the files to the release of this build and refresh its notes, rather than failing because
+            # the release already exists.
             gh release upload "$tag" --repo ${{ github.repository }} --clobber "${files[@]}"
             gh release edit "$tag" --repo ${{ github.repository }} --notes-file notes.md
           else

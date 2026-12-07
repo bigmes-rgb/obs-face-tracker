@@ -84,6 +84,17 @@ struct update_watch
 	int box_state = waiting;
 	std::string box_words;
 
+	// The head installs only when still (/fwgo answers "Stop the head first" while a motor turns, and STOP lets the
+	// axes ease out): after /stop, go_now() says when to send /fwgo, once the head reports itself still, at most 8 s.
+	bool go_pending = false;
+	double go_by = 0.0;
+	void ask_when_still(double now)
+	{
+		go_pending = true;
+		go_by = now + 8.0;
+	}
+	bool go_now(const status &s, double now);
+
 	void start(const status &s, double now);
 	void feed(const status &s, double now);
 	bool finished() const { return end != 0 && box_state != now; }

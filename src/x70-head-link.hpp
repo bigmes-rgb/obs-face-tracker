@@ -123,6 +123,8 @@ public:
 	// Text pages (/log, /diag): asked for in the background; text() has the newest copy and its generation.
 	void fetch_text(const std::string &path);
 	std::string text(const std::string &path, uint64_t *text_gen = nullptr) const;
+	// Ends its thread as soon as the request under way ends (the link is being let go).
+	void stop();
 
 private:
 	void run();
@@ -150,5 +152,7 @@ private:
 
 // The link for a head address (one per address, shared). Empty address: nullptr.
 std::shared_ptr<link> get(const std::string &address);
+// OBS is closing: waits for the links let go to end (they end on a thread of their own, see get()).
+void shutdown();
 
 } // namespace x70head

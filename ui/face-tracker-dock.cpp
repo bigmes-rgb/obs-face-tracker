@@ -19,6 +19,7 @@
 #include "x70-follow-row.hpp"
 #include "x70-head-strip.hpp"
 #include "x70-head-window.hpp"
+#include "x70-head-find.hpp"
 #include "tip-text.hpp"
 #include <QDateTime>
 #include <QToolTip>
@@ -47,7 +48,39 @@ struct FTDockHead
 	x70head::update_watch up;
 	bool retried = false;
 	double checking_until = 0.0;
+	// finding the head by itself when it is not at the filter's address (a new address after a power cut)
+	x70head::head_finder finder;
+	double found_at = -1.0; // when it was found at a new address (the line says so for a while)
+	std::string found_how;
 };
+
+// May the head finder put another address in this filter? Only when the filter talks to a head over the network and
+// its address is empty, a name (x70head.local), or where the head was last seen: never an address typed for another
+// camera.
+static bool head_address_replaceable(obs_source_t *filter, const std::string &address)
+{
+	if (!filter)
+		return false;
+	OBSDataAutoRelease set = obs_source_get_settings(filter);
+	if (strcmp(obs_data_get_string(set, "ptz-type"), "visca-over-tcp") != 0)
+		return false;
+	if (address.empty() || address.find_first_not_of("0123456789.:") != std::string::npos)
+		return true;
+	return address == obs_data_get_string(set, "x70_head_seen");
+}
+
+// The head answered here: remembered in the filter (once per address), so that it may be replaced when the head moves.
+static void head_seen_at(obs_source_t *filter, const std::string &address)
+{
+	if (!filter || address.empty())
+		return;
+	OBSDataAutoRelease set = obs_source_get_settings(filter);
+	if (address == obs_data_get_string(set, "x70_head_seen"))
+		return;
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "x70_head_seen", address.c_str());
+	obs_source_update(filter, d);
+}
 
 static double now_s()
 {
@@ -709,15 +742,55 @@ void FTDock::updateHead(const std::string &address, int reversed)
 	}
 	const double now = now_s();
 	if (head->link) {
-		window_head = address; // the X70 Head window shows the head this dock shows
-		window_filter = OBSGetWeakRef(get_source());
-		const bool busy = head->up.active && !head->up.finished();
-		head->link->watch(busy ? 1 : 0);
 		const uint64_t g = head->link->generation();
 		if (g != head->gen) {
 			head->gen = g;
 			head->st = head->link->get();
 		}
+	}
+
+	// Not where the filter says: look for it on the network, and when it is somewhere else, put that address in the
+	// filter (the camera link and this line follow at once). While it restarts for an update it is not looked for.
+	QString finding;
+	{
+		OBSSource filter = get_source();
+		const x70head::status &s = head->st;
+		const bool there = head->link && s.valid && s.online;
+		const bool updating_now = head->up.active && head->up.end == 0;
+		const bool replaceable = !there && head_address_replaceable(filter, address);
+		head->finder.tick(now, address, there || updating_now, replaceable);
+		if (there && s.fw > 0)
+			head_seen_at(filter, address);
+		std::string found, how;
+		if (head->finder.take(found, how) && filter) {
+			blog(LOG_INFO, "[X70] the head was not answering at '%s'; found it at %s (%s), the filter now uses it",
+			     address.c_str(), found.c_str(), how.c_str());
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_string(d, "ptz.visca-over-tcp.address", found.c_str());
+			obs_data_set_string(d, "x70_head_seen", found.c_str());
+			obs_source_update(filter, d);
+			head->found_at = now;
+			head->found_how = how;
+		}
+		if (there && head->found_at > 0.0 && now - head->found_at < 12.0)
+			finding = "found it at its new address";
+		else if (!there && head->finder.searching())
+			finding = "looking for it on the network...";
+		else if (!there && replaceable && head->finder.failed() > 0 && head->finder.next_in(now) > 0.0)
+			finding = QString("not found on the network; looking again in %1")
+					  .arg(head->finder.next_in(now) >= 90.0
+						       ? QString("%1 min").arg((int)(head->finder.next_in(now) / 60.0 + 0.5))
+						       : QString("%1 s").arg((int)head->finder.next_in(now)));
+	}
+
+	if (!head->link && !finding.isEmpty()) {
+		headStrip->show_head(head->st, reversed, QString(), finding);
+		headStrip->show();
+	} else if (head->link) {
+		window_head = address; // the X70 Head window shows the head this dock shows
+		window_filter = OBSGetWeakRef(get_source());
+		const bool busy = head->up.active && !head->up.finished();
+		head->link->watch(busy ? 1 : 0);
 		const x70head::status &s = head->st;
 		// an update started here: follow it, and ask once more if the head was still moving when asked
 		if (head->up.active) {
@@ -725,9 +798,11 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			    s.msg == "Stop the head first" && now - head->up.t0 < 6.0) {
 				head->retried = true;
 				head->link->cmd("/stop");
-				head->link->cmd("/fwgo");
 				head->up.t0 = now;
+				head->up.ask_when_still(now);
 			}
+			if (head->up.go_now(s, now))
+				head->link->cmd("/fwgo");
 			if (s.valid)
 				head->up.feed(s, now);
 			if (head->up.finished() && now - head->up.t0 > 600.0)
@@ -740,7 +815,7 @@ void FTDock::updateHead(const std::string &address, int reversed)
 				   : st == 4 ? QString("installing build %1").arg(head->up.target)
 					     : QString("updating to build %1").arg(head->up.target);
 		}
-		headStrip->show_head(s, reversed, updating);
+		headStrip->show_head(s, reversed, updating, finding);
 		headStrip->show();
 	} else {
 		headStrip->hide();
@@ -817,9 +892,9 @@ void FTDock::updateAll()
 			return;
 	}
 	blog(LOG_INFO, "X70 dock: updating the head from build %d to %d", s.fw, s.lat);
-	head->link->cmd("/stop"); // the head updates only when still
-	head->link->cmd("/fwgo");
+	head->link->cmd("/stop"); // the head updates only when still: /fwgo follows once it is (updateHead)
 	head->up.start(s, now_s());
+	head->up.ask_when_still(now_s());
 	head->retried = false;
 	updateStatus();
 }

@@ -318,6 +318,19 @@ void update_watch::start(const status &s, double t)
 	why.clear();
 	box_state = waiting;
 	box_words = box ? "Joystick box: next, after the head" : "Joystick box: not switched on";
+	go_pending = false;
+}
+
+bool update_watch::go_now(const status &s, double t)
+{
+	if (!go_pending)
+		return false;
+	const bool still = s.valid && s.answering && s.src == 0 && std::fabs(s.vn[0]) < 1e-3 &&
+			   std::fabs(s.vn[1]) < 1e-3;
+	if (!still && t < go_by)
+		return false;
+	go_pending = false;
+	return true;
 }
 
 void update_watch::feed(const status &s, double t)
@@ -331,6 +344,10 @@ void update_watch::feed(const status &s, double t)
 	if (!s.answering) { // restarting: the download was nearly done, so it is installing now
 		if (end == 0 && stage == 3 && pct >= 95)
 			stage = 4;
+		if (end == 0 && t - t0 > 360.0) { // an update takes 1 to 2 minutes
+			end = 2;
+			why = "The head has not answered for 6 minutes. Check that it is switched on and on the Wi-Fi.";
+		}
 		return;
 	}
 	if (end == 0) {

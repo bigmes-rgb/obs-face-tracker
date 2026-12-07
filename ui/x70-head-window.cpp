@@ -2179,9 +2179,9 @@ QWidget *HeadWindow::build_software()
 void HeadWindow::start_update()
 {
 	stop_stick();
-	cmd("/stop"); // the head updates only when still
-	cmd("/fwgo");
+	cmd("/stop"); // the head updates only when still: /fwgo follows once it is (refresh_software)
 	uw.start(s, clock_s());
+	uw.ask_when_still(clock_s());
 	update_shown = true;
 	update_retried = false;
 	refresh_software();
@@ -2220,13 +2220,11 @@ void HeadWindow::refresh_software()
 	    s.msg == "Stop the head first" && now - uw.t0 < 6.0) {
 		update_retried = true;
 		cmd("/stop");
-		QPointer<HeadWindow> self(this);
-		QTimer::singleShot(1200, [self]() {
-			if (self)
-				self->cmd("/fwgo");
-		});
 		uw.t0 = now;
+		uw.ask_when_still(now);
 	}
+	if (uw.go_now(s, now))
+		cmd("/fwgo");
 	// the steps
 	if (s.valid)
 		uw.feed(s, now);

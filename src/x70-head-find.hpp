@@ -55,10 +55,10 @@ public:
 
 	// address in use; whether the head answers there (or is busy restarting for an update); may it be replaced
 	void tick(double now, const std::string &address, bool answering, bool replaceable);
-	void find_now();                                  // someone asked: look at the next tick, whatever the wait
-	bool searching() const;                           // a search of this finder is running
-	double next_in(double now) const;                 // s until the next search, -1 none planned
-	int failed() const { return failed_; }            // searches that found nothing since the head was last seen
+	void find_now();                                   // someone asked: look at the next tick, whatever the wait
+	bool searching() const;                            // a search of this finder is running
+	double next_in(double now) const;                  // s until the next search, -1 none planned
+	int failed() const { return failed_; }             // searches that found nothing since the head was last seen
 	bool take(std::string &address, std::string &how); // a head found at another address: once
 
 private:

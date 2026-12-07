@@ -408,7 +408,7 @@ struct head_finder::shared
 // one search at a time in OBS (two docks on the same head would otherwise both ask the whole network)
 static std::atomic<bool> one_running{false};
 
-static const double AWAY_FIRST = 10.0;                    // s the head has not answered before the first search
+static const double AWAY_FIRST = 10.0;                           // s the head has not answered before the first search
 static const double AGAIN[] = {30.0, 60.0, 120.0, 300.0, 600.0}; // after each search that found nothing
 
 head_finder::head_finder(search_fn search) : sh_(std::make_shared<shared>()), search_(std::move(search)) {}

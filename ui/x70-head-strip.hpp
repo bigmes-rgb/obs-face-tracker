@@ -219,12 +219,14 @@ public:
 			const bool seen_right = !(reversed & (1 << sent_axis));
 			const qint64 ms = QDateTime::currentMSecsSinceEpoch() - sent_ms;
 			if (seen_right || (!flipped && ms > 10000)) {
-				sent_axis = -1; // the tracker saw it right (or the head never flipped: the button again)
+				sent_axis =
+					-1; // the tracker saw it right (or the head never flipped: the button again)
 			} else {
-				fixText->setText(flipped ? QString("%1 flipped on the head. The tracker checks it on the next "
-								   "movement.")
-								   .arg(sent_axis ? "Tilt" : "Pan")
-							 : QString("Flipping %1 on the head...").arg(sent_axis ? "tilt" : "pan"));
+				fixText->setText(
+					flipped ? QString("%1 flipped on the head. The tracker checks it on the next "
+							  "movement.")
+							  .arg(sent_axis ? "Tilt" : "Pan")
+						: QString("Flipping %1 on the head...").arg(sent_axis ? "tilt" : "pan"));
 				fixButton->setVisible(!flipped);
 				fixButton->setEnabled(false);
 				fixRow->show();

@@ -831,9 +831,10 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 	};
 	{
 		QLabel *t, *p;
-		auto pc = centred(t, p, nh_finding, "No X70 head is set up in OBS",
-				  "Add the Face Tracker filter to the camera's source and choose the X70 head as its camera. "
-				  "OBS finds the head on the network by itself; this window then shows it.");
+		auto pc = centred(
+			t, p, nh_finding, "No X70 head is set up in OBS",
+			"Add the Face Tracker filter to the camera's source and choose the X70 head as its camera. "
+			"OBS finds the head on the network by itself; this window then shows it.");
 		no_head = pc.first;
 		stack->addWidget(no_head);
 	}
@@ -950,7 +951,8 @@ void HeadWindow::place_toast()
 {
 	if (!toast_label)
 		return;
-	toast_label->move((width() - toast_label->width()) / 2 + nav->width() / 2, height() - toast_label->height() - 22);
+	toast_label->move((width() - toast_label->width()) / 2 + nav->width() / 2,
+			  height() - toast_label->height() - 22);
 }
 
 void HeadWindow::show_detail()
@@ -1052,9 +1054,10 @@ QWidget *HeadWindow::build_control()
 			tiles[i]->edit = [this, i]() { preset_edit(i); };
 		}
 		c->body->addLayout(g);
-		c->body->addWidget(label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
-					 "same six.",
-					 c, "dim"));
+		c->body->addWidget(
+			label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
+			      "same six.",
+			      c, "dim"));
 		c->body->addStretch(1);
 		row->addWidget(head_only(c), 1);
 	}
@@ -1158,7 +1161,8 @@ void HeadWindow::refresh_control()
 	QString t = qs(h::stick_trace(s, stick_x, stick_y, lvl));
 	if (t.isEmpty())
 		t = !s.online ? "Waiting for the head"
-				: s.on ? "Ready" : "The motors are off: switch them on under System.";
+		    : s.on    ? "Ready"
+			      : "The motors are off: switch them on under System.";
 	if (trace->text() != t)
 		trace->setText(t);
 	trace->setStyleSheet(lvl ? QString("color:%1").arg(lvl_fg(lvl)) : QString());
@@ -1195,9 +1199,10 @@ void HeadWindow::preset_edit(int n)
 	sheet->ask(qs(h::preset_name(s, n)), "Change the name here, then choose what to do.",
 		   {{"Delete", "danger",
 		     [this, base, n](const QString &) {
-			     sheet->ask(QString("Delete %1?").arg(qs(h::preset_name(s, n))),
-					"The joystick box's button and OBS's preset for it are emptied too.",
-					{{"Delete", "danger", [this, base](const QString &) { cmd(base + "&clear=1"); }}});
+			     sheet->ask(
+				     QString("Delete %1?").arg(qs(h::preset_name(s, n))),
+				     "The joystick box's button and OBS's preset for it are emptied too.",
+				     {{"Delete", "danger", [this, base](const QString &) { cmd(base + "&clear=1"); }}});
 		     }},
 		    {"Rename", nullptr,
 		     [this, base](const QString &v) { cmd(base + "&name=" + h::url_encode(v.toStdString())); }},
@@ -1273,10 +1278,11 @@ void HeadWindow::refresh_movement()
 QWidget *HeadWindow::build_setup()
 {
 	QVBoxLayout *v;
-	QWidget *w = page_widget(this, "Setup",
-				 "Six short steps, once: the head learns its directions, its centre, its gears, how far it "
-				 "may travel, and how it should move. The tracking then measures the camera by itself.",
-				 v);
+	QWidget *w =
+		page_widget(this, "Setup",
+			    "Six short steps, once: the head learns its directions, its centre, its gears, how far it "
+			    "may travel, and how it should move. The tracking then measures the camera by itself.",
+			    v);
 	anchors[h::pg_setup] = w;
 	auto *row = new QHBoxLayout();
 	row->setSpacing(14);
@@ -1354,8 +1360,8 @@ QWidget *HeadWindow::build_setup()
 				   "watches the picture. Best with someone standing still in view.");
 		cal_card->body->addWidget(cal_go, 0, Qt::AlignLeft);
 		QObject::connect(cal_go, &QPushButton::clicked, [this]() {
-			ask_live("Calibrate while OBS is live?", "The camera turns a few degrees and back (about 10 s).",
-				 "Calibrate now", [this]() {
+			ask_live("Calibrate while OBS is live?",
+				 "The camera turns a few degrees and back (about 10 s).", "Calibrate now", [this]() {
 					 if (hooks.calibrate)
 						 hooks.calibrate();
 					 toast("Calibrating: the camera turns a little and comes back");
@@ -1400,16 +1406,18 @@ QWidget *HeadWindow::build_setup()
 		auto *c = new Card("Exact numbers", fine_body);
 		sl_max = new ValueSlider("Top speed", "The ceiling for everything: joystick, presets and tracking.", 10,
 					 300, 5, c);
-		sl_jsc = new ValueSlider("Joystick speed",
-					 "How fast the camera turns with the stick fully over. Precise / Normal / Fast on "
-					 "the Control page set this too.",
-					 0.05, 1.0, 0.05, c);
-		sl_ramp = new ValueSlider("Smoothness", "Higher = gentler starts and stops, slower to react.", 0.2,
-					  3.0, 0.1, c);
+		sl_jsc = new ValueSlider(
+			"Joystick speed",
+			"How fast the camera turns with the stick fully over. Precise / Normal / Fast on "
+			"the Control page set this too.",
+			0.05, 1.0, 0.05, c);
+		sl_ramp = new ValueSlider("Smoothness", "Higher = gentler starts and stops, slower to react.", 0.2, 3.0,
+					  0.1, c);
 		sl_max->words = [this](double x) {
 			const double d = s.dps(0, x);
-			return std::isnan(d) ? QString("%1 RPM").arg(x, 0, 'f', 0)
-					     : QString("%1\xc2\xb0/s  \xc2\xb7  %2 RPM").arg(d, 0, 'f', 0).arg(x, 0, 'f', 0);
+			return std::isnan(d)
+				       ? QString("%1 RPM").arg(x, 0, 'f', 0)
+				       : QString("%1\xc2\xb0/s  \xc2\xb7  %2 RPM").arg(d, 0, 'f', 0).arg(x, 0, 'f', 0);
 		};
 		sl_jsc->words = [](double x) { return QString("%1%").arg(x * 100.0, 0, 'f', 0); };
 		sl_ramp->words = [](double x) { return QString("%1 s").arg(x, 0, 'f', 1); };
@@ -1456,9 +1464,10 @@ QWidget *HeadWindow::build_setup()
 		};
 		mk("Left / right", cal_dir_pan, "Flip left / right", "/set?invp=1", "Left / right flipped");
 		mk("Up / down", cal_dir_tilt, "Flip up / down", "/set?invt=1", "Up / down flipped");
-		c->body->addWidget(label("Flip one when pushing the stick right (or up) moves the camera the other way. "
-					 "This turns round the stick here, on the head's page and OBS's moves.",
-					 c, "dim"));
+		c->body->addWidget(
+			label("Flip one when pushing the stick right (or up) moves the camera the other way. "
+			      "This turns round the stick here, on the head's page and OBS's moves.",
+			      c, "dim"));
 		auto *box = new QHBoxLayout();
 		box->addWidget(label("Joystick box only", c, nullptr, false));
 		box->addStretch(1);
@@ -1478,7 +1487,8 @@ QWidget *HeadWindow::build_setup()
 		fv->addWidget(head_only(c));
 	}
 	{
-		auto *c = new Card("Travel limits", fine_body, "aim with the stick on the Control page, then set the end");
+		auto *c = new Card("Travel limits", fine_body,
+				   "aim with the stick on the Control page, then set the end");
 		auto *r = new QHBoxLayout();
 		r->setSpacing(24);
 		for (int a = 0; a < 2; a++) {
@@ -1553,9 +1563,10 @@ QWidget *HeadWindow::build_setup()
 		auto *measure = button("Measure them for me", c);
 		c->body->addWidget(hbox(c, {gear_p, gear_t, save, nullptr}));
 		c->body->addWidget(hbox(c, {measure, nullptr}));
-		gear_line = label("The guided setup measures them: the head turns the camera by itself and you say when "
-				  "it has turned a known angle.",
-				  c, "dim");
+		gear_line =
+			label("The guided setup measures them: the head turns the camera by itself and you say when "
+			      "it has turned a known angle.",
+			      c, "dim");
 		c->body->addWidget(gear_line);
 		QObject::connect(save, &QPushButton::clicked, [this]() {
 			char b[64];
@@ -1579,10 +1590,11 @@ QWidget *HeadWindow::build_setup()
 	{
 		auto *c = new Card("Centre", fine_body);
 		auto *r = new QHBoxLayout();
-		r->addWidget(label("Make where the camera points now \xe2\x80\x9cstraight ahead\xe2\x80\x9d. Limits and "
-				   "presets keep their real places.",
-				   c, "dim"),
-			     1);
+		r->addWidget(
+			label("Make where the camera points now \xe2\x80\x9cstraight ahead\xe2\x80\x9d. Limits and "
+			      "presets keep their real places.",
+			      c, "dim"),
+			1);
 		auto *b = button("Set centre here", c);
 		r->addWidget(b);
 		c->body->addLayout(r);
@@ -1598,8 +1610,9 @@ QWidget *HeadWindow::build_setup()
 	}
 	{
 		auto *c = new Card("Older tracker only", fine_body, "OBS plugin builds before the X70 tracking");
-		sl_tsc = new ValueSlider("Tracking speed", "The older tracker's speed, as the head's tuning page has it.",
-					 0.05, 1.0, 0.05, c);
+		sl_tsc = new ValueSlider("Tracking speed",
+					 "The older tracker's speed, as the head's tuning page has it.", 0.05, 1.0,
+					 0.05, c);
 		sl_tramp = new ValueSlider("Tracking smoothness", "", 0.2, 2.0, 0.1, c);
 		sl_tsc->words = [](double x) { return QString("%1 \xc3\x97").arg(x, 0, 'f', 2); };
 		sl_tramp->words = [](double x) { return QString("%1 s").arg(x, 0, 'f', 1); };
@@ -1647,7 +1660,12 @@ void HeadWindow::refresh_tracking_cal()
 	cal_go->setText(busy ? QString("Calibrating... %1%").arg(std::max(0, pr))
 			     : (line.empty() ? "Calibrate now" : "Calibrate again"));
 	set_prop(cal_go, "kind", line.empty() && !busy ? QVariant("primary") : QVariant());
-	cal_card->set_note(busy ? "measuring" : line.empty() ? "not measured yet" : "measured", busy ? 2 : line.empty() ? 2 : 1);
+	cal_card->set_note(busy           ? "measuring"
+			   : line.empty() ? "not measured yet"
+					  : "measured",
+			   busy           ? 2
+			   : line.empty() ? 2
+					  : 1);
 	cal_card->show();
 }
 
@@ -2444,7 +2462,9 @@ void HeadWindow::refresh_software()
 	const double now = clock_s();
 	fw_head->set(s.fw ? QString("build %1").arg(s.fw) : "-",
 		     s.update_available() ? 2 : (s.lat > 0 && s.fw >= s.lat ? 1 : 0));
-	fw_box->set(!s.online ? QString("-") : s.jon ? QString("build %1").arg(s.jfw) : QString("not switched on"),
+	fw_box->set(!s.online ? QString("-")
+		    : s.jon   ? QString("build %1").arg(s.jfw)
+			      : QString("not switched on"),
 		    s.jon && s.lat > 0 ? (s.jfw >= s.lat ? 1 : 2) : 0);
 	fw_new->set(s.chk ? "asking GitHub..." : (s.lat > 0 ? QString("build %1").arg(s.lat) : "not checked yet"));
 	fw_check->setEnabled(!s.chk && !uw.active);
@@ -2612,16 +2632,18 @@ QWidget *HeadWindow::build_system()
 		};
 		field(0, "Wi-Fi name", wf_s, false, "leave empty to keep the one saved");
 		field(1, "Wi-Fi password", wf_p, true, "leave empty to keep the one saved");
-		wf_second = new QCheckBox("Change the second network (for example the church, when the first is home)", c);
+		wf_second =
+			new QCheckBox("Change the second network (for example the church, when the first is home)", c);
 		g->addWidget(wf_second, 2, 0, 1, 2);
 		field(3, "Wi-Fi name 2", wf_s2, false, "empty = forget the second network");
 		field(4, "Wi-Fi password 2", wf_p2, true, "leave empty to keep the one saved");
 		field(5, "Device password", wf_d, true, "8 characters or more; empty keeps it");
 		g->setColumnStretch(1, 1);
 		c->body->addLayout(g);
-		wf_note = label("The device password protects the head's own X70-Head Wi-Fi and manual updates. The head "
-				"restarts after saving and joins whichever saved network is in range.",
-				c, "dim");
+		wf_note =
+			label("The device password protects the head's own X70-Head Wi-Fi and manual updates. The head "
+			      "restarts after saving and joins whichever saved network is in range.",
+			      c, "dim");
 		c->body->addWidget(wf_note);
 		wf_save = button("Save and restart the head", c, "primary");
 		c->body->addWidget(wf_save, 0, Qt::AlignLeft);
@@ -2666,12 +2688,13 @@ QWidget *HeadWindow::build_system()
 		copy->setToolTip("Both, with the head's build and address, ready to paste into a message.");
 		dv->addWidget(copy, 0, Qt::AlignLeft);
 		QObject::connect(copy, &QPushButton::clicked, [this, copy]() {
-			QString r = QString("X70 head at %1, build %2, joystick box %3\n\n== Recent events ==\n%4\n\n== Why it "
-					    "moves (or not) ==\n%5\n")
-					    .arg(qs(addr))
-					    .arg(s.fw)
-					    .arg(s.jon ? QString("build %1").arg(s.jfw) : QString("not seen"))
-					    .arg(log_text->toPlainText(), diag_text->toPlainText());
+			QString r =
+				QString("X70 head at %1, build %2, joystick box %3\n\n== Recent events ==\n%4\n\n== Why it "
+					"moves (or not) ==\n%5\n")
+					.arg(qs(addr))
+					.arg(s.fw)
+					.arg(s.jon ? QString("build %1").arg(s.jfw) : QString("not seen"))
+					.arg(log_text->toPlainText(), diag_text->toPlainText());
 			QApplication::clipboard()->setText(r);
 			copy->setText("Copied");
 			QTimer::singleShot(1500, copy, [copy]() { copy->setText("Copy the report"); });
@@ -2695,7 +2718,7 @@ void HeadWindow::refresh_system()
 		}
 		const auto &c = hc[i];
 		const int go = c.go;
-		static const char *where[h::pg_count] = {"Control", "Control", "Setup", "Setup", "Setup",
+		static const char *where[h::pg_count] = {"Control", "Control", "Setup",  "Setup", "Setup",
 							 "Updates", "Wi-Fi",   "Report", "Motors"};
 		health_rows[i]->set(c.lvl, qs(c.text), qs(c.hint), go >= 0 && c.lvl > 1 ? where[go] : QString());
 		health_rows[i]->go = [this, go]() { show_page(go); };
@@ -2726,14 +2749,19 @@ void HeadWindow::refresh_system()
 	ov_driver->set(src[std::clamp(s.src, 0, 3)], s.src == 3 ? 2 : 0);
 
 	const bool up = s.valid && s.online;
-	nw_addr->set(s.ip.empty() ? "-" : (s.ip == addr ? qs(s.ip) : QString("%1  (reached at %2)").arg(qs(s.ip), qs(addr))));
-	nw_wifi->set(up ? QString("%1 dBm, %2").arg(s.rssi).arg(s.wifi_words()) : QString("-"), up && s.rssi < -70 ? 2 : 0);
-	nw_box->set(!up ? QString("-") : s.jon ? QString("%1, build %2").arg(qs(s.jip)).arg(s.jfw) : QString("not seen"));
+	nw_addr->set(s.ip.empty() ? "-"
+				  : (s.ip == addr ? qs(s.ip) : QString("%1  (reached at %2)").arg(qs(s.ip), qs(addr))));
+	nw_wifi->set(up ? QString("%1 dBm, %2").arg(s.rssi).arg(s.wifi_words()) : QString("-"),
+		     up && s.rssi < -70 ? 2 : 0);
+	nw_box->set(!up     ? QString("-")
+		    : s.jon ? QString("%1, build %2").arg(qs(s.jip)).arg(s.jfw)
+			    : QString("not seen"));
 	nw_up->set(up ? qs(h::uptime_words(s.up)) : QString("-"));
 	nw_mem->set(QString("%1 KB (largest piece %2 KB)").arg(s.heap).arg(s.blk), up && s.blk < 30 ? 2 : 0);
 	if (s.dpw) {
 		wf_pass_note->setText("The device password is still the default, which is published on the internet. "
-				      "Set your own under \xe2\x80\x9c" "Change the Wi-Fi or the device password\xe2\x80\x9d.");
+				      "Set your own under \xe2\x80\x9c"
+				      "Change the Wi-Fi or the device password\xe2\x80\x9d.");
 		wf_pass_note->show();
 	} else {
 		wf_pass_note->hide();
@@ -2858,12 +2886,14 @@ void HeadWindow::tick()
 		std::string t = lk->text("/log", &tg);
 		if (tg != log_gen || log_text->toPlainText().isEmpty()) {
 			log_gen = tg;
-			log_text->setPlainText(tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
+			log_text->setPlainText(
+				tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
 		}
 		t = lk->text("/diag", &tg);
 		if (tg != diag_gen || diag_text->toPlainText().isEmpty()) {
 			diag_gen = tg;
-			diag_text->setPlainText(tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
+			diag_text->setPlainText(
+				tg ? qs(t) : QString(s.online ? "Asking the head..." : "The head is not answering."));
 		}
 	}
 	if (page == np_updates)

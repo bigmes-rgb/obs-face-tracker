@@ -803,7 +803,8 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			head_seen_at(filter, address);
 		std::string found, how;
 		if (head->finder.take(found, how) && filter) {
-			blog(LOG_INFO, "[X70] the head was not answering at '%s'; found it at %s (%s), the filter now uses it",
+			blog(LOG_INFO,
+			     "[X70] the head was not answering at '%s'; found it at %s (%s), the filter now uses it",
 			     address.c_str(), found.c_str(), how.c_str());
 			OBSDataAutoRelease d = obs_data_create();
 			obs_data_set_string(d, "ptz.visca-over-tcp.address", found.c_str());
@@ -819,7 +820,8 @@ void FTDock::updateHead(const std::string &address, int reversed)
 		else if (!there && replaceable && head->finder.failed() > 0 && head->finder.next_in(now) > 0.0)
 			finding = QString("not found on the network; looking again in %1")
 					  .arg(head->finder.next_in(now) >= 90.0
-						       ? QString("%1 min").arg((int)(head->finder.next_in(now) / 60.0 + 0.5))
+						       ? QString("%1 min").arg(
+								 (int)(head->finder.next_in(now) / 60.0 + 0.5))
 						       : QString("%1 s").arg((int)head->finder.next_in(now)));
 		if (address == window_head || window_head.empty()) { // for the X70 Head window, as a sentence
 			std::string f = finding.toStdString();

@@ -169,8 +169,11 @@ jobs:
         with:
           path: build
           key: win-build-obs${{ matrix.obs }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/ncnn.cmake') }}-${{ github.sha }}
+          # When CMakeLists.txt changes (a source file added), the newest older build folder is used: CMake then
+          # rebuilds only what changed, not ncnn and dlib (11 min).
           restore-keys: |
             win-build-obs${{ matrix.obs }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake/ncnn.cmake') }}-
+            win-build-obs${{ matrix.obs }}-${{ matrix.arch }}-
 
       - name: Build plugin
         run: |

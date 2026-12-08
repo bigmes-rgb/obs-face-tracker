@@ -228,7 +228,9 @@ jobs:
   x70_release:
     # This fork only: publish the Windows installer of the low-cpu branch as a release, so there is one short download
     # link. The tracking core file (x70-brain-*) is what "Update tracking now" in a running plugin downloads.
-    # The Mac build was dropped in December 2026 (it often waited 15 min for a Mac machine); x70-95 has the last one.
+    # The Mac build was dropped in December 2026 (it often waited 15 min for a Mac machine).
+    # Only the newest release is kept: once this one is published, the older x70-* releases are deleted (their git
+    # tags stay, so any build can be made again from its tag).
     if: ${{ github.repository == 'bigmes-rgb/obs-face-tracker' && github.event_name == 'pull_request' && github.head_ref == 'low-cpu' }}
     needs: [windows_build]
     runs-on: ubuntu-latest
@@ -252,7 +254,7 @@ jobs:
 
           **Install on Windows:** close OBS, run `FaceTracker-X70-for-OBS-33.exe`, reopen OBS. Windows may warn about an unknown publisher (More info, then Run anyway).
 
-          **Mac:** no longer built. The last Mac installer is in release x70-95.
+          **Mac:** no longer built.
 
           **Update while OBS runs:** in the Face Tracker dock, press **Update tracking now**. It fetches the newest tracking from here (the `x70-brain-*` files, checked against GitHub's checksums) and switches to it without stopping the stream; tracking pauses for a moment and picks the presenter up again. Only the tracking itself is updated this way; when a release says it needs the full installer, install it as above.
 
@@ -283,3 +285,22 @@ jobs:
               --notes-file notes.md --latest \
               "${files[@]}"
           fi
+
+      - name: 'Delete the older releases (only the newest is kept; their tags stay)'
+        run: |
+          tag="x70-${{ github.run_number }}"
+          # only once this build's release is really there
+          gh release view "$tag" --repo ${{ github.repository }} > /dev/null
+          for page in 1 2 3 4 5; do
+            gh api "repos/${{ github.repository }}/releases?per_page=100&page=$page" --jq '.[].tag_name'
+          done | sort -u | while read -r old; do
+            case "$old" in
+              "$tag") ;;
+              x70-*)
+                if gh release delete "$old" --repo ${{ github.repository }} --yes; then
+                  echo "deleted the release $old (its tag stays)"
+                else
+                  echo "::warning::could not delete the release $old"
+                fi ;;
+            esac
+          done

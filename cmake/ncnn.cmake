@@ -20,6 +20,10 @@ FetchContent_Declare(ncnn
 	GIT_TAG 20250503
 	GIT_SHALLOW TRUE
 )
+# ncnn stamps its version with today's date unless NCNN_VERSION is set, and writes it into platform.h, which every
+# ncnn file includes: so each new day rebuilt the whole of ncnn (about 10 min in CI) even with the build folder
+# cached. Its release date instead keeps the version, and the build, the same from day to day.
+set(NCNN_VERSION 20250503)
 set(_x70_saved_build_shared ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
 FetchContent_MakeAvailable(ncnn)

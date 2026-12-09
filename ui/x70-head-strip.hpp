@@ -25,7 +25,7 @@ class X70HeadStrip : public QFrame {
 public:
 	std::function<void(int)> open;   // the X70 Head window, at this page (x70head::page)
 	std::function<void(int)> preset; // go to preset n (0-5)
-	std::function<void(int)> flip;   // turn round this axis on the head (0 pan, 1 tilt)
+	std::function<bool(int)> flip; // turn round this axis on the head (0 pan, 1 tilt); false: not done (asked first)
 
 	explicit X70HeadStrip(QWidget *parent = nullptr) : QFrame(parent)
 	{
@@ -109,10 +109,12 @@ public:
 				return;
 			// the head toggles: sent once, and the row waits for the head to say it is flipped (a second
 			// click would turn it back the wrong way)
-			sent_axis = fix_axis;
-			sent_inv = last_inv[fix_axis];
+			const int axis = fix_axis, inv = last_inv[fix_axis];
+			if (!flip(axis)) // OBS is live and the operator said no
+				return;
+			sent_axis = axis;
+			sent_inv = inv;
 			sent_ms = QDateTime::currentMSecsSinceEpoch();
-			flip(fix_axis);
 			fixButton->setEnabled(false);
 			fixButton->setText("Flipping...");
 		});

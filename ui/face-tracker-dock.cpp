@@ -356,6 +356,21 @@ void FTDock::frontendEvent_cb(enum obs_frontend_event event, void *private_data)
 	dock->frontendEvent(event);
 }
 
+// One rule with the X70 Head window (its ask_live): something that shows in the stream is asked first while OBS is
+// live (streaming or recording); otherwise it is done at once. True: go ahead.
+static bool ok_if_live(QWidget *parent, const QString &title, const QString &text, const QString &yes)
+{
+	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active())
+		return true;
+	QMessageBox box(QMessageBox::Question, title, text + "\n\n" + obs_module_text("OBS is live."),
+			QMessageBox::NoButton, parent);
+	QPushButton *go = box.addButton(yes, QMessageBox::AcceptRole);
+	box.addButton(QMessageBox::Cancel);
+	box.setDefaultButton(QMessageBox::Cancel);
+	box.exec();
+	return box.clickedButton() == go;
+}
+
 FTDock::FTDock(QWidget *parent) : QFrame(parent)
 {
 	data = face_tracker_dock_create();
@@ -411,7 +426,14 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		// floated in an empty band (build 74)
 		x70Row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 		mainLayout->addWidget(x70Row);
-		connect(calButton, &QPushButton::clicked, this, [this]() { x70Press("calibrate"); });
+		connect(calButton, &QPushButton::clicked, this, [this]() {
+			// one rule with the X70 Head window: asked first while OBS is live (it shows in the stream)
+			if (ok_if_live(this, obs_module_text("Calibrate while OBS is live?"),
+				       obs_module_text("The camera turns a few degrees and comes back (about 10 s): it "
+						       "shows in the stream."),
+				       obs_module_text("Calibrate now")))
+				x70Press("calibrate");
+		});
 		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
 		x70Row->hide();
 	}
@@ -428,10 +450,18 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	};
 	headStrip->flip = [this](int axis) {
 		if (!head->link)
-			return;
+			return false;
+		if (!ok_if_live(this,
+				obs_module_text(axis ? "Flip tilt while OBS is live?" : "Flip pan while OBS is live?"),
+				obs_module_text(
+					"The head turns it the other way round at once. Do it only if the camera "
+					"really turns the wrong way: if not, it then runs the wrong way on air."),
+				obs_module_text("Flip it")))
+			return false;
 		head->link->cmd(axis ? "/set?invt=1" : "/set?invp=1");
 		blog(LOG_INFO, "X70 dock: %s flipped on the head (the tracker saw it turned the wrong way)",
 		     axis ? "tilt" : "pan");
+		return true;
 	};
 
 	targetSelector = new QComboBox(this);

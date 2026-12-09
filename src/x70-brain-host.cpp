@@ -1,5 +1,6 @@
 #include "x70-brain-host.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <obs-module.h>
@@ -14,6 +15,22 @@ std::mutex reg_mtx;
 const module *cur = nullptr;
 int cur_gen = 0;
 bool scanned = false;
+
+// the 'running-<build>' files (load_build())
+std::mutex mark_mtx;
+std::vector<std::string> marks_written; // by this run: removed at a clean unload
+std::string skipped_note;               // why a downloaded build was not used at start
+
+std::string mark_path(int build)
+{
+	return library_dir() + "/running-" + std::to_string(build);
+}
+
+bool written_by_this_run(const std::string &path)
+{
+	std::lock_guard<std::mutex> lk(mark_mtx);
+	return std::find(marks_written.begin(), marks_written.end(), path) != marks_written.end();
+}
 } // namespace
 
 const module *current()
@@ -140,11 +157,71 @@ void load_newest_installed()
 	for (int b : builds) {
 		if (b <= current()->build)
 			break;
+		if (left_running(b)) {
+			// OBS crashed, or was ended, while this build ran: the plugin's own tracking (from the installer) instead
+			const std::string note =
+				"tracking build " + std::to_string(b) +
+				" was not used at start: OBS did not close cleanly the last time it ran with "
+				"it. The plugin's own tracking (" +
+				builtin()->name + ") is in use; updating the tracking tries build " +
+				std::to_string(b) + " again.";
+			{
+				std::lock_guard<std::mutex> lk(mark_mtx);
+				skipped_note = note;
+			}
+			blog(LOG_WARNING, "[face-tracker] %s (%s is still there)", note.c_str(), mark_path(b).c_str());
+			break;
+		}
 		std::string msg;
-		if (load_library(dir + "/" + library_name(b), msg))
+		if (load_build(b, msg))
 			break;
 		blog(LOG_WARNING, "[face-tracker] tracking build %d not used: %s", b, msg.c_str());
 	}
+}
+
+bool load_build(int build, std::string &message)
+{
+	const std::string mark = mark_path(build);
+	const bool there = os_file_exists(mark.c_str());
+	// before the build is loaded: if it brings OBS down, from here on, the file stays
+	if (FILE *f = os_fopen(mark.c_str(), "w")) {
+		fprintf(f,
+			"Tracking build %d is in use. This file goes when OBS closes cleanly; if it is still here at the "
+			"next start, that start uses the plugin's own tracking.\n",
+			build);
+		fclose(f);
+	} else {
+		blog(LOG_WARNING, "[face-tracker] tracking: %s could not be written", mark.c_str());
+	}
+	if (!load_library(library_dir() + "/" + library_name(build), message)) {
+		if (!there)
+			os_unlink(mark.c_str());
+		return false;
+	}
+	std::lock_guard<std::mutex> lk(mark_mtx);
+	if (std::find(marks_written.begin(), marks_written.end(), mark) == marks_written.end())
+		marks_written.push_back(mark);
+	return true;
+}
+
+bool left_running(int build)
+{
+	const std::string mark = mark_path(build);
+	return os_file_exists(mark.c_str()) && !written_by_this_run(mark);
+}
+
+std::string start_note()
+{
+	std::lock_guard<std::mutex> lk(mark_mtx);
+	return skipped_note;
+}
+
+void clean_exit()
+{
+	std::lock_guard<std::mutex> lk(mark_mtx);
+	for (const auto &m : marks_written)
+		os_unlink(m.c_str());
+	marks_written.clear();
 }
 
 // ---------------- the presenter handle
@@ -316,7 +393,10 @@ void v2_handle::handed_over()
 	// the new tracking's event log starts with what it is, and carries on the recording's subtitles
 	const double now = last_now;
 	const module *m = h.brain();
-	h.inst->note(now, 5, "tracking-update", (std::string("tracking switched to ") + (m ? m->name : "?")).c_str());
+	h.inst->note(now, 5, "tracking-update",
+		     (std::string("tracking switched to ") + (m ? m->name : "?") + "; the plugin itself is " +
+		      builtin()->name)
+			     .c_str());
 	recording_s r;
 	{
 		std::lock_guard<std::mutex> lk(rec_mtx);
@@ -471,3 +551,9 @@ std::string v2_handle::calibration_text() const
 }
 
 } // namespace x70brain
+
+// obs_module_unload, last: OBS is closing cleanly
+extern "C" void x70_brain_clean_exit(void)
+{
+	x70brain::clean_exit();
+}

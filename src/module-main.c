@@ -20,9 +20,14 @@ const char *obs_module_name(void)
 	return obs_module_text("Module.Name");
 }
 
+int x70_plugin_build(void);
+
 bool obs_module_load(void)
 {
 	blog(LOG_INFO, "registering face_tracker_filter_info (version %s)", PLUGIN_VERSION);
+	// the release's build number (x70-<build>): the camera link, the detector, the dock and the windows are this
+	// build until the next installer, whatever tracking build "Update tracking now" brings
+	blog(LOG_INFO, "[face-tracker] plugin build %d", x70_plugin_build());
 
 #if LIBOBS_API_VER < MAKE_SEMANTIC_VERSION(31, 0, 0)
 	config_t *cfg = obs_frontend_get_global_config();
@@ -61,6 +66,7 @@ bool obs_module_load(void)
 }
 
 void x70_update_shutdown(void);
+void x70_brain_clean_exit(void);
 #ifdef WITH_DOCK
 void x70_head_links_shutdown(void);
 #endif
@@ -72,4 +78,6 @@ void obs_module_unload()
 	ft_docks_release();
 	x70_head_links_shutdown();
 #endif // WITH_DOCK
+	// last: OBS closed cleanly, so a downloaded tracking build in use is taken again at the next start
+	x70_brain_clean_exit();
 }

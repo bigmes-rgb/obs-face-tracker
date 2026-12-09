@@ -152,6 +152,19 @@ jobs:
           grep -q "tracking: build 102 is now in use" start.log
           grep -q "tracking build 102" sessions-brain-start/*.csv
           echo "at start the newest downloaded tracking (build 102) was taken"
+          # that run never unloaded the plugin, as when OBS crashes or is ended from Task Manager: its running-102 is
+          # still there, so the next start uses the plugin's own tracking (build 100) and says why
+          test -f brains/running-102
+          X70_V2_LOG=1 X70_BRAIN_DIR=$PWD/brains ./test-x70-brain sessions-brain-crashed > crashed.log
+          grep -q "tracking build 102 was not used at start: OBS did not close cleanly" crashed.log
+          if grep -q "is now in use" crashed.log; then echo "a downloaded tracking was used all the same"; exit 1; fi
+          grep -q "tracking build 100" sessions-brain-crashed/*.csv
+          echo "after a start that did not close cleanly, the plugin's own tracking (build 100) was taken"
+          # the update path with a stand-in curl answering as GitHub: the status line (plugin build and tracking
+          # build), check only while OBS is live, no switch by itself to a build OBS did not close cleanly with, the
+          # switch a person asks for, a clean unload, a bad checksum, and curl's limits for a stalled transfer
+          g++ -O2 -std=c++17 -rdynamic -Wall -Wextra -Werror -DX70_BUILD=100 -DX70_UPDATE_REPO='"example/obs-face-tracker"' $INC tests/test-x70-update.cpp tests/obs-stubs-v2.cpp tests/obs-stubs-brain.cpp tests/obs-stubs-update.cpp src/x70-update.cpp src/sha256.cpp src/x70-brain-host.cpp src/x70-brain-core.cpp $CORE src/ptz-backend.cpp -ldl -lpthread -o test-x70-update
+          ./test-x70-update $PWD/update-work $PWD/x70-brain-102.so
       - name: The head's phone pages say exactly what the plugin says (every tracker status)
         run: |
           # the x70-head branch of the same name when there is one (a pair of pull requests), else its main

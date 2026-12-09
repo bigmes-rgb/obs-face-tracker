@@ -208,8 +208,8 @@ int main(int argc, char **argv)
 		wait_done();
 		check(x70brain::current() == x70brain::builtin(), "the tracking is not switched",
 		      x70brain::current()->name);
-		check(x70update::available() == 102, "build 102 is offered (the button: Update tracking)",
-		      std::to_string(x70update::available()));
+		check(x70update::available() == 102 && !x70update::available_not_closed_cleanly(),
+		      "build 102 is offered (the button: Update tracking)", std::to_string(x70update::available()));
 		check(!exists(d + "/" + lib_name(102)), "nothing was downloaded", "");
 		const std::string line = x70update::status_line();
 		check(has(line, "tracking build 102 is available") &&
@@ -219,6 +219,22 @@ int main(int argc, char **argv)
 		check(has(calls, "--connect-timeout 10 --speed-limit 1000 --speed-time 15") &&
 			      has(calls, "api.github.com"),
 		      "the check's curl ends a stalled transfer", calls.substr(0, calls.find('\n')));
+	});
+
+	run_case("Check for updates while live, after OBS did not close cleanly with build 102", []() {
+		const std::string d = brains("live-check-crashed");
+		write_file(d + "/running-102", "left by a run that did not close\n");
+		x70update::start(x70update::what::check_only);
+		wait_done();
+		check(x70brain::current() == x70brain::builtin(), "the tracking is not switched",
+		      x70brain::current()->name);
+		check(x70update::available() == 102 && x70update::available_not_closed_cleanly(),
+		      "build 102 is offered, marked as the build OBS did not close cleanly with",
+		      std::to_string(x70update::available()));
+		const std::string line = x70update::status_line();
+		check(has(line, "tracking build 102 is available, but OBS did not close cleanly") &&
+			      has(line, "after the service"),
+		      "the status line still says OBS did not close cleanly with it", line);
 	});
 
 	run_case("Check for updates (not live) after OBS did not close cleanly with build 102, then Update tracking",

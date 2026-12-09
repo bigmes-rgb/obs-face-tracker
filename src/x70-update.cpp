@@ -146,6 +146,15 @@ void run(what w)
 		return;
 	}
 	const std::string b = std::to_string(build);
+	const bool not_closed_cleanly = x70brain::left_running(build);
+	if (w == what::check_only && not_closed_cleanly) {
+		// live, and this is the build OBS did not close cleanly with: say so, so nobody tries it on air unawares
+		newer = build;
+		say("tracking build " + b +
+		    " is available, but OBS did not close cleanly the last time it ran with it. It is not switched to "
+		    "while OBS is streaming or recording; best try it again after the service (Update tracking).");
+		return;
+	}
 	if (w == what::check_only) {
 		newer = build;
 		say("tracking build " + b +
@@ -153,7 +162,7 @@ void run(what w)
 		    "switch now (tracking pauses for a moment).");
 		return;
 	}
-	if (w == what::switch_newer && x70brain::left_running(build)) {
+	if (w == what::switch_newer && not_closed_cleanly) {
 		newer = build;
 		say("tracking build " + b +
 		    " is available, but OBS did not close cleanly the last time it ran with it, so it is not switched to "
@@ -220,6 +229,12 @@ int available()
 {
 	const int b = newer;
 	return b > x70brain::current()->build ? b : 0;
+}
+
+bool available_not_closed_cleanly()
+{
+	const int b = available();
+	return b > 0 && x70brain::left_running(b);
 }
 
 std::string status_line()

@@ -898,11 +898,11 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			      : tracking_new ? QString(obs_module_text("Update tracking"))
 					     : QString(obs_module_text("Check for updates")));
 	updateButton->setToolTip(wrapped_tip(
-		head_new
-			? obs_module_text(
-				  "Updates the tracking (OBS keeps running; while it streams or records, only after a "
-				  "question), then the X70 head and the joystick box (the camera cannot move for about "
-				  "a minute while the head restarts). The X70 Head window shows each step.")
+		head_new ? obs_module_text(
+				   "Updates the tracking (OBS keeps running; while it streams or records, it only says "
+				   "which tracking build is there), then the X70 head and the joystick box (the camera "
+				   "cannot move for about a minute while the head restarts). The X70 Head window shows "
+				   "each step.")
 		: tracking_new
 			? obs_module_text("Switches to the newer tracking build now: tracking pauses for a moment and "
 					  "picks the presenter up again. While OBS streams or records, it asks first.")
@@ -929,7 +929,17 @@ void FTDock::updateAll()
 	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
 	if (const int tracking_new = x70update::available()) {
 		bool go = true;
-		if (live)
+		if (live && x70update::available_not_closed_cleanly())
+			// the build OBS did not close cleanly with last time: on air, the safe answer is the default
+			go = QMessageBox::question(
+				     this, obs_module_text("Switch the tracking now?"),
+				     QString(obs_module_text(
+						     "OBS is live, and OBS did not close cleanly the last time it ran with "
+						     "tracking build %1. Switching to it now could stop OBS during the "
+						     "service; best try it after the service.\n\nSwitch now anyway?"))
+					     .arg(tracking_new),
+				     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+		else if (live)
 			go = QMessageBox::question(
 				     this, obs_module_text("Switch the tracking now?"),
 				     QString(obs_module_text(

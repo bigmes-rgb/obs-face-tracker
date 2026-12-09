@@ -25,6 +25,9 @@ void start(what w);
 bool busy();
 // The newer tracking build the last check found and did not switch to (0: none).
 int available();
+// That build is one OBS did not close cleanly with the last time it ran (x70brain::left_running()): the question
+// before switching to it says so.
+bool available_not_closed_cleanly();
 // One line for the dock and the X70 Head window: the plugin's own build and the tracking build in use, then what the
 // last check found ("Plugin build 100 · tracking build 102 (downloaded): ...").
 std::string status_line();

@@ -1943,10 +1943,10 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_t *psl = obs_properties_add_bool(
 			pp, "x70_session_log",
 			obs_module_text("Keep a session log (every tick, for scoring a whole service)"));
-		set_help(psl,
-			 obs_module_text("Ten rows a second while OBS runs with the X70 head, in \"X70 tracking "
-					 "recordings\\sessions\". The newest 40 are kept. tools/score_recording.py "
-					 "gives the tracking numbers for a whole service from it."));
+		set_help(psl, obs_module_text("Thirty rows a second (about 30 MB an hour) while OBS runs with the X70 "
+					      "head, in \"X70 tracking recordings\\sessions\". The newest 40 are kept. "
+					      "tools/score_recording.py gives the tracking numbers for a whole service "
+					      "from it."));
 		obs_property_t *pda = obs_properties_add_bool(
 			pp, "debug_always_show",
 			obs_module_text("Also draw them while this camera is on air (they WILL show in the stream and "

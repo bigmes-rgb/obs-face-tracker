@@ -107,7 +107,8 @@ static int slow_connect_test(int head_port)
 int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
-	const char *mode = argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect
+	const char *mode =
+		argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost
 	if (strcmp(mode, "slow-connect") == 0)
 		return slow_connect_test(port);
 	obs_data_t *d = obs_data_create();
@@ -120,6 +121,20 @@ int main(int argc, char **argv)
 	while (now_s() - t_start < 4.0 && link->protocol() == 0)
 		os_sleep_ms(20);
 	printf("== camera link against the pretend head (%s)\n", mode);
+	if (strcmp(mode, "proto-lost") == 0) {
+		// The answers to the protocol question are lost on the first connection (pretend-head --no-proto-first; a
+		// slow Wi-Fi spell). Before, the head was taken for an older one for the whole connection: the older law
+		// drove, with its 3 s stop timer and no session log. The link must ask again and come up on protocol 2.
+		const double w0 = now_s();
+		while (now_s() - w0 < 10.0 && !(link->protocol() == 2 && link->link_up()))
+			os_sleep_ms(20);
+		check(link->protocol() == 2 && link->link_up(), "protocol answer lost at first: protocol 2 again (s)",
+		      now_s() - t_start, "< 10");
+		link->release();
+		os_sleep_ms(200);
+		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+		return failures;
+	}
 	if (strcmp(mode, "legacy") == 0) {
 		check(link->protocol() == 1, "an older X70 head: protocol 1 (exact-speed command)", link->protocol(),
 		      "1");

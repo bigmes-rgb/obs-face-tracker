@@ -350,16 +350,22 @@ void libvisca_thread::thread_connect()
 	// An X70 head with protocol 2 (firmware of Dec 2026 on) answers the protocol question with 2: degrees per second, its own S-curve, and angle
 	// reports. Older heads do not know the question and keep the exact-speed command.
 	long pr = 0;
+	bool proto_lost = false;
 	if (fine_ok) {
 		int v = -1;
 		for (int i = 0; i < 3 && v < 0; i++)
 			v = ask_protocol();
+		// No answer at all is not "an older head" (that one answers that it does not know the question): the
+		// answers were lost on a slow Wi-Fi spell. Taking it for an older head kept the camera on the older law, with
+		// its 3 s stop timer and no session log, until the next reconnect, which a healthy link never makes.
+		proto_lost = v < 0;
 		pr = v >= 2 ? 2 : 1;
 	}
 	os_atomic_set_long(&proto, pr);
 	// up only now, with the protocol known: otherwise the tracker could take a head that is back for an older one
-	// for a moment after a reconnect
-	os_atomic_set_long(&link_state, answered ? 1 : 0);
+	// for a moment after a reconnect. With the protocol answer lost, the link stays down and connects again in 2 s
+	// (and link_answers() does not put an X70 head without protocol 2 up), so the question is asked again.
+	os_atomic_set_long(&link_state, answered && !proto_lost ? 1 : 0);
 	os_atomic_set_bool(&prof_changed, true);
 	clock_offsets.clear();
 	if (connected_once) {
@@ -372,7 +378,9 @@ void libvisca_thread::thread_connect()
 	     pr >= 2   ? "X70 head, protocol 2 (degrees per second, angle reports)"
 	     : fine_ok ? "X70 head, fine speed control"
 		       : "standard speed steps",
-	     answered ? "" : " (no answer to the version question; kept what this address was before)");
+	     !answered    ? " (no answer to the version question; kept what this address was before)"
+	     : proto_lost ? " (no answer to the protocol question: asking again in 2 s)"
+			  : "");
 	debug("libvisca_thread::thread_connect exiting successfully");
 }
 

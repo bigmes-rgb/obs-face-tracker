@@ -765,7 +765,7 @@ static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
 	if (!dev->link_up())
 		return "Calibrate did not start: OBS cannot reach the head. Check its power and Wi-Fi.";
 	if (dev->protocol() < 2)
-		return "Calibrate did not start: the head runs older software. On the head's page: System, Update both now.";
+		return "Calibrate did not start: the head runs older software. On the head's page: System, Update both.";
 	if (s->ftm->detector_engine != face_tracker_manager::engine_person)
 		return "Calibrate did not start: set the detector to follow people (Person) in this filter.";
 	if (s->known_width == 0)

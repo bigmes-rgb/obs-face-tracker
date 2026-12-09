@@ -701,7 +701,7 @@ Everything on the head's own phone page is now in OBS too, so nothing about the 
 
 ## Install and first use
 
-1. **Head and joystick box.** Merge the `x70-head` pull request into `main`. GitHub builds and publishes the release. On the head's page, open System and tap Update both now.
+1. **Head and joystick box.** Merge the `x70-head` pull request into `main`. GitHub builds and publishes the release. On the head's page, open System and tap Update both.
 2. **Plugin.** Merge the `obs-face-tracker` pull request into `low-cpu`. Pull request #1 then builds the Windows installer, "Face Tracker for the X70 head (build N)". Install it.
 3. **OBS.** Set OBS to 30 fps (Settings, Video). The new path does not depend on the frame rate.
 4. **Let it calibrate itself.** Put the X70 on air with the stage behind the speaker in view. Move the camera with the joystick a few degrees one way, stop, then back the other way, slowly. The filter's status line then reads "tracking in degrees" with the picture width, delay and gear play. Or press Calibrate now (filter window or phone page): the camera moves a few degrees and comes back in about 10 seconds.

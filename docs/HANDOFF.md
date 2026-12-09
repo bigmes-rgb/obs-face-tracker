@@ -340,7 +340,7 @@ Both repositories build on GitHub Actions. The owner installs numbered builds hi
 | --- | --- | --- |
 | Repository | `bigmes-rgb/x70-head`, branch `main` | `bigmes-rgb/obs-face-tracker`, branch `low-cpu` (PR #1 into `main`) |
 | Build | Arduino CLI on Actions; build number stamped into `FW_BUILD` | Windows (OBS 33) about 8 minutes, Linux; macOS skipped |
-| Release | GitHub release + Pages site `bigmes-rgb.github.io/x70-head` with `version.txt`; the head offers "Update both now" | One asset `FaceTracker-X70-for-OBS-33.exe`, named "Face Tracker for the X70 head (build N)"; failed runs still use up a number |
+| Release | GitHub release + Pages site `bigmes-rgb.github.io/x70-head` with `version.txt`; the head offers "Update both" | One asset `FaceTracker-X70-for-OBS-33.exe`, named "Face Tracker for the X70 head (build N)"; failed runs still use up a number |
 | Checks | Compile | Clang format check over `src/` and `ui/` (vendored code lives in `third_party/`); Linux treats unused variables as errors; a plugin-load test runs OBS |
 
 **Gotchas learned**

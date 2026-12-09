@@ -325,6 +325,14 @@ bool update_watch::go_now(const status &s, double t)
 {
 	if (!go_pending)
 		return false;
+	if (t > go_by + 30.0) {
+		// asked long ago (the window or dock was hidden meanwhile): never start an update later on its own, perhaps
+		// in the middle of a service
+		go_pending = false;
+		end = 2;
+		why = "Update not started: the head kept moving. Press Update again.";
+		return false;
+	}
 	const bool still = s.valid && s.answering && s.src == 0 && std::fabs(s.vn[0]) < 1e-3 &&
 			   std::fabs(s.vn[1]) < 1e-3;
 	if (!still && t < go_by)

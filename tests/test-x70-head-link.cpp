@@ -184,6 +184,17 @@ int main(int argc, char **argv)
 	check(wait_until([&] { return l->text("/log").find("Wi-Fi saved: Church Hall") != std::string::npos; }, 3),
 	      "the head got the Wi-Fi name exactly");
 
+	{ // an update asked for while the head moved, then left (the window hidden): it never starts later on its own
+		x70head::update_watch late;
+		x70head::status moving = l->get();
+		moving.src = 2;
+		moving.vn[0] = 3.0;
+		late.ask_when_still(100.0);
+		check(!late.go_now(moving, 101.0), "an update waits while the head moves");
+		check(!late.go_now(moving, 100.0 + 3600.0) && late.end == 2 && !late.why.empty(),
+		      "...and is given up (not sent an hour later)", late.why);
+	}
+
 	printf("== updating the head and the joystick box\n");
 	l->cmd("/fw");
 	ok = wait_until([&] { return l->get().lat == 48; }, 3);

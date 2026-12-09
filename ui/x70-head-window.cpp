@@ -470,6 +470,15 @@ protected:
 	{
 		stop_stick();
 		timer->stop(); // nothing to show: the filter list is not looked through five times a second
+		// nothing waits to fire whenever the window is next shown (perhaps mid-service): a "This is centre" or a
+		// head update asked for here is given up, and asked again if wanted
+		zero_pending = false;
+		if (uw.go_pending) {
+			uw.go_pending = false;
+			uw.end = 2;
+			uw.why =
+				"Update not started: the window was closed before the head was still. Press Update again.";
+		}
 		QWidget::hideEvent(e);
 	}
 	void showEvent(QShowEvent *e) override

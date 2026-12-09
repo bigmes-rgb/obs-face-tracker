@@ -731,8 +731,26 @@ void FTDock::updateState()
 // wrong), red needs fixing, grey off.
 void FTDock::updateStatus()
 {
-	if (!statusCard || !isVisible())
+	if (!statusCard)
 		return;
+	if (!isVisible()) {
+		// hidden: no widgets, but the head is still looked for and an update still followed, once a second
+		const double now = now_s();
+		if (now < hidden_next)
+			return;
+		hidden_next = now + 1.0;
+		OBSSource target = get_source();
+		proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+		calldata_t cd;
+		calldata_init(&cd);
+		if (ph && proc_handler_call(ph, "get_x70_status", &cd)) {
+			const char *ha = calldata_string(&cd, "head_address");
+			if (ha) // an older filter does not say
+				serviceHead(ha);
+		}
+		calldata_free(&cd);
+		return;
+	}
 	OBSSource target = get_source();
 	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
 	calldata_t cd;
@@ -795,9 +813,11 @@ void FTDock::updateStatus()
 	updateHead(head_address, (int)reversed);
 }
 
-// The head's line and presets, and the update row at the bottom (tracking, head, joystick box). Four times a second
-// with the status line; the head itself is asked every 5 s (every second while it updates), in the background.
-void FTDock::updateHead(const std::string &address, int reversed)
+// The head's service, without any widget: its link, finding it at a new address, and following an update started
+// here. Runs with the dock's line (four times a second), and once a second while the dock is hidden (tabbed behind
+// another dock, or closed): before, a head on a new address was looked for only while the dock was on screen, and a
+// head update started here was not followed through. Returns what finding it says (empty: nothing).
+QString FTDock::serviceHead(const std::string &address)
 {
 	if (address != head->addr) {
 		head->addr = address;
@@ -861,10 +881,7 @@ void FTDock::updateHead(const std::string &address, int reversed)
 		}
 	}
 
-	if (!head->link && !finding.isEmpty()) {
-		headStrip->show_head(head->st, reversed, QString(), finding);
-		headStrip->show();
-	} else if (head->link) {
+	if (head->link) {
 		window_head = address; // the X70 Head window shows the head this dock shows
 		window_filter = OBSGetWeakRef(get_source());
 		const bool busy = head->up.active && !head->up.finished();
@@ -886,6 +903,21 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			if (head->up.finished() && now - head->up.t0 > 600.0)
 				head->up.active = false;
 		}
+	}
+	return finding;
+}
+
+// The head's line and presets, and the update row at the bottom (tracking, head, joystick box). Four times a second
+// with the status line; the head itself is asked every 5 s (every second while it updates), in the background.
+void FTDock::updateHead(const std::string &address, int reversed)
+{
+	const QString finding = serviceHead(address);
+	const double now = now_s();
+	if (!head->link && !finding.isEmpty()) {
+		headStrip->show_head(head->st, reversed, QString(), finding);
+		headStrip->show();
+	} else if (head->link) {
+		const x70head::status &s = head->st;
 		QString updating;
 		if (head->up.active && head->up.end == 0) {
 			const int st = head->up.stage;

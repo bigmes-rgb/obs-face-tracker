@@ -108,7 +108,9 @@ int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
 	const char *mode =
-		argc > 2 ? argv[2] : "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost
+		argc > 2
+			? argv[2]
+			: "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost / lag-reconnect
 	if (strcmp(mode, "slow-connect") == 0)
 		return slow_connect_test(port);
 	obs_data_t *d = obs_data_create();
@@ -130,6 +132,36 @@ int main(int argc, char **argv)
 			os_sleep_ms(20);
 		check(link->protocol() == 2 && link->link_up(), "protocol answer lost at first: protocol 2 again (s)",
 		      now_s() - t_start, "< 10");
+		link->release();
+		os_sleep_ms(200);
+		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+		return failures;
+	}
+	if (strcmp(mode, "lag-reconnect") == 0) {
+		// Through tests/lag-proxy.py: replies dropped 3-7 s (the link gives up and connects again), then each reply
+		// 0.9 s late 7-13 s. Late replies answer the wrong question (VISCA over TCP has no sequence numbers): the late
+		// camera information was read as the protocol answer, so the protocol-2 head was taken for an older one and
+		// stayed on the older law, green, for the rest of the connection (seen 16 s after the Wi-Fi healed). Driven as
+		// the plugin drives: protocol 2 speeds when it is on protocol 2, the older law's speed otherwise.
+		double back_at = -1.0;
+		bool p2_end = false;
+		while (now_s() - t_start < 22.0) {
+			const double t = now_s() - t_start;
+			if (link->protocol() >= 2)
+				link->set_speed_deg(2.0f, 0.0f);
+			else
+				link->set_pantiltzoom_speed(4.0f, 0.0f, 0.0f);
+			std::vector<ptz_backend::head_report> r;
+			link->take_reports(r);
+			const bool p2 = link->protocol() == 2 && link->link_up();
+			if (t > 13.0 && p2 && back_at < 0.0)
+				back_at = t;
+			p2_end = p2;
+			os_sleep_ms(20);
+		}
+		check(back_at > 0.0 && back_at < 18.0, "after a reconnect into a slow spell: protocol 2 again (s)",
+		      back_at, "< 18 (the spell ends at 13)");
+		check(p2_end, "...and still on protocol 2 at the end", p2_end, "1");
 		link->release();
 		os_sleep_ms(200);
 		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);

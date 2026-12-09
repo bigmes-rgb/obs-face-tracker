@@ -30,6 +30,7 @@ class libvisca_thread : public ptz_backend {
 	volatile long head_st_ms; // when that answer came (milliseconds, wraps; compared as a difference)
 	uint64_t head_ask_ns;
 	std::string x70_at; // address:port where an X70 head answered
+	std::string v2_at;  // address:port where a head said it speaks protocol 2
 	void ask_head_state();
 
 	// ---- protocol 2 (X70 head firmware of Dec 2026 on): degrees per second, S-curve on the head, timestamped angle reports

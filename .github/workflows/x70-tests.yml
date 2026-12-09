@@ -75,6 +75,15 @@ jobs:
             kill $HP || true
             [ $rc -eq 0 ] || exit $rc
           done
+          # lag-reconnect: through tests/lag-proxy.py, replies dropped 3-7 s (the link connects again), then 0.9 s late
+          # 7-13 s: a late reply must not be taken for the protocol answer (the head stayed on the older law, green)
+          port=$((5700 + RANDOM % 150)); pp=$((port + 200))
+          python3 tests/pretend-head.py --port $port --log head-lag.log & HP=$!
+          python3 tests/lag-proxy.py $pp $port --drop 3:4 --lag 7:6:900 --jitter 100 & PP=$!
+          sleep 0.7
+          ./test-x70-link $pp lag-reconnect; rc=$?
+          kill $HP $PP || true
+          [ $rc -eq 0 ] || exit $rc
           # the head received the tracker's status for its phone pages, exactly as sent
           grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
           echo "the status for the phone pages reached the head exactly as sent"

@@ -357,9 +357,15 @@ void libvisca_thread::thread_connect()
 			v = ask_protocol();
 		// No answer at all is not "an older head" (that one answers that it does not know the question): the
 		// answers were lost on a slow Wi-Fi spell. Taking it for an older head kept the camera on the older law, with
-		// its 3 s stop timer and no session log, until the next reconnect, which a healthy link never makes.
+		// its 3 s stop timer and no session log, until the next reconnect, which a healthy link never makes. So the
+		// link stays down and asks again in 2 s, keeping what this address said before (a head that spoke protocol 2
+		// is put back up by its first good exchange).
+		if (v >= 2)
+			v2_at = where;
+		else if (v == 0 && v2_at == where)
+			v2_at.clear();
 		proto_lost = v < 0;
-		pr = v >= 2 ? 2 : 1;
+		pr = v >= 2 || (proto_lost && v2_at == where) ? 2 : 1;
 	}
 	os_atomic_set_long(&proto, pr);
 	// up only now, with the protocol known: otherwise the tracker could take a head that is back for an older one
@@ -518,9 +524,14 @@ int libvisca_thread::ask_protocol()
 	_VISCA_append_byte(&packet, 0x00);
 	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS)
 		return -1;
-	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 4)
-		return 0; // answered, but does not know the question: an older head
-	return iface->ibuf[2] & 15;
+	if (iface->type == VISCA_RESPONSE_ERROR)
+		return 0; // "not supported": an older head
+	// Only the answer's own shape (90 5y 0p FF) counts. VISCA over TCP has no sequence numbers: after a slow spell,
+	// a late reply to an earlier request (the 10-byte camera information, a 3-byte completion) arrives here, and
+	// read as the answer it took a protocol-2 head for an older one for the rest of the connection.
+	if (iface->type == VISCA_RESPONSE_COMPLETED && iface->bytes == 4 && (iface->ibuf[1] & 0xF0) == 0x50)
+		return iface->ibuf[2] & 15;
+	return -1; // a late answer to an earlier request: not this one
 }
 
 static void append_nibbles(VISCAPacket_t *packet, uint32_t v, int halves)

@@ -126,6 +126,8 @@ jobs:
           ./test-x70-v2 sessions-freeze picture-freeze
           # the filter switched off while he walks: held at once, "Tracking is off" sent to the head, back when on
           ./test-x70-v2 sessions-filter-off filter-off
+          # the head not on protocol 2 (an older head, or its answer lost): the session log keeps going and says so
+          ./test-x70-v2 sessions-older-protocol older-protocol
           python3 tools/score_recording.py sessions/*.csv
       - name: Updating the tracking while it runs ("Update tracking now")
         run: |

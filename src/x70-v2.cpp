@@ -453,6 +453,15 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 	}
 	const bool drove = tick_drive(now, second, dev, pt, head_cut, following, paused, extra, save_calibration);
 	update_status(now, dev, pt, paused, extra);
+	// Not on protocol 2 (an older head, or its protocol answer lost on a reconnect): the tracking cannot drive in
+	// degrees, but the session log keeps going (it went blank for 225 s on 6 Dec, exactly when something had gone
+	// wrong). Its protocol and link columns show why.
+	if (dev && protocol < 2) {
+		row.paused = paused;
+		row.head_cut = head_cut;
+		row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
+		session_write(now, extra, (int)pt.state());
+	}
 	srt_tick(now);
 	return drove;
 }

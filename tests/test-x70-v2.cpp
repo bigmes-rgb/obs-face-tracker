@@ -22,6 +22,7 @@
 #include "../src/x70-motion-profile.hpp"
 #include "../src/x70-telemetry.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -85,7 +86,8 @@ public:
 	void set_zoom_speed(int) override {}
 	void recall_preset(int) override {}
 	float get_zoom() override { return 1.0f; }
-	int protocol() override { return 2; }
+	int proto = 2; // 1: an X70 head without protocol 2 (or its protocol answer was lost)
+	int protocol() override { return proto; }
 	int head_state(int) override { return joystick ? 2 : 0; }
 	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
 	void set_tracker_status(const tracker_status &s) override { trk.push_back({now, s.flags}); }
@@ -563,6 +565,68 @@ static int picture_freeze_test(const std::string &dir)
 }
 #endif
 
+#ifndef X70_VIA_BRAIN
+// The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
+// blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
+// 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
+static int older_protocol_test(const std::string &dir)
+{
+	printf("== the head is not on protocol 2 for 10 s: the session log keeps going and says so\n");
+	one_person_rig r(dir);
+	for (double t = 0.0; t < 20.0; t += 0.001) {
+		r.head.proto = t < 10.0 ? 1 : 2;
+		r.step(t, r.head.cam_p, 0.5f, true);
+	}
+	r.finish();
+	int rows = 0, rows_p1 = 0, cols = 0;
+	double prev = -1.0, gap = 0.0, first = -1.0;
+	if (DIR *d = opendir(dir.c_str())) {
+		while (struct dirent *e = readdir(d)) {
+			const std::string nm = e->d_name;
+			if (nm.rfind("session ", 0) != 0 || nm.size() < 12 ||
+			    nm.compare(nm.size() - 11, 11, ".events.csv") == 0 ||
+			    nm.compare(nm.size() - 4, 4, ".csv") != 0)
+				continue;
+			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
+			char line[4096];
+			while (f && fgets(line, sizeof line, f)) {
+				if (line[0] == '#' || !isdigit((unsigned char)line[0]))
+					continue;
+				std::vector<double> v;
+				for (char *q = line; *q;) {
+					v.push_back(strtod(q, nullptr));
+					q = strchr(q, ',');
+					if (!q)
+						break;
+					q++;
+				}
+				cols = (int)v.size();
+				if (cols < 33)
+					continue;
+				if (first < 0.0)
+					first = v[0];
+				if (prev >= 0.0)
+					gap = std::max(gap, v[0] - prev);
+				prev = v[0];
+				rows++;
+				rows_p1 += v[0] < 10.0 && (int)v[32] == 1;
+			}
+			if (f)
+				fclose(f);
+			printf("    %s/%s\n", dir.c_str(), nm.c_str());
+		}
+		closedir(d);
+	}
+	check(cols == 61, "columns", cols, "61");
+	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
+	check(rows_p1 > 270, "rows while on protocol 1 (30 a second for 10 s)", rows_p1, "> 270");
+	check(gap < 0.2, "no hole in the log (longest gap, s)", gap, "< 0.2");
+	check(rows > 570, "rows in all (20 s)", rows, "> 570");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	const std::string dir = argc > 1 ? argv[1] : "x70-v2-test-sessions";
@@ -575,6 +639,8 @@ int main(int argc, char **argv)
 		return picture_freeze_test(dir);
 	if (argc > 2 && strcmp(argv[2], "filter-off") == 0)
 		return filter_off_test(dir);
+	if (argc > 2 && strcmp(argv[2], "older-protocol") == 0)
+		return older_protocol_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

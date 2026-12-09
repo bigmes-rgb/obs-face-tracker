@@ -486,6 +486,43 @@ static int pan_reversed_test(const std::string &dir)
 	return failures;
 }
 
+// The filter is switched off in OBS while he walks (the dock, the eye icon, the phone page). OBS keeps ticking a
+// disabled filter but sends it no pictures: the camera must hold at once, and "Tracking is off" must reach the head (for
+// the phone pages and the X70 Head window), not only the dock. Switched on again, he is followed again.
+static int filter_off_test(const std::string &dir)
+{
+	printf("== the filter is switched off while he walks: held at once, 'Tracking is off' everywhere; back when on\n");
+	one_person_rig r(dir);
+	const double off_at = 26.5, on_at = 32.0;
+	float v_asked_off = 0.0f;
+	bool off_everywhere = true, seen_off = false, red_off = false;
+	float subj = 0.5f, phys = 0.0f;
+	for (double t = 0.0; t < 45.0; t += 0.001) {
+		subj = 0.5f + (t > 25.0 ? 1.2f * (float)std::min(4.0, t - 25.0) : 0.0f); // walks right 4.8 degrees
+		phys = r.head.cam_p;
+		const bool on = t < off_at || t >= on_at;
+		r.v2.filter_on = on;
+		r.step(t, phys, subj, on);
+		if (!on && t > off_at + 0.1) {
+			v_asked_off = std::max(v_asked_off, std::fabs(r.head.want_p));
+			std::string h;
+			const x70::status st = r.status(h);
+			off_everywhere &= st.id == x70::st_off;
+			red_off |= st.level == x70::status_level::problem;
+			seen_off = true;
+		}
+	}
+	r.finish();
+	check(seen_off && off_everywhere, "'Tracking is off' while it is off (the status sent to the head)",
+	      off_everywhere, "1");
+	check(!red_off, "...never red", red_off, "0");
+	check(v_asked_off == 0.0f, "no pan asked for while it is off (deg/s)", v_asked_off, "0");
+	check(std::fabs(subj - phys) < 2.0f, "switched on again: he is followed again (deg off at the end)",
+	      std::fabs(subj - phys), "< 2");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
 // The capture freezes (a Cam Link stall): no pictures, so no looks; the presenter's state used to stay "on him" and the
 // dock green ("On him, holding steady") while he walked out of the shot. Within 2 s it must be red and say there is no
 // picture, the camera must hold, and when the pictures come back he is followed again.
@@ -536,6 +573,8 @@ int main(int argc, char **argv)
 		return pan_reversed_test(dir);
 	if (argc > 2 && strcmp(argv[2], "picture-freeze") == 0)
 		return picture_freeze_test(dir);
+	if (argc > 2 && strcmp(argv[2], "filter-off") == 0)
+		return filter_off_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

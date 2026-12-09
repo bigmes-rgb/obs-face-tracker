@@ -127,6 +127,9 @@ public:
 	// Telemetry: what a person, OBS or the plugin did (x70-brain.hpp note()). Any thread, but never while holding the
 	// presenter handle's lock.
 	void note(double t, int who, const char *what, const std::string &detail);
+	// Whether the filter is switched on in OBS: the tracking holds while it is off and says "Tracking is off" to every
+	// place (the dock, the X70 Head window, the phone pages). Call on every tick (a newer brain starts as "on").
+	void set_filter_on(bool on);
 	// OBS's recording (what: "recording-start", "-file", "-stop", "-pause", "-resume"; path: the video file): noted,
 	// and kept, so that a newer tracking carries the recording's subtitles on. Any thread (as note()).
 	void recording_note(double t, const char *what, const std::string &path);

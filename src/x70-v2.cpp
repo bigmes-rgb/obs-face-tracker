@@ -462,6 +462,9 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 				const x70v2_extra &extra)
 {
 	x70::status_in in;
+	// switched off in OBS: "Tracking is off" for everyone (the dock, the X70 Head window, the phone pages), not only
+	// the dock (which used to override it by itself while the head kept showing the last live words)
+	in.enabled = filter_on;
 	in.device = dev != nullptr;
 	in.link_up = dev && dev->link_up();
 	in.protocol = protocol;
@@ -779,7 +782,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 			reason = hs;
 	if (reason == 0 && notlive_left > 0.0f)
 		reason = 6;
-	if (reason == 0 && paused)
+	if (reason == 0 && (paused || !filter_on))
 		reason = 7;
 	const bool held = reason != 0;
 	row.hs[0] = h0;
@@ -874,7 +877,7 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 					    "motors off",
 					    "going to a preset",
 					    "the X70 is not on air",
-					    "tracking paused"};
+					    "tracking paused or switched off"};
 		// a person did it (the block switch, the joystick, the motors, a preset, pause), or OBS (off air)
 		const int who = out.held_reason == 6 ? by_obs : by_person;
 		if (out.held_reason)

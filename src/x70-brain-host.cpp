@@ -454,6 +454,14 @@ void v2_handle::get_status(x70::status &st, std::string &headline, std::string &
 	h.inst->v2_get_status(st, headline, detail, calibration);
 }
 
+void v2_handle::set_filter_on(bool on)
+{
+	std::lock_guard<std::mutex> lk(h.mtx);
+	std::string out;
+	h.inst->ext("filter-enabled", on ? "1" : "0",
+		    out); // (an older brain without it: the dock still says it is off)
+}
+
 std::string v2_handle::status_text() const
 {
 	std::lock_guard<std::mutex> lk(h.mtx);

@@ -242,6 +242,27 @@ static void make_device(struct face_tracker_ptz *s, const char *ptz_type, obs_da
 	s->ftm->dev = b->make_device(data);
 }
 
+// The analysis picture's size and the search area have one owner: this, called on every tick and after every settings
+// change, whichever law drives. Before, the settings read (face_tracker_manager::update) set them from older pixel keys
+// and a scale of 2, while tick_filter set them from the picture and "Seats", but only while the older law drove. Each
+// flip of the scale restarted the presenter tracker and dropped a LOCK without a word (6 Dec 2026: a link fallback at
+// 14:07 cost 3 min 45 s of no tracking; a phone-page change at 14:13 dropped it again), and while protocol 2 drove the
+// bottom 300 px were ignored whatever "Seats" said.
+static void x70_analysis_geometry(struct face_tracker_ptz *s)
+{
+	if (s->known_width <= 0 || s->known_height <= 0)
+		return;
+	// The search area is set as a share of the picture, so it means the same at any resolution.
+	s->ftm->detector_crop_l = (int)(s->search_pct[0] * 0.01f * (float)s->known_width);
+	s->ftm->detector_crop_r = (int)(s->search_pct[1] * 0.01f * (float)s->known_width);
+	s->ftm->detector_crop_t = (int)(s->search_pct[2] * 0.01f * (float)s->known_height);
+	s->ftm->detector_crop_b = (int)(s->search_pct[3] * 0.01f * (float)s->known_height);
+	// A whole person is large in the picture: analysing at about 960 pixels wide or less is plenty and saves CPU. (Rounded
+	// up: a 1280-wide capture is analysed at scale 2, as protocol 2 always ran it, not at 1, four times the pixels.)
+	if (s->ftm->detector_engine == face_tracker_manager::engine_person)
+		s->ftm->scale = std::max(1.0f, ceilf((float)s->known_width / 960.0f));
+}
+
 static void ftptz_update(void *data, obs_data_t *settings)
 {
 	auto *s = (struct face_tracker_ptz *)data;
@@ -413,6 +434,8 @@ static void ftptz_update(void *data, obs_data_t *settings)
 			s->ftm->dev->set_config(data);
 		obs_data_release(data);
 	}
+	// last: the settings read above set the scale and the search area from older keys; this is their owner
+	x70_analysis_geometry(s);
 }
 
 static void cb_render_info(void *data, calldata_t *cd);
@@ -2230,17 +2253,6 @@ static void tick_filter(struct face_tracker_ptz *s, float second)
 {
 	const float srwh = sqrtf((float)s->known_width * s->known_height);
 
-	if (s->known_width > 0 && s->known_height > 0) {
-		// The search area is set as a share of the picture, so it means the same at any resolution.
-		s->ftm->detector_crop_l = (int)(s->search_pct[0] * 0.01f * (float)s->known_width);
-		s->ftm->detector_crop_r = (int)(s->search_pct[1] * 0.01f * (float)s->known_width);
-		s->ftm->detector_crop_t = (int)(s->search_pct[2] * 0.01f * (float)s->known_height);
-		s->ftm->detector_crop_b = (int)(s->search_pct[3] * 0.01f * (float)s->known_height);
-		// A whole person is large in the picture: analysing at about 960 pixels wide is plenty and saves CPU.
-		if (s->ftm->detector_engine == face_tracker_manager::engine_person)
-			s->ftm->scale = std::max(1.0f, roundf((float)s->known_width / 960.0f));
-	}
-
 	f3 e = s->detect_err;
 	f3 e_int = e;
 
@@ -2960,6 +2972,7 @@ static void ftptz_tick(void *data, float second)
 
 	if (s->known_width <= 0 || s->known_height <= 0)
 		return;
+	x70_analysis_geometry(s);
 
 	// X70 head protocol 2 (head firmware of Dec 2026 on, once calibrated): the stage estimator and the operator law drive the head
 	// on every tick. Otherwise (other cameras, older heads, before the calibration) the older law below.
@@ -2983,8 +2996,13 @@ static void ftptz_tick(void *data, float second)
 		extra.follow_ms_sum = s->ftm->follow_ms_sum;
 		extra.frame_worker_ms = s->fw ? s->fw->last_ms() : 0.0f;
 		s->v2->source_on_air = s->is_active; // hidden in OBS = the X70's own feed: track whatever is on air
+		// Switched off in OBS (the dock, the eye icon, the phone page): OBS still ticks a disabled filter but sends it
+		// no pictures, and the law kept driving on his last estimate for a moment. Held from this tick on.
+		const bool filter_on = obs_source_enabled(s->context);
+		s->v2->set_filter_on(filter_on);
 		v2_drove = s->v2->tick((double)os_gettime_ns() * 1e-9, second, s->ftm->dev, s->ftm->presenter,
-				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused, extra, save);
+				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused || !filter_on,
+				       extra, save);
 		if (save)
 			x70v2_store_calibration(s);
 		x70_ui_tick(s, save);

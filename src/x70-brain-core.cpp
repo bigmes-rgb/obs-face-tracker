@@ -5,6 +5,7 @@
 #include "x70-brain.hpp"
 #include "presenter-tracker.hpp"
 #include "x70-v2.hpp"
+#include <cstring>
 
 #ifndef X70_BUILD
 #define X70_BUILD 0
@@ -116,9 +117,12 @@ public:
 	void note(double t, int who, const char *what, const char *detail) override { v2.note(t, who, what, detail); }
 	bool ext(const char *what, const std::string &in, std::string &out) override
 	{
-		(void)what;
-		(void)in;
 		out.clear();
+		// the filter is switched on or off in OBS ("1" / "0"): held, and "Tracking is off" for every place
+		if (what && strcmp(what, "filter-enabled") == 0) {
+			v2.filter_on = in == "1";
+			return true;
+		}
 		return false;
 	}
 	void v2_geom(x70brain::geom_s &g) const override

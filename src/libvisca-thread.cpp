@@ -56,6 +56,7 @@ libvisca_thread::libvisca_thread()
 	prof_j = 60;  // 60 deg/s^3
 	prof_changed = true;
 	v2_set_ns_ms = 0;
+	ptz_set_ms = 0;
 	have_rep = false;
 	last_rep = head_report{0, 0, 0, 0, 0, -1, -1, 0};
 	pthread_mutex_init(&mutex, 0);
@@ -726,6 +727,13 @@ void libvisca_thread::thread_loop()
 			pan = os_atomic_load_long(&fine_pan);
 			tilt = os_atomic_load_long(&fine_tilt);
 		}
+		// Repeat only what the tracking still asks for. The older law sets the speeds on every picture; when it
+		// stops (no pictures reach the filter: a frozen capture, the filter switched off, OBS stalled), send one stop
+		// instead of repeating the last speed for ever: the repeats below kept the head's own 3 s deadman from ever
+		// firing, so the camera kept turning until a limit or the joystick.
+		if ((pan != 0 || tilt != 0) &&
+		    (int32_t)((uint32_t)now_ms - (uint32_t)os_atomic_load_long(&ptz_set_ms)) > 500)
+			pan = tilt = 0;
 		bool keepalive = (pan != 0 || tilt != 0) && os_gettime_ns() - pantilt_sent_ns > 400000000ULL;
 		const bool may_send = !fine_ok || os_gettime_ns() - pantilt_sent_ns > 40000000ULL ||
 				      (pan == 0 && tilt == 0);

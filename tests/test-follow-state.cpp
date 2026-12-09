@@ -132,7 +132,8 @@ int main()
 	check(r.fs.take_answer(text, level, secs) && level == 1 && text == "LOCKED on the person at the yellow cross.",
 	      "answer: LOCKED on the person at the yellow cross (green)", text);
 	check(r.fs.who() == who_locked, "who: locked (Manual)", num((float)r.fs.who()));
-	check(r.followed_x() > 910.0f && r.followed_x() < 1010.0f, "the reader is followed (x 960)", num(r.followed_x()));
+	check(r.followed_x() > 910.0f && r.followed_x() < 1010.0f, "the reader is followed (x 960)",
+	      num(r.followed_x()));
 	check((r.fs.packed(r.t) & 64) != 0, "the preview pulses (a LOCK took in the last 1.5 s)");
 	for (int i = 0; i < 8; i++)
 		r.look(turned);
@@ -151,6 +152,37 @@ int main()
 	r.look(turned);
 	r.look(turned);
 	check(r.fs.who() == who_locked && !r.fs.lost(), "the reader is back: followed again");
+
+	printf("== LOCKED person out of the picture, a stranger walks in near where they were: never taken\n");
+	// (Before: the search around the LOCKed person grows to 3 body heights while they are gone, and a newcomer with
+	// nobody's track was paired with theirs on position alone; the camera followed the newcomer, still "LOCKED".)
+	for (double gone : {2.0, 60.0}) {
+		rig s;
+		const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+		for (int i = 0; i < 6; i++)
+			s.look(him);
+		s.lock_at(s.cross_x, s.cross_y);
+		for (int i = 0; i < 8; i++)
+			s.look(him);
+		const bool locked_ok = s.fs.who() == who_locked && s.followed_x() > 910.0f && s.followed_x() < 1010.0f;
+		for (int i = 0; i < (int)(gone * 4.0); i++)
+			s.look({}); // nobody in the picture
+		// another person, in other clothing, the same size, one body height from where he was
+		const std::vector<pt_det> stranger = {person(1600.0f, 300.0f, 640.0f, 40)};
+		for (int i = 0; i < 20; i++) // 5 s
+			s.look(stranger);
+		const std::string g = num((float)gone) + " s";
+		check(locked_ok && s.fs.who() == who_locked && s.fs.lost() && s.followed_x() < 0.0f,
+		      ("gone " + g + ": the stranger is not followed (LOCKED, waiting)").c_str(), num(s.followed_x()));
+		// he comes back on the other side, with the stranger still there
+		const std::vector<pt_det> both = {person(600.0f, 300.0f, 640.0f, 3),
+						  person(1600.0f, 300.0f, 640.0f, 40)};
+		for (int i = 0; i < 4; i++)
+			s.look(both);
+		check(!s.fs.lost() && s.followed_x() > 550.0f && s.followed_x() < 650.0f,
+		      ("gone " + g + ": he comes back elsewhere and is taken back (x 600)").c_str(),
+		      num(s.followed_x()));
+	}
 
 	printf("== Release: follows nobody, and keeps following nobody\n");
 	r.release();
@@ -245,19 +277,22 @@ int main()
 
 		check(d.double_click(turned, 538.0f + 20.0f, 500.0f), "just outside the preacher's box counts (20 px)");
 		d.look(turned);
-		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "...and takes the preacher", num(d.followed_x()));
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "...and takes the preacher",
+		      num(d.followed_x()));
 		d.fs.take_answer(text, level, secs);
 
 		check(!d.double_click(turned, 1600.0f, 900.0f), "a double-click on the empty floor finds nobody");
 		check(d.fs.take_answer(text, level, secs) && level == 2 && text.find("Nobody there") == 0,
 		      "answer at once: Nobody there (amber), not a red problem", text);
-		check(!d.fs.pending() && d.fs.warning(d.t).empty(), "nothing pending, no red line in the filter's window");
+		check(!d.fs.pending() && d.fs.warning(d.t).empty(),
+		      "nothing pending, no red line in the filter's window");
 		d.look(turned);
 		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "the preacher is still followed",
 		      num(d.followed_x()));
 
 		// two people overlapping: A at x 900 (600 px tall), B a step behind at x 1000 (500 px)
-		const std::vector<pt_det> overlap = {person(900.0f, 300.0f, 600.0f, 3), person(1000.0f, 350.0f, 500.0f, 40)};
+		const std::vector<pt_det> overlap = {person(900.0f, 300.0f, 600.0f, 3),
+						     person(1000.0f, 350.0f, 500.0f, 40)};
 		std::vector<person_box> ob;
 		for (const pt_det &p : overlap)
 			ob.push_back({p.x0, p.y0, p.x1, p.y1});
@@ -265,7 +300,8 @@ int main()
 		      num((float)person_at(ob, 950.0f, 360.0f)));
 		check(person_at(ob, 990.0f, 480.0f) == 1, "overlapping: on B's chest takes B",
 		      num((float)person_at(ob, 990.0f, 480.0f)));
-		check(person_at(ob, 1080.0f, 700.0f) == 1, "only in B's box: B", num((float)person_at(ob, 1080.0f, 700.0f)));
+		check(person_at(ob, 1080.0f, 700.0f) == 1, "only in B's box: B",
+		      num((float)person_at(ob, 1080.0f, 700.0f)));
 		check(person_at({}, 500.0f, 500.0f) == -1, "nobody seen: nobody");
 	}
 

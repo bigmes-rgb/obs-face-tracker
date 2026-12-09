@@ -243,8 +243,11 @@ static int tilt_reversed_test(const std::string &dir)
 			double t0, t1;
 			float vp, vt;
 		};
-		static const seg segs[] = {{3.0, 5.0, 0.0f, 0.4f},  {6.0, 8.0, 0.0f, -0.4f}, {9.0, 11.0, 0.0f, 0.4f},
-					   {22.0, 24.0, 0.0f, 0.4f}, {25.0, 27.0, 0.0f, -0.4f}};
+		static const seg segs[] = {{3.0, 5.0, 0.0f, 0.4f},
+					   {6.0, 8.0, 0.0f, -0.4f},
+					   {9.0, 11.0, 0.0f, 0.4f},
+					   {22.0, 24.0, 0.0f, 0.4f},
+					   {25.0, 27.0, 0.0f, -0.4f}};
 		head.joystick = (t >= 2.5 && t < 12.0) || (t >= 21.5 && t < 28.0);
 		head.joy_p = head.joy_t = 0.0f;
 		for (const auto &g : segs)
@@ -252,7 +255,8 @@ static int tilt_reversed_test(const std::string &dir)
 				head.joy_p = g.vp;
 				head.joy_t = g.vt;
 			}
-		if (t >= fix_at && t - 0.001 < fix_at) // the head's setting is fixed: same place, the right direction now
+		if (t >= fix_at &&
+		    t - 0.001 < fix_at) // the head's setting is fixed: same place, the right direction now
 			phys_off = -head.cam_t - head.cam_t;
 		head.step(t, 0.001);
 		// where the lens really points: the opposite of what the head reports, until the fix
@@ -290,11 +294,13 @@ static int tilt_reversed_test(const std::string &dir)
 				freed_at = t;
 		}
 	}
-	v2.apply([&] {
-		x70v2_settings o = v2.set;
-		o.session_log = false;
-		return o;
-	}(), (uint32_t)W, (uint32_t)H);
+	v2.apply(
+		[&] {
+			x70v2_settings o = v2.set;
+			o.session_log = false;
+			return o;
+		}(),
+		(uint32_t)W, (uint32_t)H);
 	check(found_at > 0.0 && found_at < 10.0, "reversed tilt found (s; the joystick tilts from 3 s)", found_at,
 	      "< 10");
 	check(headline_held.find("tilt held") != std::string::npos, "the dock says tilt is held", 1, "1");
@@ -306,6 +312,218 @@ static int tilt_reversed_test(const std::string &dir)
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }
+
+// One LOCKed presenter on the X70's own feed (not on air, so the off-air check never holds), with the head's pan the
+// right way or reversed, and the pictures that can stop for a while (a frozen capture). Detections come 4 times a
+// second, the follower on the other pictures.
+struct one_person_rig
+{
+	sim_head head;
+	presenter_tracker pt;
+	x70v2_state v2;
+	x70v2_extra extra;
+	std::mt19937 rng{3};
+	std::normal_distribution<float> nd{0.0f, 1.0f};
+	struct pic
+	{
+		double arrive;
+		float dx, dy, px;
+		bool person, look;
+	};
+	std::deque<pic> q;
+	double next_frame = 0, next_tick = 0;
+	float prev_phys = 0;
+	bool have = false, locked = false;
+	int fn = 0;
+
+	explicit one_person_rig(const std::string &dir)
+	{
+		pt.manual = true;
+		v2.session_dir = dir;
+		x70v2_settings set;
+		set.f_per_width = F_TRUE / W;
+		set.delay = DELAY;
+		set.back_pan = BACK_PAN;
+		set.back_tilt = BACK_TILT;
+		set.cal_source = "button";
+		v2.apply(set, (uint32_t)W, (uint32_t)H);
+		pt.cam_shift = [this](double a, double b, float &dx, float &dy) {
+			return v2.camera_shift(a, b, dx, dy);
+		};
+		extra.people = 1;
+	}
+	void finish()
+	{
+		x70v2_settings o = v2.set;
+		o.session_log = false;
+		v2.apply(o, (uint32_t)W, (uint32_t)H);
+	}
+	// one millisecond: phys is where the lens really points, subj where he stands (degrees of pan); pictures=false:
+	// the capture delivers nothing
+	void step(double t, float phys, float subj, bool pictures)
+	{
+		head.step(t, 0.001);
+		if (t >= next_frame) {
+			next_frame += 1.0 / 30.0;
+			if (pictures) {
+				pic pc{t + DELAY, 0.0f, 0.0f, 0.0f, false, false};
+				if (have)
+					pc.dx = -F_TRUE * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
+				pc.px = 0.5f * W + F_TRUE * std::tan((subj - phys) * RAD);
+				pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
+				pc.look = fn % 4 == 0;
+				fn++;
+				q.push_back(pc);
+			}
+			prev_phys = phys;
+			have = pictures;
+		}
+		while (!q.empty() && q.front().arrive <= t) {
+			const pic pc = q.front();
+			q.pop_front();
+			v2.frame(pc.arrive, true, pc.dx, pc.dy, 0.9f);
+			if (pc.look) {
+				std::vector<pt_det> dets;
+				if (pc.person) {
+					pt_det d;
+					memset(&d, 0, sizeof d);
+					d.x0 = pc.px - 120.0f;
+					d.x1 = pc.px + 120.0f;
+					d.y0 = 240.0f;
+					d.y1 = 840.0f;
+					d.score = 0.9f;
+					dets.push_back(d);
+				}
+				pt.update(dets, pc.arrive);
+				if (!locked && t > 2.0 && pc.person) {
+					pt.request_lock(pc.px, 390.0f);
+					locked = true;
+				}
+				float a, b, c, e;
+				if (pt.follow_wanted(a, b, c, e))
+					pt.follow_started();
+			} else if (pc.person) {
+				pt.follow_update(pc.arrive, pc.px - 120.0f, 240.0f, pc.px + 120.0f, 840.0f, 0.8f);
+			}
+		}
+		if (t >= next_tick) {
+			next_tick += 1.0 / 30.0;
+			bool save = false;
+			v2.source_on_air = false; // the X70's own feed, hidden in OBS (as at the church)
+			v2.tick(t, 1.0f / 30.0f, &head, pt, false, pt.following(), false, extra, save);
+		}
+	}
+	x70::status status(std::string &h)
+	{
+		x70::status st;
+		std::string d, c;
+		v2.get_status(st, h, d, c);
+		h += " / " + d;
+		return st;
+	}
+};
+
+// A head with its pan reversed (the head's Flip left / right set wrongly, or a motor cable swapped): every correction
+// moved him further off and the next one was bigger, about 14 degrees in 2 s on air, because nothing held pan on the
+// X70's own feed. Pan must be held, the dock must say so in red, and once the head is fixed the joystick's moves free
+// it and the tracker follows him again.
+static int pan_reversed_test(const std::string &dir)
+{
+	printf("== a head with pan reversed: held at once, told in red; freed by the joystick once fixed\n");
+	one_person_rig r(dir);
+	const double fix_at = 20.0;
+	float phys_off = 0.0f, phys10 = 0.0f, travel = 0.0f, vmax = 0.0f, vpan_while_rev = 0.0f;
+	double found_at = -1, freed_at = -1;
+	bool red = false;
+	std::string held_words;
+	float subj = 0.5f, phys = 0.0f;
+	for (double t = 0.0; t < 45.0; t += 0.001) {
+		subj = 0.5f + (t > 10.0 ? 1.5f * (float)std::min(4.0, t - 10.0) : 0.0f); // walks right 6 degrees
+		// after the fix the operator pans back toward him with the joystick (he is out of the shot by then), a
+		// little past, then hands over
+		r.head.joystick = t >= 21.5 && t < 28.0;
+		r.head.joy_p = (t >= 22.0 && t < 25.5) ? 1.5f : ((t >= 26.0 && t < 27.0) ? -0.4f : 0.0f);
+		r.head.joy_t = 0.0f;
+		if (t >= fix_at && t - 0.001 < fix_at)
+			phys_off = -r.head.cam_p - r.head.cam_p; // same place, the right direction from now on
+		phys = t < fix_at ? -r.head.cam_p : r.head.cam_p + phys_off;
+		if (t >= 10.0 && t - 0.001 < 10.0)
+			phys10 = phys;
+		r.step(t, phys, subj, true);
+		if (t > 10.0 && t < fix_at) {
+			travel = std::max(travel, std::fabs(phys - phys10));
+			vmax = std::max(vmax, std::fabs(r.head.sp.v));
+		}
+		if (r.v2.pan_reversed) {
+			if (found_at < 0.0) {
+				found_at = t;
+			}
+			if (held_words.empty() && t - found_at > 0.5) {
+				const x70::status st = r.status(held_words);
+				red = st.level == x70::status_level::problem;
+			}
+			if (!r.head.joystick)
+				vpan_while_rev = std::max(vpan_while_rev, std::fabs(r.head.want_p));
+		}
+		if (found_at > 0.0 && !r.v2.pan_reversed && freed_at < 0.0)
+			freed_at = t;
+	}
+	r.finish();
+	check(found_at > 10.0 && found_at < fix_at, "reversed pan found while he walks (s)", found_at, "10 - 20");
+	check(travel < 4.0f, "the lens turned the wrong way at most (deg)", travel, "< 4");
+	check(vmax < 5.0f, "...never fast (deg/s)", vmax, "< 5");
+	check(vpan_while_rev == 0.0f, "no pan asked for while it is reversed (deg/s)", vpan_while_rev, "0");
+	check(red, "the dock is red while it is reversed", red, "1");
+	check(held_words.find("pan held") != std::string::npos, "...and says pan is held", 1, "1");
+	check(held_words.find("Flip left / right") != std::string::npos, "...and what to do (Flip left / right)", 1,
+	      "1");
+	check(logged("pan moves the picture the opposite way"), "the OBS log says so", 1, "1");
+	check(freed_at > fix_at && freed_at < 28.0, "pan free again after the fix (s)", freed_at, "20 - 28");
+	check(std::fabs(subj - phys) < 2.0f, "then the tracker follows him again (deg off at the end)",
+	      std::fabs(subj - phys), "< 2");
+	check(!r.v2.tilt_reversed, "tilt is not called reversed", r.v2.tilt_reversed, "0");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
+// The capture freezes (a Cam Link stall): no pictures, so no looks; the presenter's state used to stay "on him" and the
+// dock green ("On him, holding steady") while he walked out of the shot. Within 2 s it must be red and say there is no
+// picture, the camera must hold, and when the pictures come back he is followed again.
+static int picture_freeze_test(const std::string &dir)
+{
+	printf("== the capture freezes while he is LOCKed: red within 2 s, the camera holds, back when pictures are\n");
+	one_person_rig r(dir);
+	const double freeze_at = 15.0, back_at = 30.0;
+	std::string words_frozen;
+	bool red_frozen = false, red_after = true;
+	float v_frozen = 0.0f;
+	float subj = 0.5f, phys = 0.0f;
+	for (double t = 0.0; t < 45.0; t += 0.001) {
+		subj = 0.5f + (t > 16.0 ? 1.0f * (float)std::min(3.5, t - 16.0) : 0.0f); // walks 3.5 degrees away
+		phys = r.head.cam_p;
+		r.step(t, phys, subj, t < freeze_at || t >= back_at);
+		if (t >= freeze_at + 2.0 && t - 0.001 < freeze_at + 2.0) {
+			const x70::status st = r.status(words_frozen);
+			red_frozen = st.level == x70::status_level::problem;
+		}
+		if (t > freeze_at + 2.5 && t < back_at)
+			v_frozen = std::max(v_frozen, std::fabs(r.head.sp.v));
+		if (t >= back_at + 6.0 && t - 0.001 < back_at + 6.0) {
+			std::string h;
+			red_after = r.status(h).level == x70::status_level::problem;
+		}
+	}
+	r.finish();
+	check(red_frozen, "red 2 s after the pictures stop", red_frozen, "1");
+	check(words_frozen.find("no picture") != std::string::npos, "...and says there is no picture", 1, "1");
+	check(words_frozen.find("Cam Link") != std::string::npos, "...and what to check (the capture device)", 1, "1");
+	check(v_frozen < 0.3f, "the camera holds while blind (deg/s)", v_frozen, "< 0.3");
+	check(!red_after, "not red 6 s after the pictures are back", red_after, "0");
+	check(std::fabs(subj - phys) < 2.0f, "he is followed again (deg off at the end)", std::fabs(subj - phys),
+	      "< 2");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
 #endif
 
 int main(int argc, char **argv)
@@ -314,6 +532,10 @@ int main(int argc, char **argv)
 #ifndef X70_VIA_BRAIN
 	if (argc > 2 && strcmp(argv[2], "tilt-reversed") == 0)
 		return tilt_reversed_test(dir);
+	if (argc > 2 && strcmp(argv[2], "pan-reversed") == 0)
+		return pan_reversed_test(dir);
+	if (argc > 2 && strcmp(argv[2], "picture-freeze") == 0)
+		return picture_freeze_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program
@@ -532,8 +754,11 @@ int main(int argc, char **argv)
 				{
 					double t;
 					const char *what;
-				} notes[] = {{20.0, "recording-start"}, {22.0, "lock"},      {50.0, "recording-pause"},
-					     {55.0, "recording-resume"}, {78.0, "recording-stop"}};
+				} notes[] = {{20.0, "recording-start"},
+					     {22.0, "lock"},
+					     {50.0, "recording-pause"},
+					     {55.0, "recording-resume"},
+					     {78.0, "recording-stop"}};
 				for (const auto &n : notes)
 					if (t >= n.t && t < n.t + 0.5 * frame_dt) {
 						const std::string video = dir + "/service.mkv";
@@ -544,12 +769,14 @@ int main(int argc, char **argv)
 							pt.request_lock(0.5f * (lx0 + lx1), ly0 + 0.25f * (ly1 - ly0));
 #ifdef X70_VIA_BRAIN
 						if (lock)
-							v2.note(t, x70::by_person, "lock", "LOCK on the person at the cross (dock)");
+							v2.note(t, x70::by_person, "lock",
+								"LOCK on the person at the cross (dock)");
 						else
 							v2.recording_note(t, n.what, video);
 #else
 						v2.note(t, lock ? x70::by_person : x70::by_obs, n.what,
-							lock ? "LOCK on the person at the cross (dock)" : video.c_str());
+							lock ? "LOCK on the person at the cross (dock)"
+							     : video.c_str());
 #endif
 					}
 			}
@@ -923,7 +1150,8 @@ int main(int argc, char **argv)
 			const bool on = (k.second & 64) != 0;
 			if (on && !was && ++starts == 1)
 				took_from = k.first;
-			else if (on && !was && !(relock_from >= 0.0 && k.first >= relock_from && k.first < relock_from + 1.5))
+			else if (on && !was &&
+				 !(relock_from >= 0.0 && k.first >= relock_from && k.first < relock_from + 1.5))
 				stray++;
 			if (on && starts == 1)
 				took_to = k.first;
@@ -963,8 +1191,8 @@ int main(int argc, char **argv)
 		for (size_t k = srt.find(" --> "); k != std::string::npos; k = srt.find(" --> ", k + 1))
 			cues++;
 		check(!srt.empty(), "subtitles written next to the recording (service.srt)", !srt.empty(), "1");
-		check(srt.rfind("1\n00:00:00,000 --> 00:00:01,000\n", 0) == 0, "the first cue is the recording's first second",
-		      srt.rfind("1\n00:00:00,000", 0) == 0, "1");
+		check(srt.rfind("1\n00:00:00,000 --> 00:00:01,000\n", 0) == 0,
+		      "the first cue is the recording's first second", srt.rfind("1\n00:00:00,000", 0) == 0, "1");
 		check(cues >= 52 && cues <= 54, "a cue a second, the pause left out (58 s - 5 s)", cues, "52 - 54");
 		// numbered by the second, one after the other (also across a switch of the tracking)
 		int last_no = 0, out_of_order = 0;
@@ -998,13 +1226,16 @@ int main(int argc, char **argv)
 		cue_with("TRACKER: camera follows (he moves right", at_follow);
 		cue_with("OBS: OBS recording paused", at_pause);
 		cue_with("TRACKER: camera follows (he moves left", at_follow2);
-		check(at_lock >= 2.0 && at_lock < 3.0, "the LOCK shows at its time (s into the video)", at_lock, "2 - 3");
-		framing(at_follow >= 6.0 && at_follow < 7.5, "\"camera follows\" shows when he walks (s into the video)",
-			at_follow, "6 - 7.5 (he starts at 6)");
+		check(at_lock >= 2.0 && at_lock < 3.0, "the LOCK shows at its time (s into the video)", at_lock,
+		      "2 - 3");
+		framing(at_follow >= 6.0 && at_follow < 7.5,
+			"\"camera follows\" shows when he walks (s into the video)", at_follow,
+			"6 - 7.5 (he starts at 6)");
 		check(at_pause >= 29.0 && at_pause < 31.0, "the pause shows at its time (s into the video)", at_pause,
 		      "29 - 31");
 		framing(at_follow2 >= 25.0 && at_follow2 < 26.5,
-			"his walk back shows at its time (s into the video, before the pause)", at_follow2, "25 - 26.5");
+			"his walk back shows at its time (s into the video, before the pause)", at_follow2,
+			"25 - 26.5");
 		check(srt.find("FOLLOWING right") != std::string::npos && srt.find("him: ") != std::string::npos,
 		      "each second says what the camera does and where he is", 1, "1");
 	}

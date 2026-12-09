@@ -116,6 +116,10 @@ jobs:
           ./test-x70-v2 sessions-predictive predictive
           # a head with its tilt direction set the wrong way round (6 Dec 2026): found, tilt held, freed once fixed
           ./test-x70-v2 sessions-tilt tilt-reversed
+          # a head with its pan reversed: held at once (on the X70's own feed nothing else stops it), red, freed once fixed
+          ./test-x70-v2 sessions-pan pan-reversed
+          # the capture freezes while LOCKed: red within 2 s, the camera holds, followed again when pictures are back
+          ./test-x70-v2 sessions-freeze picture-freeze
           python3 tools/score_recording.py sessions/*.csv
       - name: Updating the tracking while it runs ("Update tracking now")
         run: |

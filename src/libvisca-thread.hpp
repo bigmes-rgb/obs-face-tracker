@@ -24,6 +24,7 @@ class libvisca_thread : public ptz_backend {
 	volatile long zoom_got;
 	volatile long fine_pan,
 		fine_tilt;        // wanted speed in hundredths of the speed-table unit, for a head that takes it
+	volatile long ptz_set_ms; // when the older law last set pan/tilt speeds, ms (wraps; compared as a difference)
 	bool fine_ok;             // the device at the other end is an X70 head with fine speeds
 	volatile long head_st;    // the head's last answer to "do you obey?": pan | tilt << 4; -1 = none
 	volatile long head_st_ms; // when that answer came (milliseconds, wraps; compared as a difference)
@@ -75,12 +76,14 @@ public:
 
 	void set_pantilt_speed(int pan, int tilt) override
 	{
+		os_atomic_set_long(&ptz_set_ms, (long)(os_gettime_ns() / 1000000ULL));
 		os_atomic_set_long(&pan_rsvd, pan);
 		os_atomic_set_long(&tilt_rsvd, tilt);
 	}
 	void set_pantiltzoom_speed(float pan, float tilt, float zoom) override
 	{
 		(void)zoom;
+		os_atomic_set_long(&ptz_set_ms, (long)(os_gettime_ns() / 1000000ULL));
 		os_atomic_set_long(&fine_pan, (long)(pan < 0 ? pan * 100.0f - 0.5f : pan * 100.0f + 0.5f));
 		os_atomic_set_long(&fine_tilt, (long)(tilt < 0 ? tilt * 100.0f - 0.5f : tilt * 100.0f + 0.5f));
 	}

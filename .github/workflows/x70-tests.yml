@@ -6,6 +6,8 @@ name: X70 tracking tests
 on:
   push:
   pull_request:
+  # the release (main.yml, x70_release) runs these first and is not published when one fails
+  workflow_call:
 jobs:
   tests:
     runs-on: ubuntu-latest

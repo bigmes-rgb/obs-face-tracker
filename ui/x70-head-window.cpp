@@ -520,6 +520,8 @@ private:
 	// what was clicked, until the head says it happened: the switch shows amber, the preset "going"
 	double follow_sent = -1.0, motors_sent = -1.0, auto_sent = -1.0, preset_sent = -1.0;
 	int follow_was = 0, motors_was = 0, auto_was = 0, preset_going = -1;
+	bool stop_wait = false; // STOP pressed here: say whether it reached the head
+	uint64_t stop_seen_n = 0;
 	bool asked_github = false; // the newest build, asked by itself once the window has the head
 	bool zero_pending = false; // "This is centre": sent once the head is still
 	double zero_by = 0.0, diag_asked = -100.0;
@@ -739,6 +741,8 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		hl->addWidget(stop);
 		QObject::connect(stop, &QPushButton::clicked, [this]() {
 			stop_stick();
+			stop_seen_n = s.stop_n;
+			stop_wait = true;
 			cmd("/stop");
 			preset_going = -1;
 			toast("STOP sent");
@@ -2933,6 +2937,12 @@ void HeadWindow::refresh_waiting()
 
 void HeadWindow::refresh()
 {
+	// the STOP pressed here: did it reach the head? (tried again for 5 s while the head does not answer)
+	if (stop_wait && s.stop_n > stop_seen_n && (s.stop == 2 || s.stop == -1)) {
+		stop_wait = false;
+		toast(s.stop == 2 ? "STOP reached the head"
+				  : "STOP did NOT reach the head: it does not answer. Use the joystick box.");
+	}
 	if (!s.valid) {
 		refresh_waiting();
 		return;
@@ -2962,7 +2972,8 @@ void HeadWindow::refresh()
 	else
 		conn->set(1, QString("Connected  \xc2\xb7  build %1").arg(s.fw));
 	conn->setToolTip(qs(s.error));
-	stop->setEnabled(true); // sent first; a head that is not answering gets it as soon as it does
+	stop->setEnabled(true); // sent first, tried again for 5 s while the head does not answer; the window says
+				// whether it got there
 	for (QWidget *w : needs_head)
 		w->setEnabled(up);
 	banner->setVisible(!up && s.ust == 0);

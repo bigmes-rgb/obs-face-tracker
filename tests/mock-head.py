@@ -156,6 +156,7 @@ class Head:
                                                         self.stick[1] if now - self.stick_t < 0.5 else 0, 0, 0],
             "vn": getattr(self, "vn", [0, 0]), "dpw": self.dpw, "v2": 1, "tpro": [60.0, 40.0, 10.0],
             "ts": [11, 1, 2, 255, 255, 15, 1, 131, 120, 30, 200],  # "Following him ->", as the plugin sends it
+            "jw": 9.0 if self.gp > 0 else 0, "jws": 2,  # the picture width the sticks work in, from OBS now
         }
 
 

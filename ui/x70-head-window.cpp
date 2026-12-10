@@ -543,6 +543,7 @@ private:
 	StickPad *pad;
 	QLabel *trace;
 	Segmented *joy_speed;
+	QLabel *joy_note; // what full stick means now: "full stick = 1 picture width a second · 9°/s"
 	PresetTile *tiles[6];
 	Card *map_card;
 
@@ -1093,12 +1094,16 @@ QWidget *HeadWindow::build_control()
 		c->body->addWidget(trace);
 		joy_speed = new Segmented({"Precise", "Normal", "Fast"}, c);
 		joy_speed->setToolTip("How fast the camera turns with the stick fully over (this window, the head's "
-				      "page and the joystick box).");
+				      "page and the joystick box): Precise 0.4, Normal 1, Fast 2 picture widths a "
+				      "second.");
 		joy_speed->chosen = [this](int i) {
 			static const char *v2[] = {"0.2", "0.5", "1"};
 			cmd(std::string("/set?jsc=") + v2[i]);
 		};
 		c->body->addWidget(joy_speed);
+		joy_note = label("", c, "dim");
+		joy_note->setAlignment(Qt::AlignCenter);
+		c->body->addWidget(joy_note);
 		c->setFixedWidth(260);
 		row->addWidget(head_only(c), 0, Qt::AlignTop);
 	}
@@ -1194,6 +1199,9 @@ void HeadWindow::refresh_control()
 	else if (std::fabs(s.jsc - 1.0) < 0.03)
 		js = 2;
 	joy_speed->set_current(js);
+	const QString jn = s.online ? QString("full stick = ") + QString::fromStdString(s.joy_words(s.jsc)) : QString();
+	if (joy_note->text() != jn)
+		joy_note->setText(jn);
 	// a preset clicked: "going" until the camera is there (or 20 s, or STOP)
 	if (preset_going >= 0 && (h::preset_here(s, preset_going) || now - preset_sent > 20.0 || !s.ps[preset_going]))
 		preset_going = -1;
@@ -1277,7 +1285,7 @@ void HeadWindow::refresh_movement()
 			more = QString("Top speed %1\xc2\xb0/s%2, full speed after %3 s")
 				       .arg(mx * 6.0 / s.gp, 0, 'f', 0)
 				       .arg(mx >= 300 ? QString(" (as fast as the motors go)") : QString())
-				       .arg(r * 2.0, 0, 'f', 1);
+				       .arg(s.joy_full_in(r), 0, 'f', 1);
 		feels[i]->set(i == cur, more, i == 1 ? QString("Balanced  \xc2\xb7  recommended") : QString());
 	}
 	feel_card->set_note(s.gp > 0 ? (same      ? "the motors' top speed limits all three: they differ in smoothness"
@@ -1428,8 +1436,9 @@ QWidget *HeadWindow::build_setup()
 					 300, 5, c);
 		sl_jsc = new ValueSlider(
 			"Joystick speed",
-			"How fast the camera turns with the stick fully over. Precise / Normal / Fast on "
-			"the Control page set this too.",
+			"How fast the camera turns with the stick fully over, in widths of the picture: "
+			"Precise 0.4, Normal 1, Fast 2 a second (the width comes from OBS; 9\xc2\xb0 until "
+			"the camera is calibrated). Precise / Normal / Fast on the Control page set this too.",
 			0.05, 1.0, 0.05, c);
 		sl_ramp = new ValueSlider("Smoothness", "Higher = gentler starts and stops, slower to react.", 0.2, 3.0,
 					  0.1, c);
@@ -1439,7 +1448,7 @@ QWidget *HeadWindow::build_setup()
 				       ? QString("%1 RPM").arg(x, 0, 'f', 0)
 				       : QString("%1\xc2\xb0/s  \xc2\xb7  %2 RPM").arg(d, 0, 'f', 0).arg(x, 0, 'f', 0);
 		};
-		sl_jsc->words = [](double x) { return QString("%1%").arg(x * 100.0, 0, 'f', 0); };
+		sl_jsc->words = [this](double x) { return QString::fromStdString(s.joy_words(x)); };
 		sl_ramp->words = [](double x) { return QString("%1 s").arg(x, 0, 'f', 1); };
 		sl_max->changed = [this](double x) { cmd("/set?max=" + std::to_string((int)std::lround(x))); };
 		sl_jsc->changed = [this](double x) {
@@ -2175,7 +2184,7 @@ void HeadWindow::wz_draw()
 							 h::FEELS[i].words, p);
 				c->set(i == cur, QString("Top speed %1\xc2\xb0/s, full speed after %2 s")
 							 .arg(mx * 6.0 / s.gp, 0, 'f', 0)
-							 .arg(r * 2.0, 0, 'f', 1));
+							 .arg(s.joy_full_in(r), 0, 'f', 1));
 				QObject::connect(c, &QAbstractButton::clicked, [this, i]() {
 					feel_set(i);
 					QTimer::singleShot(500, this, [this]() {

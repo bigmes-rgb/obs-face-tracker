@@ -202,8 +202,8 @@ public:
 			if (b->styleSheet() != style)
 				b->setStyleSheet(style);
 			b->setToolTip(wrapped_tip(
-				QString("Aim at preset %1, %2%3. Tracking pauses so the camera stays there: "
-					"press Resume to follow again.")
+				QString("Aim at preset %1, %2%3. While someone is followed, tracking pauses so the camera "
+					"stays there: press Resume or LOCK to follow again.")
 					.arg(i + 1)
 					.arg(name)
 					.arg(here ? " (the camera is there now)" : "")));

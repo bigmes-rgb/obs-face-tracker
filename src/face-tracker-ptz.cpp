@@ -979,6 +979,15 @@ static void lock_on_person_at(struct face_tracker_ptz *s, float x, float y, cons
 		 std::string(clicked ? "LOCK on the person double-clicked (" : "LOCK on the person at the cross (") +
 			 how + ")" + at + (to_manual ? "; choosing the person is now Manual" : ""));
 	s->ftm->presenter.request_lock(x, y);
+	// paused by a preset recalled in the dock or window: LOCK means follow this person now, so it resumes (a pause the
+	// operator pressed stays until Resume)
+	if (s->is_paused && s->paused_by_preset) {
+		s->is_paused = false;
+		s->paused_by_preset = false;
+		x70_note(s, x70::by_person, "pause",
+			 std::string("tracking resumed: LOCK after a preset (") + how + ")");
+		emit_state_changed(s);
+	}
 	// its answer (LOCKED, or nobody there) comes after the next look: on the dock's status line, the filter's
 	// window and the head's pages
 	if (s->follow) {
@@ -2187,6 +2196,7 @@ static bool hotkey_cb_pause(void *data, obs_hotkey_pair_id id, obs_hotkey_t *hot
 	if (s->is_paused)
 		return false;
 	s->is_paused = true;
+	s->paused_by_preset = false;
 	x70_note(s, x70::by_person, "pause", "tracking paused (hotkey)");
 	emit_state_changed(s);
 	return true;
@@ -2202,6 +2212,7 @@ static bool hotkey_cb_pause_resume(void *data, obs_hotkey_pair_id id, obs_hotkey
 	if (!s->is_paused)
 		return false;
 	s->is_paused = false;
+	s->paused_by_preset = false;
 	x70_note(s, x70::by_person, "pause", "tracking resumed (hotkey)");
 	emit_state_changed(s);
 	return true;
@@ -3534,6 +3545,7 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "paused", &is_paused);
 	if (is_paused != s->is_paused) {
 		s->is_paused = is_paused;
+		s->paused_by_preset = false;
 		x70_note(s, x70::by_person, "pause", is_paused ? "tracking paused (dock)" : "tracking resumed (dock)");
 		emit_state_changed(s);
 	}
@@ -3546,12 +3558,14 @@ static void cb_set_state(void *data, calldata_t *cd)
 	    (x70_follow_packed(s) & 15) != (int)x70::who_released) {
 		const std::string n = std::to_string(preset + 1);
 		s->is_paused = true;
+		s->paused_by_preset = true;
 		x70_note(s, x70::by_person, "pause", "tracking paused: preset " + n + " recalled");
 		emit_state_changed(s);
 		if (s->ui)
 			s->ui->say(
 				"Preset " + n +
-					": tracking paused, so the camera stays there. Press Resume to follow again.",
+					": tracking paused, so the camera stays there. Press Resume (or LOCK someone) to "
+					"follow again.",
 				2, x70_now(), 15.0);
 	}
 

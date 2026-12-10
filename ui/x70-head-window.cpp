@@ -1077,7 +1077,7 @@ QWidget *HeadWindow::build_control()
 		c->body->addWidget(
 			label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
 			      "same six. A preset clicked here or in the dock while tracking runs pauses tracking, so "
-			      "the camera stays there: press Resume in the dock to follow again.",
+			      "the camera stays there: press Resume in the dock, or LOCK someone, to follow again.",
 			      c, "dim"));
 		c->body->addStretch(1);
 		row->addWidget(head_only(c), 1);

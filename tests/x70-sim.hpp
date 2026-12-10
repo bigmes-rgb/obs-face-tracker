@@ -239,7 +239,8 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			in.found = est.predict(now, p, vp, h, vh);
 			in.subj_pan = p;
 			in.subj_vpan = vp;
-			est.speeds_at(now, in.subj_vpan_quick, in.subj_vpan_pace);
+			in.subj_vpan_quick = est.get().vpan_quick;
+			in.subj_vpan_pace = est.get().vpan_pace;
 			in.precise = c.follower;
 			in.subj_age = (float)std::max(0.0, now - est.get().t);
 			in.subj_head = h;
@@ -309,9 +310,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			est.predict(now, p2, vp2, h2, vh2);
 			tr.est_p.push_back(p2);
 			tr.est_v.push_back(vp2);
-			float vq2 = 0, vpace2 = 0;
-			est.speeds_at(now, vq2, vpace2);
-			tr.est_vq.push_back(vq2);
+			tr.est_vq.push_back(est.get().vpan_quick);
 			tr.err_tilt.push_back(out.err_tilt);
 		}
 	}

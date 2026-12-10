@@ -103,9 +103,6 @@ public:
 	// The estimate moved forward to time t (no new information): angle and speed.
 	bool predict(double t, float &pan, float &vpan, float &tilt, float &vtilt) const;
 	const state &get() const { return st; }
-	// His quick speed and pace for the law at time t: 0 once the estimate is held (more than 0.5 s without a reading
-	// it used), as predict() reports the speed. (get() keeps the last values, for logs and tests.)
-	void speeds_at(double t, float &vquick, float &vpace) const;
 	int restarts() const { return resets; }
 	// Lost for longer than this: the estimate is no longer valid.
 	void expire(double t_now, double max_age);

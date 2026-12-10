@@ -36,7 +36,7 @@ static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
 // a picture of him on a screen); and a person already followed as somebody new becomes him only if that person first
 // appeared near where he was lost, after he was lost, or after RETAKE_LOOKS looks in a row at SIM_STRONG.
 static const float NEAR_LOST = 0.75f;
-static const float SIM_STRONG = 0.7f;
+static const float SIM_STRONG = 0.66f; // under the same person's 0.68: back elsewhere in other light, still him
 static const int RETAKE_LOOKS = 2;
 
 void presenter_tracker::take_measurements(std::vector<measurement> &out)

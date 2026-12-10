@@ -316,15 +316,6 @@ bool stage_estimator::predict(double t, float &pan, float &vpan, float &tilt, fl
 	return true;
 }
 
-void stage_estimator::speeds_at(double t, float &vquick, float &vpace) const
-{
-	// (the law used to read them from get() while the place and speed were held: a speed made up by bad readings kept
-	// the camera turning toward a place he never was until the estimate expired)
-	const bool held = !st.valid || t - st.t > HOLD_S;
-	vquick = held ? 0.0f : st.vpan_quick;
-	vpace = held ? 0.0f : st.vpan_pace;
-}
-
 void stage_estimator::expire(double t_now, double max_age)
 {
 	if (st.valid && t_now - st.t_last_meas > max_age)

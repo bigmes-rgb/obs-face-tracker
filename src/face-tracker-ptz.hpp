@@ -88,6 +88,7 @@ struct face_tracker_ptz
 	char *ptz_type;
 
 	bool is_paused;
+	bool paused_by_preset; // paused because a preset was recalled in the dock or window: LOCK resumes
 	obs_hotkey_pair_id hotkey_pause;
 	obs_hotkey_id hotkey_reset;
 	obs_hotkey_id hotkey_lock;

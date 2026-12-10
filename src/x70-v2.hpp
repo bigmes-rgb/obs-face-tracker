@@ -125,6 +125,7 @@ private:
 		float pan, tilt;
 	};
 	std::deque<head_s> head_recent;     // last 20 s of the motor's angle, for the automatic calibration
+	bool head_known_at(double t) const; // the head's reports say where the lens pointed at t (see there)
 	float lens_p = 0.0f, lens_t = 0.0f; // where the lens points (the motor's angle through the gears' play)
 	bool lens_init = false;
 	float motor_pan = 0.0f, motor_tilt = 0.0f;
@@ -144,6 +145,17 @@ private:
 	void check_picture_follows(double now, float second);
 	void start_auto_calibration(double now);
 	void finish_solve(bool &save_calibration);
+
+	// the law: when it last stepped, and when the drive last ran (after a gap without it, the law starts afresh)
+	double law_t = -1.0, drive_t = -1.0;
+	static constexpr double LAW_GAP_S = 0.3;
+	// the head's reports stopped: nothing placed on the stage for BLIND_AFTER_S, the camera eases to a hold (its
+	// speeds times blind_k, 1 -> 0 over BLIND_EASE_S) until a picture of him is placed again
+	double meas_t = -1e9;  // when a picture of him was last placed on the stage
+	double blind_t = -1.0; // when the hold began (-1: none)
+	float blind_k = 1.0f;
+	static constexpr double BLIND_AFTER_S = 0.3;
+	static constexpr float BLIND_EASE_S = 0.3f;
 
 	// decisions, for the log
 	int last_pmode = -1, last_tmode = -1, last_held = -1, last_on_air = -1;

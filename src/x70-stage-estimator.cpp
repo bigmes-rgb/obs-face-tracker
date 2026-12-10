@@ -163,6 +163,12 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 	float hp, ht;
 	if (!h.at(tc, hp, ht))
 		return false;
+	// A picture taken more than a quarter second after the head's newest report (its reports stopped: a Wi-Fi spell)
+	// is not placed on the stage: where the camera pointed is not known. (The angle held at the newest report made
+	// him seem to slow down while he walked, and the camera was sent back the wrong way when the reports returned.)
+	head_history::sample newest;
+	if (h.latest(newest) && tc - newest.t > 0.25)
+		return false;
 	const float zp = hp + g.pan_of(m.x);
 	const float zt = ht + g.tilt_of(m.y_head_top);
 	const float body = m.body_h * g.deg_per_px();

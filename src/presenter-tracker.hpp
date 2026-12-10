@@ -165,6 +165,7 @@ private:
 
 	std::vector<track_s> tracks;
 	std::vector<measurement> meas_q;
+	bool camera_moved(double t_from, double t_to, float &dx, float &dy) const; // 0, 0 and false when not known
 	void shift_for_camera(track_s &tr, double t_from, double t_to);
 	static float head_size(const track_s &tr);
 	// the presenter as found in the last look's picture (to start the follower on)

@@ -6,6 +6,8 @@
 // checks.
 #include "../src/follow-state.hpp"
 #include "../src/presenter-tracker.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -97,6 +99,81 @@ static std::string num(float v)
 	snprintf(b, sizeof b, "%.0f", v);
 	return b;
 }
+
+// the same person in clothing that matches colour 3 by `like` (the rest in colour `rest`): similarity = like
+static pt_det dressed(float x, float y0, float h, float like, int rest)
+{
+	pt_det d = person(x, y0, h, 3);
+	d.sig[3] = like;
+	d.sig[rest] = 1.0f - like;
+	return d;
+}
+
+// The plugin's whole loop around the tracker, with the follower (face-tracker-manager.cpp): a look every 0.25 s whose
+// picture is 0.3 s old when it comes back, then follow_stop_wanted / follow_wanted / follow_started; the follower on
+// every frame in between (30 a second). The follower keeps to the person it was started on: while that person is
+// behind the pulpit it stays on the pulpit (score 0.5); when he steps out beside it, it finds him again.
+struct follower_rig
+{
+	presenter_tracker pt;
+	double t = 0.0, next_look = 0.0;
+	struct pic
+	{
+		double t;
+		std::vector<pt_det> dets;
+	};
+	std::vector<pic> pending;
+	bool f_on = false;
+	float f_box[4] = {0, 0, 0, 0};
+	int accepted = 0; // follower results the tracker took
+	std::vector<presenter_tracker::measurement> meas;
+
+	// x and hidden: where he is at time t, and whether he is behind the pulpit
+	void run_until(double t_end, float (*x)(double), bool (*hidden)(double))
+	{
+		const float h = 640.0f, y0 = 300.0f;
+		for (; t < t_end; t += 1.0 / 30.0) {
+			if (t >= next_look - 1e-9) {
+				pic p;
+				p.t = t;
+				if (!hidden(t))
+					p.dets.push_back(person(x(t), y0, h, 3));
+				pending.push_back(p);
+				next_look += 0.25;
+			}
+			while (!pending.empty() && pending.front().t + 0.3 <= t + 1e-9) {
+				const pic p = pending.front();
+				pending.erase(pending.begin());
+				pt.update(p.dets, p.t);
+				pt.take_event();
+				if (pt.follow_stop_wanted())
+					f_on = false;
+				float b[4];
+				if (pt.follow_wanted(b[0], b[1], b[2], b[3])) {
+					memcpy(f_box, b, sizeof b);
+					f_on = true;
+					pt.follow_started();
+				}
+			}
+			if (f_on && pt.following()) {
+				float score = 0.5f;
+				if (!hidden(t)) {
+					const pt_det d = person(x(t), y0, h, 3);
+					f_box[0] = d.x0;
+					f_box[1] = d.y0;
+					f_box[2] = d.x1;
+					f_box[3] = d.y1;
+					score = 0.7f;
+				}
+				if (pt.follow_update(t, f_box[0], f_box[1], f_box[2], f_box[3], score))
+					accepted++;
+			}
+			std::vector<presenter_tracker::measurement> m;
+			pt.take_measurements(m);
+			meas.insert(meas.end(), m.begin(), m.end());
+		}
+	}
+};
 
 int main()
 {
@@ -303,6 +380,119 @@ int main()
 		check(person_at(ob, 1080.0f, 700.0f) == 1, "only in B's box: B",
 		      num((float)person_at(ob, 1080.0f, 700.0f)));
 		check(person_at({}, 500.0f, 500.0f) == -1, "nobody seen: nobody");
+	}
+
+	printf("== LOCKED, the follower on: he stops behind the pulpit 3 s and steps out half a body height aside\n");
+	// (Before: the follower, started again on him where he came out, had every result rejected against the old
+	// place, and was started again at every look, for good: no measurement reached the camera, which held 0.5 body
+	// heights from him while every screen said following. Identity stress test, Dec 2026.)
+	{
+		follower_rig f;
+		f.pt.manual = true;
+		auto x = [](double t) { return t < 7.0 ? 900.0f : 1220.0f; };
+		auto hidden = [](double t) { return t >= 4.0 && t < 7.0; };
+		f.run_until(1.0, x, hidden);
+		f.pt.request_lock(900.0f, 460.0f);
+		f.run_until(4.0, x, hidden);
+		const bool locked_ok = f.pt.state() == presenter_tracker::st_locked && f.pt.following();
+		f.run_until(12.0, x, hidden);
+		int n = 0, off = 0;
+		for (const auto &m : f.meas)
+			if (m.t >= 9.0) {
+				n++;
+				off += fabsf(m.x - 1220.0f) > 0.15f * 640.0f;
+			}
+		float x0, y0, x1, y1;
+		const float fx = f.pt.predict(f.t, x0, y0, x1, y1) ? 0.5f * (x0 + x1) : -1.0f;
+		check(locked_ok, "LOCKED and followed before he goes behind the pulpit");
+		check(n >= 30 && off == 0, "the camera is given his new place, 2-5 s after he stepped out (x 1220)",
+		      num((float)n) + " measurements, " + num((float)off) + " elsewhere");
+		check(fabsf(fx - 1220.0f) < 0.15f * 640.0f && f.pt.state() == presenter_tracker::st_locked,
+		      "...he is followed there", num(fx));
+		check(f.pt.following() && f.pt.follow_starts() <= 6,
+		      "...with the follower (not started again at every look)",
+		      num((float)f.pt.follow_starts()) + " starts");
+	}
+
+	printf("== LOCKED person out of sight; somebody in similar clothes or a screen showing him: never taken\n");
+	// (Before: in Manual, clothing that scored 0.6 took the LOCK anywhere once he had been gone 1 s: a man in a
+	// similar dark suit (0.62), or the IMAG screen showing him (0.9), was followed, still "LOCKED", and kept it.)
+	{
+		// a man in a similar suit (0.62) walks in from the right 2 s after he left, across where he was, and stays
+		rig s;
+		const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+		for (int i = 0; i < 6; i++)
+			s.look(him);
+		s.lock_at(s.cross_x, s.cross_y);
+		for (int i = 0; i < 8; i++)
+			s.look(him);
+		for (int i = 0; i < 8; i++) // 2 s: nobody
+			s.look({});
+		float worst = -1.0f;
+		for (int i = 0; i < 40; i++) { // 10 s: from x 1850 across his place to x 600, then standing there
+			const float wx = std::max(600.0f, 1850.0f - 110.0f * (float)i);
+			s.look({dressed(wx, 300.0f, 640.0f, 0.62f, 40)});
+			worst = std::max(worst, s.followed_x());
+		}
+		check(worst < 0.0f && s.fs.who() == who_locked && s.fs.lost(),
+		      "a man in a similar suit (0.62) walks across his place: not followed (LOCKED, waiting)",
+		      num(worst));
+		const std::vector<pt_det> back = {person(960.0f, 300.0f, 640.0f, 3),
+						  dressed(600.0f, 300.0f, 640.0f, 0.62f, 40)};
+		for (int i = 0; i < 2; i++)
+			s.look(back);
+		check(!s.fs.lost() && fabsf(s.followed_x() - 960.0f) < 50.0f,
+		      "...he comes back where he was: taken back at once (x 960)", num(s.followed_x()));
+	}
+	{
+		// the screen beside the stage shows him (0.9, a little smaller), the whole time; he leaves for 8 s
+		rig s;
+		const pt_det screen = dressed(1500.0f, 360.0f, 540.0f, 0.9f, 41);
+		const std::vector<pt_det> both = {person(700.0f, 300.0f, 640.0f, 3), screen};
+		for (int i = 0; i < 6; i++)
+			s.look(both);
+		s.lock_at(700.0f, 460.0f);
+		for (int i = 0; i < 8; i++)
+			s.look(both);
+		const bool locked_ok = fabsf(s.followed_x() - 700.0f) < 50.0f;
+		float worst = -1.0f; // after the first 2 s (until then the camera coasts on his last place, x 700)
+		bool on_screen = false;
+		for (int i = 0; i < 32; i++) {
+			s.look({screen});
+			on_screen = on_screen || fabsf(s.followed_x() - 1500.0f) < 200.0f;
+			if (i >= 8)
+				worst = std::max(worst, s.followed_x());
+		}
+		check(locked_ok && !on_screen && worst < 0.0f && s.fs.lost(),
+		      "a screen showing him (0.9) while he is gone 8 s: not followed", num(worst));
+		for (int i = 0; i < 2; i++)
+			s.look(both);
+		check(!s.fs.lost() && fabsf(s.followed_x() - 700.0f) < 50.0f,
+		      "...he comes back: taken back at once (x 700)", num(s.followed_x()));
+	}
+	{
+		// and he is still taken back: on the other side of the picture in his own clothes; near where he was lost
+		// in clothes that match less well (another light: 0.65)
+		for (int k = 0; k < 2; k++) {
+			rig s;
+			const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+			for (int i = 0; i < 6; i++)
+				s.look(him);
+			s.lock_at(s.cross_x, s.cross_y);
+			for (int i = 0; i < 8; i++)
+				s.look(him);
+			for (int i = 0; i < 16; i++) // 4 s out of sight
+				s.look({});
+			const float bx = k == 0 ? 1700.0f : 1200.0f;
+			const pt_det d = k == 0 ? person(bx, 300.0f, 640.0f, 3)
+						: dressed(bx, 300.0f, 640.0f, 0.65f, 40);
+			for (int i = 0; i < 4; i++)
+				s.look({d});
+			check(!s.fs.lost() && fabsf(s.followed_x() - bx) < 50.0f,
+			      k == 0 ? "he comes back on the other side (1.2 body heights away): taken back within 1 s"
+				     : "he comes back 0.4 body heights away, clothing 0.65: taken back within 1 s",
+			      num(s.followed_x()));
+		}
 	}
 
 	printf("== the filter's window is drawn again when who changes, at most once a second\n");

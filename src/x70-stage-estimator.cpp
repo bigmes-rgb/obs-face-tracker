@@ -19,6 +19,33 @@ static const float JUMP_MIN_BH = 0.25f;
 static const float JUMP_SAME_BH = 0.25f;  // jumps within this of each other are the same new place
 static const double JUMP_CONFIRM_S = 0.3; // ... seen this long: the estimate starts again there, standing still
 static const int JUMPS_TO_RESET = 3;      // ... and at least this many times
+// After a gap in the readings it uses (pictures dropped, a head-angle report that stalled, readings refused as a jump),
+// the estimate's speed is uncertain, and one precise follower reading set it on its own. On 6 Dec (277 s) his readings
+// ran away at 5-7 degrees/s for half a second and snapped back, twice (most likely the head's reported angle standing
+// still while it turned); after the first snap the estimate took the run up as a walk within three pictures and the
+// camera swung a third of the picture away from him while he stood still (pressure test, 10 Dec). One bad box after a
+// 0.2 s gap did the same at 6.8 degrees/s. For CAUTIOUS_S after such a gap the follower's readings count as CAUTIOUS_BH
+// body heights of noise, so it takes several of them, agreeing, to set his speed again, and the quick speed starts
+// again from the readings after the gap. A gap is GAP_S: three or more of the follower's pictures in a row missing or
+// refused at 26-30 a second (not two: at 30 a second that is 0.1 s to the rounding, and one picture in five on someone
+// else opened the window again and again), or two and a half of its usual intervals when it runs slower than about 20 a
+// second. Detector looks always come with gaps between them and keep their own noise (MEAS_DET).
+// (Measured with the closed loop on the 29 Nov and 6 Dec recordings: 0.06-0.08 body heights still let the 277 s swing
+// through, 0.12-0.2 stop it and two bad boxes after a gap; a window of 0.1-0.15 s is too short for the 277 s runs.)
+static const double GAP_S = 0.12;
+static const double CAUTIOUS_S = 0.2;
+static const float CAUTIOUS_BH = 0.15f;
+// His speed is never taken above V_MAX_BH body heights a second, whatever the readings say. A brisk walk is 1.5 m/s,
+// 0.9 of his height a second; on the 29 Nov and 6 Dec sermons his pace over a second was at most 1.0 of his height a
+// second 999 times in 1000 (1.3 at the very most) and over a quarter second 1.5 (1.9 at most); the speeds that
+// glitches and false detections made up were 2.2-3. The body box is what is seen of him: at waist level (head to waist,
+// 0.55 of his height) two boxes a second are still 1.1 heights, 1.9 m/s for a 1.7 m man, above his pace 999 times in
+// 1000. The box height for this is held up for BODY_HOLD_S when it shrinks (he bends, the lectern hides his legs), so
+// the limit does not drop with it.
+static const float V_MAX_BH = 2.0f;
+static const float BODY_HOLD_S = 10.0f;
+// Without a reading for this long his place is held and his speeds are reported as 0
+static const float HOLD_S = 0.5f;
 
 float camera_geometry::pan_of(float x_px) const
 {
@@ -174,6 +201,14 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 	const float body = m.body_h * g.deg_per_px();
 	const float rp = (m.precise ? MEAS_FOL : MEAS_DET) * body;
 	const float rt = MEAS_TILT * body;
+	if (m.precise) {
+		// the follower's usual interval between pictures (quick to come down, slow to go up: dropped pictures are
+		// not its rate), for what is a gap in its readings
+		const float di = (float)(tc - t_last_fol);
+		if (di > 1e-4f && di < 0.5f)
+			fol_dt = fol_dt <= 0.0f ? di : fol_dt + (di < fol_dt ? 0.3f : 0.02f) * (di - fol_dt);
+		t_last_fol = tc;
+	}
 	if (!st.valid) {
 		st = state();
 		st.valid = true;
@@ -185,6 +220,8 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 		jumps = 0;
 		recent.clear();
 		pace_pts.clear();
+		body_hold = body;
+		cautious_until = -1e18;
 	} else {
 		if (tc < st.t - 1e-4)
 			return false; // a picture older than the estimate (a detector look while the follower runs)
@@ -216,13 +253,24 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 			resets++;
 		}
 		jumps = 0;
-		ax_update(p, zp, rp);
+		float rp_use = rp;
+		if (m.precise) {
+			if (tc - st.t_last_meas > std::max(GAP_S, 2.5 * fol_dt)) {
+				cautious_until = tc + CAUTIOUS_S; // the first reading after a gap: see CAUTIOUS_S
+				recent.clear();
+			}
+			if (tc < cautious_until)
+				rp_use = std::max(rp, CAUTIOUS_BH * body);
+		}
+		ax_update(p, zp, rp_use);
 		ax_update(t, zt, rt);
 		st.pan = p;
 		st.tilt = t;
 		st.t = tc;
 		st.t_last_meas = tc;
 		st.body_deg += 0.2f * (body - st.body_deg);
+		body_hold =
+			std::max(st.body_deg, body_hold + (st.body_deg - body_hold) * std::min(1.0f, dt / BODY_HOLD_S));
 	}
 	// quick speed: least-squares slope of the raw angles over the last 0.25 s
 	recent.push_back({tc, zp});
@@ -237,6 +285,10 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 		pace_pts.erase(pace_pts.begin());
 	if (pace_pts.back().t - pace_pts.front().t < 0.3 || !lsq_slope(pace_pts, 5, st.vpan_pace))
 		st.vpan_pace = st.pan.v; // too little of his walk seen yet
+	const float vmax = V_MAX_BH * body_hold;
+	st.pan.v = std::max(-vmax, std::min(vmax, st.pan.v));
+	st.vpan_quick = std::max(-vmax, std::min(vmax, st.vpan_quick));
+	st.vpan_pace = std::max(-vmax, std::min(vmax, st.vpan_pace));
 	st.head_top_deg = st.tilt.p;
 	if (m.eyes_known) {
 		const float ze = ht + g.tilt_of(m.y_eyes);
@@ -255,13 +307,22 @@ bool stage_estimator::predict(double t, float &pan, float &vpan, float &tilt, fl
 	// expired, and the law's feed-forward kept the camera turning past him through a gap in the pictures:
 	// independent audit, 1 Dec. Gaps up to 0.5 s, as between slow detector looks, are as before.)
 	const float dt_raw = std::max(0.0f, (float)(t - st.t));
-	const float dt = std::min(0.5f, dt_raw);
-	const bool held = dt_raw > 0.5f;
+	const float dt = std::min(HOLD_S, dt_raw);
+	const bool held = dt_raw > HOLD_S;
 	pan = st.pan.p + st.pan.v * dt;
 	vpan = held ? 0.0f : st.pan.v;
 	tilt = st.tilt.p + st.tilt.v * dt;
 	vtilt = held ? 0.0f : st.tilt.v;
 	return true;
+}
+
+void stage_estimator::speeds_at(double t, float &vquick, float &vpace) const
+{
+	// (the law used to read them from get() while the place and speed were held: a speed made up by bad readings kept
+	// the camera turning toward a place he never was until the estimate expired)
+	const bool held = !st.valid || t - st.t > HOLD_S;
+	vquick = held ? 0.0f : st.vpan_quick;
+	vpace = held ? 0.0f : st.vpan_pace;
 }
 
 void stage_estimator::expire(double t_now, double max_age)

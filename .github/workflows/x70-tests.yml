@@ -24,6 +24,9 @@ jobs:
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon
           gunzip -k tests/data/sermon-2026-12-06-stage.csv.gz
           ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv
+          # glitches in his readings (pressure test, 10 Dec): the 277 s readings that run away and snap back, and a
+          # gap then one or two boxes on someone else; the camera must not swing away from him on them
+          ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv glitches
       - name: The preacher's real walking through the tracking (a clip, and the 29 Nov sermon; report, every setting)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim

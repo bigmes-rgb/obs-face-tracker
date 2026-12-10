@@ -29,10 +29,11 @@ public:
 	class QTimer *statusTimer = nullptr;
 	void updateStatus();
 	// which tracking build is in use, and "Update tracking now" (x70-update.hpp): no OBS restart needed
-	class QLabel *updateLabel = nullptr;
+	class X70ElidedLabel *updateLabel = nullptr;
 	class QPushButton *updateButton = nullptr;
-	// the X70's Calibrate and Record (5 minutes for analysis), under the status line; their answers show in it
-	class QWidget *x70Row = nullptr;
+	// the bottom of the dock (x70-dock-tools.hpp): Calibrate, Record, Setup (source, filter, Show all region) and the
+	// update line; Calibrate and Record answer on the status line at the top
+	class X70DockTools *tools = nullptr;
 	class QPushButton *calButton = nullptr;
 	class QPushButton *recButton = nullptr;
 	void x70Press(const char *what);

@@ -545,6 +545,7 @@ private:
 	Segmented *joy_speed;
 	QLabel *joy_note; // what full stick means now: "full stick = 1 picture width a second · 9°/s"
 	PresetTile *tiles[6];
+	QWidget *moved_row; // the motors were off for a while (the head's mv)
 	Card *map_card;
 
 	// setup: the guided steps, the camera calibration, the movement feel, then the fine-tuning folded away
@@ -1074,6 +1075,26 @@ QWidget *HeadWindow::build_control()
 			tiles[i]->edit = [this, i]() { preset_edit(i); };
 		}
 		c->body->addLayout(g);
+		// the motors were off for a while: one quiet line, and "it did not move" to put it away
+		moved_row = new QWidget(c);
+		{
+			auto *mr = new QHBoxLayout(moved_row);
+			mr->setContentsMargins(0, 0, 0, 0);
+			mr->setSpacing(8);
+			auto *ml = label("", moved_row, "dim");
+			ml->setTextFormat(Qt::RichText);
+			ml->setText(
+				"<span style='color:#ffb347'>\xe2\x97\x8f</span>&nbsp; The motors were off for a "
+				"while. If the camera moved, presets and limits are off by as much: save them again, "
+				"or set the limits again under Setup.");
+			auto *ok = button("It did not move", moved_row, "link");
+			ok->setToolTip("Keeps the presets and limits as they are and puts this note away.");
+			mr->addWidget(ml, 1);
+			mr->addWidget(ok, 0, Qt::AlignTop);
+			QObject::connect(ok, &QPushButton::clicked, [this]() { cmd("/set?mvok=1"); });
+		}
+		moved_row->hide();
+		c->body->addWidget(moved_row);
 		c->body->addWidget(
 			label("Presets live in the head: the joystick box's buttons and OBS's presets recall the "
 			      "same six. A preset clicked here or in the dock while tracking runs pauses tracking, so "
@@ -1155,6 +1176,7 @@ void HeadWindow::refresh_control()
 			a->hide();
 		}
 	}
+	moved_row->setVisible(s.valid && s.mv);
 	const double now = clock_s();
 	const bool follow_wait = follow_sent > 0.0 && now - follow_sent < 3.0 && s.trk == follow_was;
 	if (!follow_wait)

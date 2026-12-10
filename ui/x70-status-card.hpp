@@ -30,7 +30,7 @@ public:
 		head->setWordWrap(false);
 		head->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // elided, never widens the dock
 		QFont hf = head->font();
-		hf.setBold(true);
+		hf.setWeight(QFont::DemiBold); // the one headline: weight, not shouting
 		head->setFont(hf);
 		note = new QLabel(this);
 		note->setTextFormat(Qt::PlainText);

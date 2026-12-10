@@ -157,6 +157,7 @@ class Head:
             "vn": getattr(self, "vn", [0, 0]), "dpw": self.dpw, "v2": 1, "tpro": [60.0, 40.0, 10.0],
             "ts": [11, 1, 2, 255, 255, 15, 1, 131, 120, 30, 200],  # "Following him ->", as the plugin sends it
             "jw": 9.0 if self.gp > 0 else 0, "jws": 2,  # the picture width the sticks work in, from OBS now
+            "mv": getattr(self, "mv", 0),  # the motors were off for a while (cleared by /set?mvok=1)
         }
 
 
@@ -227,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
                     H.inv[1] ^= 1
                 if "auto" in q:
                     H.autoupd ^= 1
+                if "mvok" in q:
+                    H.mv = 0
                 H.ev("settings changed: %s" % u.query)
             elif p == "/j":
                 H.stick = [float(q.get("x", 0)), float(q.get("y", 0))]
@@ -300,8 +303,10 @@ def main():
     ap.add_argument("--state", default="ready", choices=["fresh", "setup", "ready"])
     ap.add_argument("--fw", type=int, default=47)
     ap.add_argument("--lat", type=int, default=48)
+    ap.add_argument("--moved", action="store_true", help="the motors were off for a while (mv=1)")
     a = ap.parse_args()
     H = Head(a.state, a.fw, a.lat)
+    H.mv = 1 if a.moved else 0
     Server(("127.0.0.1", a.port), Handler).serve_forever()
 
 

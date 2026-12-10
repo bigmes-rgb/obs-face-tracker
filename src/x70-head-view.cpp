@@ -132,6 +132,12 @@ std::vector<check> health(const status &s)
 	else
 		h.push_back({lv_attention, "Motors are switched off", "Switch them on with \"Motors powered\" below.",
 			     pg_motors});
+	if (s.mv)
+		h.push_back(
+			{lv_attention, "The motors were off for a while",
+			 "If the camera was moved, presets and limits point elsewhere: set the limits again, or say it "
+			 "did not move under Presets.",
+			 pg_drive});
 	if (s.pl && s.tl)
 		h.push_back({lv_good, "Travel limits set", "", pg_none});
 	else

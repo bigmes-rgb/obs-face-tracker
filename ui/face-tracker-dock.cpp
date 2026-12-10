@@ -18,6 +18,7 @@
 #include "x70-status-card.hpp"
 #include "x70-follow-row.hpp"
 #include "x70-head-strip.hpp"
+#include "x70-dock-tools.hpp"
 #include "x70-head-window.hpp"
 #include "x70-head-find.hpp"
 #include "tip-text.hpp"
@@ -401,6 +402,20 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	setAttribute(Qt::WA_DeleteOnClose);
 
 	mainLayout = new QVBoxLayout(this);
+	mainLayout->setContentsMargins(6, 6, 6, 6);
+	mainLayout->setSpacing(6);
+	// From the top: what the camera is doing (the one headline), what the operator presses (LOCK, Release, Pause; the
+	// head's presets), the head's own quiet line, the picture, and at the bottom, small, the tools and what is set
+	// once (x70-dock-tools.hpp). The bottom widgets are made here and placed after the picture.
+	tools = new X70DockTools(this);
+	calButton = tools->cal;
+	recButton = tools->rec;
+	targetSelector = tools->source;
+	enableButton = tools->enable;
+	propertyButton = tools->props;
+	notrackButton = tools->notrack;
+	updateLabel = tools->updateLabel;
+	updateButton = tools->updateButton;
 
 	// ---- the status card (x70-status-card.hpp): what the X70 tracking is doing, in plain English
 	statusCard = new X70StatusCard(this);
@@ -425,26 +440,17 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		updateFollow(); // "Locking..." at once; "LOCKED" (or why not, on the status line) after the next look
 	});
 
-	// ---- Calibrate and Record, right under the status line (which answers them)
+	// ---- Calibrate and Record: at the bottom, small (the status line at the top answers them)
 	{
-		x70Row = new QWidget(this);
-		auto *row = new QHBoxLayout(x70Row);
-		row->setContentsMargins(0, 0, 0, 0);
-		calButton = new QPushButton(obs_module_text("Calibrate"), x70Row);
+		calButton->setText(obs_module_text("Calibrate"));
 		calButton->setToolTip(wrapped_tip(obs_module_text(
 			"Measures how the camera moves: it turns a few degrees and comes back (about 10 s). Do it with the "
-			"presenter standing still in the picture, before the service. The line above says whether it "
+			"presenter standing still in the picture, before the service. The line at the top says whether it "
 			"started, and why not.")));
-		recButton = new QPushButton(obs_module_text("Record 5 min"), x70Row);
+		recButton->setText(obs_module_text("Record 5 min"));
 		recButton->setToolTip(wrapped_tip(obs_module_text(
 			"Records what the tracker sees and does for 5 minutes (press again to stop sooner), for analysis "
 			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected.")));
-		row->addWidget(calButton, 1);
-		row->addWidget(recButton, 1);
-		// its own height only: a plain QWidget takes a share of the dock's spare height, and the two buttons then
-		// floated in an empty band (build 74)
-		x70Row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-		mainLayout->addWidget(x70Row);
 		connect(calButton, &QPushButton::clicked, this, [this]() {
 			// one rule with the X70 Head window: asked first while OBS is live (it shows in the stream)
 			if (ok_if_live(this, obs_module_text("Calibrate while OBS is live?"),
@@ -454,7 +460,6 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 				x70Press("calibrate");
 		});
 		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
-		x70Row->hide();
 	}
 
 	// ---- the X70 head: its line, its presets, a fix (x70-head-strip.hpp)
@@ -463,6 +468,10 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	headStrip->hide();
 	mainLayout->addWidget(headStrip);
 	headStrip->open = [](int page) { open_head_window(page); };
+	headStrip->moved_ok = [this]() {
+		if (head->link)
+			head->link->cmd("/set?mvok=1");
+	};
 	headStrip->preset = [this](int n) {
 		if (!head->link)
 			return;
@@ -487,27 +496,17 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		return true;
 	};
 
-	targetSelector = new QComboBox(this);
 	init_target_selector(targetSelector);
-	mainLayout->addWidget(targetSelector);
 	connect(targetSelector, &QComboBox::currentTextChanged, this, &FTDock::targetSelectorChanged);
-
-	// setting up, not used during the service: the filter switch and its window, side by side
-	{
-		auto *row = new QHBoxLayout();
-		row->setSpacing(6);
-		enableButton = new QPushButton("", this);
-		enableButton->setCheckable(true);
-		row->addWidget(enableButton, 1);
-		connect(enableButton, &QPushButton::clicked, this, &FTDock::enableButtonClicked);
-		propertyButton = new QPushButton(obs_module_text("Properties"), this);
-		row->addWidget(propertyButton, 1);
-		connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
-		mainLayout->addLayout(row);
-	}
+	// setting up, not used during the service (in Setup at the bottom): the filter switch and its window
+	propertyButton->setText(obs_module_text("Properties"));
+	connect(enableButton, &QPushButton::clicked, this, &FTDock::enableButtonClicked);
+	connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
 
 	ftWidget = new FTWidget(data, this);
 	mainLayout->addWidget(ftWidget, 1); // the preview takes all the spare height
+	// the head's presets: small, under the picture (not in front while zoom is not part of them yet)
+	mainLayout->addWidget(headStrip->presetBar());
 	ftWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	connect(ftWidget, &FTWidget::removeDock, this, &FTDock::removeDock);
@@ -534,24 +533,12 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 				ftWidget);
 	});
 
-	notrackButton = new QCheckBox(obs_module_text("Show all region"), this);
-	mainLayout->addWidget(notrackButton);
+	notrackButton->setText(obs_module_text("Show all region"));
 
-	// ---- at the bottom, small: the tracking build in use, and the update without restarting OBS
-	{
-		auto *row = new QHBoxLayout();
-		updateLabel = new QLabel(this);
-		updateLabel->setWordWrap(false);
-		updateLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // one line, never widens
-		updateLabel->setStyleSheet("color: #9aa0ab; font-size: 10px;");
-		updateButton = new QPushButton(obs_module_text("Check for updates"), this);
-		row->addWidget(updateLabel, 1);
-		row->addWidget(updateButton, 0);
-		mainLayout->addLayout(row);
-		connect(updateButton, &QPushButton::clicked, this, [this]() { updateAll(); });
-		updateLabel->hide();
-		updateButton->hide();
-	}
+	// ---- at the bottom, small: Calibrate, Record, Setup; the update line when it has news (x70-dock-tools.hpp)
+	mainLayout->addWidget(tools);
+	updateButton->setText(obs_module_text("Check for updates"));
+	connect(updateButton, &QPushButton::clicked, this, [this]() { updateAll(); });
 	connect(notrackButton,
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 		&QCheckBox::stateChanged,
@@ -783,12 +770,8 @@ void FTDock::updateStatus()
 	if (!ok || !head || !*head) {
 		calldata_free(&cd);
 		statusCard->hide();
-		x70Row->hide();
 		headStrip->hide();
-		if (updateLabel) {
-			updateLabel->hide();
-			updateButton->hide();
-		}
+		tools->set_x70(false);
 		return;
 	}
 	const QString h = QString::fromUtf8(head);
@@ -825,13 +808,8 @@ void FTDock::updateStatus()
 					   : QString(obs_module_text("Record 5 min"));
 	if (recButton->text() != rec_text)
 		recButton->setText(rec_text);
-	const bool recording = left >= 0;
-	if (recButton->property("rec").toBool() != recording) {
-		recButton->setProperty("rec", recording);
-		recButton->setStyleSheet(recording ? "QPushButton{background:#a3261d;color:white;font-weight:bold}"
-						   : QString());
-	}
-	x70Row->show();
+	tools->set_recording(left >= 0);
+	tools->set_x70(true);
 
 	updateHead(head_address, (int)reversed);
 }
@@ -954,24 +932,23 @@ void FTDock::updateHead(const std::string &address, int reversed)
 		headStrip->hide();
 	}
 
-	if (!updateLabel)
-		return;
 	// the bottom line: the tracking build in use (and what its last check found), then the head and the box
 	QString line = QString::fromStdString(x70update::status_line());
 	const x70head::status &s = head->st;
 	const bool head_ok = head->link && s.valid && s.online && s.answering;
 	bool head_new = false;
+	// the news first (the line is cut at the end when the dock is narrow), then what is in use
 	if (head->link && head->up.active && head->up.end != 0) {
-		line += head->up.end == 1 ? QString("  \xc2\xb7  Head updated to build %1").arg(head->up.head_build)
-					  : QString("  \xc2\xb7  Head update did not finish: %1")
-						    .arg(QString::fromStdString(head->up.why));
-	} else if (head_ok) { // the head's build is on its own line above: here only news
+		line = (head->up.end == 1
+				? QString("Head updated to build %1").arg(head->up.head_build)
+				: QString("Head update did not finish: %1").arg(QString::fromStdString(head->up.why))) +
+		       "  \xc2\xb7  " + line;
+	} else if (head_ok) {
 		head_new = s.update_available();
 		if (head_new)
-			line += QString("  \xc2\xb7  Head build %1 is ready").arg(s.lat);
+			line = QString("Head build %1 is ready").arg(s.lat) + "  \xc2\xb7  " + line;
 	}
-	updateLabel->setText(line);
-	updateLabel->setToolTip(wrapped_tip(line));
+	updateLabel->set_full(line);
 	const bool head_busy = head->up.active && head->up.end == 0;
 	const bool checking = x70update::busy() || (head_ok && s.chk) || now < head->checking_until;
 	const bool tracking_new = x70update::available() > 0; // found by a check, not switched to yet
@@ -995,13 +972,10 @@ void FTDock::updateHead(const std::string &address, int reversed)
 				  "streaming or recording, a newer tracking is switched to at once (tracking pauses for "
 				  "a moment); while it is, this only says what is there, and the button becomes Update "
 				  "tracking. A newer head build makes this button Update all.")));
-	if (head_busy || head_new || tracking_new)
-		updateButton->setStyleSheet("QPushButton{background:#5b4520;color:#ffe3b8;font-weight:bold;"
-					    "border:1px solid #ffb347;border-radius:4px;padding:3px 8px}");
-	else
-		updateButton->setStyleSheet(QString());
-	updateLabel->show();
-	updateButton->show();
+	tools->set_update_accent(head_busy || head_new || tracking_new);
+	// by itself only with news; otherwise under Setup, where Check for updates is
+	tools->set_update_news(head_busy || head_new || tracking_new || checking ||
+			       (head->link && head->up.active && head->up.end != 0));
 }
 
 // The update button. The tracking: a newer build an earlier check found is switched to now (after a question while OBS

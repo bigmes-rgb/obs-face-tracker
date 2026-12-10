@@ -29,6 +29,15 @@ static const float SIM_SAME = 0.6f;     // this similar: the same person (used t
 static const float SIM_NEW_VIEW = 0.7f; // below this against every remembered view: remember this view as well
 // Taking a lost presenter back: only someone about his size in the picture (as Trackmind's lock gate, 70-140 %).
 static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
+// Manual (LOCK): taking him back after he has been out of sight for coast_time asks for more. On clothing of
+// SIM_SAME alone, anywhere, a person in a similar dark suit (0.62) and a screen showing him (0.9) were taken, and the
+// camera stayed on them. Now: within NEAR_LOST body heights of where he was lost SIM_SAME is still enough; anywhere
+// else his clothing must match at SIM_STRONG; never a person who was seen in the same look as him (somebody else, or
+// a picture of him on a screen); and a person already followed as somebody new becomes him only if that person first
+// appeared near where he was lost, after he was lost, or after RETAKE_LOOKS looks in a row at SIM_STRONG.
+static const float NEAR_LOST = 0.75f;
+static const float SIM_STRONG = 0.7f;
+static const int RETAKE_LOOKS = 2;
 
 void presenter_tracker::take_measurements(std::vector<measurement> &out)
 {
@@ -58,6 +67,10 @@ void presenter_tracker::shift_for_camera(track_s &tr, double t_from, double t_to
 	tr.cx.p += dx;
 	tr.top.p += dy;
 	tr.core.p += dx;
+	tr.seen_cx += dx;
+	tr.seen_top += dy;
+	tr.born_cx += dx;
+	tr.born_top += dy;
 }
 
 void presenter_tracker::reset()
@@ -173,6 +186,11 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.off_cx = tr.off_top = tr.off_core = 0.0f;
 	tr.off_ok = tr.core_off_ok = false;
 	tr.disagree = 0;
+	tr.with_pr = 0;
+	tr.pr_like = 0;
+	tr.seen_cx = tr.born_cx = (d.x0 + d.x1) * 0.5f;
+	tr.seen_top = tr.born_top = d.y0;
+	tr.t_born = t;
 	ax_init(tr.core, (d.x0 + d.x1) * 0.5f, MEAS * tr.h);
 	tr.hands_up = false;
 	if (d.has_sig) {
@@ -198,6 +216,22 @@ void presenter_tracker::request_lock(float x, float y)
 	have_request = true;
 	req_x = x;
 	req_y = y;
+}
+
+// Is this detection another confirmed person, one seen together with the presenter (so not him)?
+bool presenter_tracker::on_another(const pt_det &d, int skip) const
+{
+	const float dcx = (d.x0 + d.x1) * 0.5f, dh = d.y1 - d.y0;
+	for (size_t j = 0; j < tracks.size(); j++) {
+		const track_s &o = tracks[j];
+		if ((int)j == skip || o.id == presenter_id || !o.confirmed || o.with_pr != presenter_id)
+			continue;
+		const float ratio = dh / std::max(1.0f, o.h);
+		if (fabsf(dcx - o.cx.p) < GATE_STILL * o.h && fabsf(d.y0 - o.top.p) < GATE_STILL * o.h &&
+		    ratio > SIZE_GATE_LO && ratio < SIZE_GATE_HI)
+			return true;
+	}
+	return false;
 }
 
 void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
@@ -285,6 +319,16 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 				if (p.sim < need)
 					continue;
 			}
+			if (manual && tr.id == presenter_id && since > coast_time) {
+				// near where he was lost: where the track coasted to, or where a look last saw him
+				const float lx = ((d.x0 + d.x1) * 0.5f - tr.seen_cx) / tr.h,
+					    ly = (d.y0 - tr.seen_top) / tr.h;
+				const bool near = std::min(dist, sqrtf(lx * lx + ly * ly)) <= NEAR_LOST;
+				if (!near && tr.n_sig > 0 && d.has_sig && p.sim < SIM_STRONG)
+					continue;
+				if (on_another(d, (int)ti))
+					continue;
+			}
 			p.cost = 0.5f * dist / gate + 0.5f * (1.0f - p.sim);
 			p.ti = (int)ti;
 			p.di = (int)di;
@@ -293,6 +337,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	}
 	std::sort(pairs.begin(), pairs.end(), [](const pair_s &a, const pair_s &b) { return a.cost < b.cost; });
 	std::vector<char> track_used(tracks.size(), 0), det_used(dets.size(), 0);
+	const track_s *const pr0 = presenter(); // (the tracks do not move until step 3)
+	float pr_look_sim = -1.0f;              // how well the presenter's clothing matched where this look found him
 	for (size_t k = 0; k < pairs.size(); k++) {
 		const pair_s &p = pairs[k];
 		if (track_used[p.ti] || det_used[p.di])
@@ -300,6 +346,12 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		track_used[p.ti] = det_used[p.di] = 1;
 		track_s &tr = tracks[p.ti];
 		const pt_det &d = dets[p.di];
+		if (tr.id == presenter_id)
+			pr_look_sim = p.sim;
+		else if (pr0)
+			tr.pr_like = d.has_sig && pr0->n_sig > 0 && track_similarity(*pr0, d) >= SIM_STRONG
+					     ? tr.pr_like + 1
+					     : 0;
 		const float dcx = (d.x0 + d.x1) * 0.5f;
 		// A followed presenter: the follower moves the track, and this look (of an older picture) teaches how its
 		// box sits on the person, and checks that it is still on them.
@@ -348,6 +400,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			ax_update(tr.top, d.y0, MEAS * tr.h);
 			tr.cx.v = std::max(-LOOK_V_MAX * tr.h, std::min(LOOK_V_MAX * tr.h, tr.cx.v));
 		}
+		tr.seen_cx = dcx;
+		tr.seen_top = d.y0;
 		if (tr.id == presenter_id) {
 			look_found = true;
 			look_box[0] = d.x0;
@@ -544,6 +598,10 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 	}
 
+	for (size_t j = 0; j < tracks.size(); j++)
+		if (!track_used[j])
+			tracks[j].pr_like = 0; // looks in a row
+
 	// 2b. the follower sits on somebody else: another person this look found is where the follower puts the
 	// presenter (it slid onto someone who crossed in front). Stop it; the looks place the presenter again. (Before,
 	// the camera swung about 2 degrees towards the passer-by and back while every screen said LOCKED.)
@@ -564,9 +622,10 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 	}
 
-	// 3. a lost presenter who is back somewhere else: recognised by the clothing
+	// 3. a lost presenter who is back somewhere else: recognised by the clothing. (Manual: in step 2 near where he
+	// was lost, else as a new person below.)
 	track_s *pr = presenter();
-	if (pr && t - pr->t_seen > coast_time && pr->n_sig > 0) {
+	if (pr && !manual && t - pr->t_seen > coast_time && pr->n_sig > 0) {
 		int back = -1;
 		float back_sim = SIM_SAME;
 		for (size_t di = 0; di < dets.size(); di++) {
@@ -585,10 +644,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		if (back >= 0) {
 			const pt_det &d = dets[back];
 			det_used[back] = 1;
+			pr_look_sim = back_sim;
 			pr->w = d.x1 - d.x0;
 			pr->h = d.y1 - d.y0;
 			ax_init(pr->cx, (d.x0 + d.x1) * 0.5f, MEAS * pr->h);
 			ax_init(pr->top, d.y0, MEAS * pr->h);
+			pr->seen_cx = (d.x0 + d.x1) * 0.5f;
+			pr->seen_top = d.y0;
 			pr->t_state = pr->t_seen = t;
 			pr->fol = false;
 			fol_stop = true;
@@ -609,6 +671,15 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const track_s &o = tracks[i];
 			if (o.id == presenter_id || o.n_sig == 0 || t - o.t_seen > 0.3)
 				continue;
+			if (manual) {
+				if (o.with_pr == presenter_id)
+					continue;
+				const float bx = (o.born_cx - pr->seen_cx) / pr->h,
+					    by = (o.born_top - pr->seen_top) / pr->h;
+				const bool born_near = o.t_born > pr->t_seen && sqrtf(bx * bx + by * by) <= NEAR_LOST;
+				if (!born_near && o.pr_like < RETAKE_LOOKS)
+					continue;
+			}
 			if (o.h / std::max(1.0f, pr->h) < SIZE_GATE_LO || o.h / std::max(1.0f, pr->h) > SIZE_GATE_HI)
 				continue;
 			float sim = 0.0f;
@@ -628,16 +699,34 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			pr->h = o.h;
 			pr->t_state = o.t_state;
 			pr->t_seen = o.t_seen;
+			pr->seen_cx = o.seen_cx;
+			pr->seen_top = o.seen_top;
 			pr->fol = false;
 			fol_stop = true;
+			pr_look_sim = back_sim;
 			tracks.erase(tracks.begin() + back);
 		}
 	}
 
+	// Whoever this look found together with the presenter, while his own clothing confirmed him, is somebody else
+	// (an interpreter, a picture of him on a screen): in manual mode never taken for him later.
+	pr = presenter();
+	const bool pr_here = pr && pr->t_seen >= t && pr_look_sim >= SIM_SAME;
+	if (pr_here)
+		for (size_t i = 0; i < tracks.size(); i++)
+			if (tracks[i].id != presenter_id && tracks[i].t_seen >= t)
+				tracks[i].with_pr = presenter_id;
+
 	// 4. detections nobody claimed are new people
 	for (size_t di = 0; di < dets.size(); di++) {
-		if (!det_used[di] && dets[di].score >= conf_new)
+		if (!det_used[di] && dets[di].score >= conf_new) {
+			const track_s *q = presenter();
+			const bool like = q && q->n_sig > 0 && dets[di].has_sig &&
+					  track_similarity(*q, dets[di]) >= SIM_STRONG;
 			start_track(dets[di], t);
+			tracks.back().pr_like = like ? 1 : 0;
+			tracks.back().with_pr = pr_here ? presenter_id : 0;
+		}
 	}
 
 	// 5. forget people who have gone. The presenter is kept: for lock_hold seconds in automatic mode, and until

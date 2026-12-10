@@ -2439,15 +2439,20 @@ QWidget *HeadWindow::build_software()
 		core_line = label("", c, "dim");
 		core_update = button("Update tracking now", c);
 		core_update->setToolTip("Fetches the newest tracking from GitHub and switches to it while OBS runs. "
-					"Tracking pauses for a moment and picks the presenter up again.");
+					"Tracking pauses for a moment and picks the presenter up again. While OBS "
+					"streams or records, it asks first.");
 		c->body->addWidget(core_line);
 		auto *inst = button("Plugin installer on GitHub", c, "link");
-		inst->setToolTip(
-			"For a new OBS plugin (the window, the dock): close OBS, run the installer, open OBS.");
+		inst->setToolTip("For a newer plugin build (the camera link, the detector, the dock, this window): "
+				 "close OBS, run the installer, open OBS.");
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
 		QObject::connect(core_update, &QPushButton::clicked, [this]() {
-			if (hooks.update_tracking)
-				hooks.update_tracking();
+			if (!hooks.update_tracking)
+				return;
+			ask_live("Switch the tracking now?",
+				 "If GitHub has a newer tracking build, it is switched to now: tracking pauses for a "
+				 "moment and picks the presenter up again at its next look.",
+				 "Update tracking now", [this]() { hooks.update_tracking(); });
 		});
 		QObject::connect(inst, &QPushButton::clicked, []() {
 			QDesktopServices::openUrl(
@@ -2539,7 +2544,7 @@ void HeadWindow::refresh_software()
 		up_close->setVisible(uw.finished() || uw.end == 1);
 	}
 	const std::string cl = hooks.tracking_line ? hooks.tracking_line() : std::string();
-	core_line->setText(cl.empty() ? "The tracking build in use shows here." : qs(cl));
+	core_line->setText(cl.empty() ? "The plugin's build and the tracking build in use show here." : qs(cl));
 	const bool busy = hooks.tracking_busy && hooks.tracking_busy();
 	core_update->setEnabled(!busy && hooks.update_tracking);
 	core_update->setText(busy ? "Checking..." : "Update tracking now");

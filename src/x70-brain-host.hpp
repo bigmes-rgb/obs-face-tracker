@@ -28,8 +28,20 @@ int generation(); // changes each time another brain becomes current
 // Load a brain library and make it current if it fits (same X70_BRAIN_ABI, a newer build than the one in use, or
 // 'force'). False with the reason in 'message' otherwise.
 bool load_library(const std::string &path, std::string &message, bool force = false);
-// Once, at start: the newest brain already downloaded, if it is newer than the plugin's own.
+// Once, at start: the newest brain already downloaded, if it is newer than the plugin's own, and if OBS closed
+// cleanly the last time it ran with it (see load_build()). Otherwise the plugin's own brain, and start_note() says why.
 void load_newest_installed();
+// Load a downloaded build (library_dir()/library_name(build)) as load_library() does, with a guard against a build
+// that brings OBS down: a file 'running-<build>' in library_dir() is written before the build is loaded, and removed
+// when the plugin unloads cleanly (clean_exit()). One still there at the next start means that OBS crashed, or was
+// ended from Task Manager, while that build ran: load_newest_installed() then does not use it.
+bool load_build(int build, std::string &message);
+// That build's 'running-<build>' file is there from an earlier OBS run (not written by this one).
+bool left_running(int build);
+// Why a downloaded build was not used at start ("" when nothing was left out).
+std::string start_note();
+// The plugin unloads cleanly (obs_module_unload): the 'running-<build>' files this run wrote go.
+void clean_exit();
 // Where downloaded brains are kept, and how they are named: x70-brain-<build>-<platform>-abi<N><suffix>.
 std::string library_dir();
 const char *platform_name();  // windows-x64, macos-universal, linux-x86_64

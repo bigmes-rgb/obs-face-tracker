@@ -24,6 +24,7 @@ std::mutex mtx;
 std::string last; // what the last check found
 std::thread worker;
 std::atomic<bool> running{false};
+std::atomic<int> newer{0}; // available()
 
 void say(const std::string &s)
 {
@@ -76,14 +77,25 @@ bool url_ok(const std::string &u)
 	return true;
 }
 
-void run()
+// A transfer that stalls (poor Wi-Fi) ends within about 15 s, so closing OBS during a check never waits for long.
+const std::vector<std::string> stall_limits = {"--connect-timeout", "10", "--speed-limit", "1000",
+					       "--speed-time",      "15"};
+
+std::vector<std::string> with_stall_limits(std::vector<std::string> args)
+{
+	args.insert(args.begin(), stall_limits.begin(), stall_limits.end());
+	return args;
+}
+
+void run(what w)
 {
 	const x70brain::module *now = x70brain::current();
-	say(std::string("checking for a newer tracking version (in use: ") + now->name + ")...");
+	newer = 0;
+	say(std::string("checking for a newer tracking build (in use: ") + now->name + ")...");
 	std::string json;
-	if (!curl({"-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H",
-		   "User-Agent: obs-face-tracker-x70",
-		   "https://api.github.com/repos/" X70_UPDATE_REPO "/releases/latest"},
+	if (!curl(with_stall_limits({"-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H",
+				     "User-Agent: obs-face-tracker-x70",
+				     "https://api.github.com/repos/" X70_UPDATE_REPO "/releases/latest"}),
 		  json)) {
 		say("could not reach GitHub (no internet, or curl is missing). Tracking goes on unchanged.");
 		return;
@@ -133,13 +145,37 @@ void run()
 		say("the update's address or checksum is not what it should be; not used.");
 		return;
 	}
+	const std::string b = std::to_string(build);
+	const bool not_closed_cleanly = x70brain::left_running(build);
+	if (w == what::check_only && not_closed_cleanly) {
+		// live, and this is the build OBS did not close cleanly with: say so, so nobody tries it on air unawares
+		newer = build;
+		say("tracking build " + b +
+		    " is available, but OBS did not close cleanly the last time it ran with it. It is not switched to "
+		    "while OBS is streaming or recording; best try it again after the service (Update tracking).");
+		return;
+	}
+	if (w == what::check_only) {
+		newer = build;
+		say("tracking build " + b +
+		    " is available. It is not switched to while OBS is streaming or recording: press Update tracking to "
+		    "switch now (tracking pauses for a moment).");
+		return;
+	}
+	if (w == what::switch_newer && not_closed_cleanly) {
+		newer = build;
+		say("tracking build " + b +
+		    " is available, but OBS did not close cleanly the last time it ran with it, so it is not switched to "
+		    "by itself. Press Update tracking to try it again.");
+		return;
+	}
 	const std::string dir = x70brain::library_dir();
 	os_mkdirs(dir.c_str());
 	const std::string final_path = dir + "/" + x70brain::library_name(build);
 	const std::string part = final_path + ".part";
-	say("downloading build " + std::to_string(build) + "...");
+	say("downloading tracking build " + b + "...");
 	std::string ignored;
-	if (!curl({"-fsSL", "--max-time", "300", "-o", part, url}, ignored)) {
+	if (!curl(with_stall_limits({"-fsSL", "--max-time", "300", "-o", part, url}), ignored)) {
 		os_unlink(part.c_str());
 		say("the download failed. Tracking goes on unchanged.");
 		return;
@@ -157,23 +193,29 @@ void run()
 		return;
 	}
 	std::string msg;
-	if (x70brain::load_library(final_path, msg))
-		say("switched to build " + std::to_string(build) +
-		    " while running. Tracking picks the presenter up again at its next look.");
-	else
+	if (!x70brain::load_build(build, msg)) {
 		say(msg);
+		return;
+	}
+	const x70brain::module *own = x70brain::builtin();
+	std::string done = "switched the tracking to build " + b +
+			   " while running; it picks the presenter up again at its next look.";
+	if (build > own->build)
+		done += std::string(" The plugin itself (camera link, dock, detector) is still ") + own->name +
+			": close OBS after the service and run the plugin installer to bring those to build " + b + ".";
+	say(done);
 }
 } // namespace
 
-void start()
+void start(what w)
 {
 	bool expected = false;
 	if (!running.compare_exchange_strong(expected, true))
 		return;
 	if (worker.joinable())
 		worker.join();
-	worker = std::thread([]() {
-		run();
+	worker = std::thread([w]() {
+		run(w);
 		running = false;
 	});
 }
@@ -183,13 +225,36 @@ bool busy()
 	return running;
 }
 
+int available()
+{
+	const int b = newer;
+	return b > x70brain::current()->build ? b : 0;
+}
+
+bool available_not_closed_cleanly()
+{
+	const int b = available();
+	return b > 0 && x70brain::left_running(b);
+}
+
 std::string status_line()
 {
 	const x70brain::module *m = x70brain::current();
-	std::string s = std::string("Tracking ") + m->name + (m == x70brain::builtin() ? " (built in)" : " (updated)");
-	std::lock_guard<std::mutex> lk(mtx);
-	if (!last.empty())
-		s += ": " + last;
+	const x70brain::module *own = x70brain::builtin();
+	std::string s = std::string("Plugin ") + own->name + " \xc2\xb7 tracking " + m->name +
+			(m == own ? " (built in)" : " (downloaded)");
+	std::string why;
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		why = last;
+	}
+	if (why.empty())
+		why = x70brain::start_note();
+	if (why.empty() && m != own && m->build > own->build)
+		why = std::string("the camera link, dock and detector are still ") + own->name +
+		      " (the plugin installer brings them to " + m->name + ").";
+	if (!why.empty())
+		s += ": " + why;
 	return s;
 }
 
@@ -204,4 +269,10 @@ void shutdown()
 extern "C" void x70_update_shutdown(void)
 {
 	x70update::shutdown();
+}
+
+// The plugin's own build (the release's x70-<build>), for the OBS log at start.
+extern "C" int x70_plugin_build(void)
+{
+	return x70brain::builtin()->build;
 }

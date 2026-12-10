@@ -146,7 +146,8 @@ static x70_head_hooks window_hooks()
 			obs_frontend_open_source_filters(parent);
 	};
 	h.tracking_line = []() { return x70update::status_line(); };
-	h.update_tracking = []() { x70update::start(); };
+	// "Update tracking now" (the window asks first while OBS is live): a person asked for this switch
+	h.update_tracking = []() { x70update::start(x70update::what::switch_any); };
 	h.tracking_busy = []() { return x70update::busy(); };
 	h.live = []() { return obs_frontend_streaming_active() || obs_frontend_recording_active(); };
 	// the tracker's calibration of the camera, from the filter the window's head belongs to
@@ -951,21 +952,28 @@ void FTDock::updateHead(const std::string &address, int reversed)
 	updateLabel->setToolTip(wrapped_tip(line));
 	const bool head_busy = head->up.active && head->up.end == 0;
 	const bool checking = x70update::busy() || (head_ok && s.chk) || now < head->checking_until;
+	const bool tracking_new = x70update::available() > 0; // found by a check, not switched to yet
 	updateButton->setEnabled(!head_busy && !x70update::busy());
-	updateButton->setText(head_busy  ? QString(obs_module_text("Updating the head..."))
-			      : checking ? QString(obs_module_text("Checking..."))
-			      : head_new ? QString(obs_module_text("Update all"))
-					 : QString(obs_module_text("Check for updates")));
+	updateButton->setText(head_busy      ? QString(obs_module_text("Updating the head..."))
+			      : checking     ? QString(obs_module_text("Checking..."))
+			      : head_new     ? QString(obs_module_text("Update all"))
+			      : tracking_new ? QString(obs_module_text("Update tracking"))
+					     : QString(obs_module_text("Check for updates")));
 	updateButton->setToolTip(wrapped_tip(
 		head_new ? obs_module_text(
-				   "Updates the tracking (while OBS runs; the stream goes on), then the X70 head and "
-				   "the joystick box (the camera cannot move for about a minute while the head "
-				   "restarts). The X70 Head window shows each step.")
-			 : obs_module_text(
-				   "Asks GitHub for the newest tracking, head and joystick box builds. A newer "
-				   "tracking is switched to at once while OBS runs (tracking pauses for a moment); a "
-				   "newer head build makes this button Update all.")));
-	if (head_busy || head_new)
+				   "Updates the tracking (OBS keeps running; while it streams or records, it only says "
+				   "which tracking build is there), then the X70 head and the joystick box (the camera "
+				   "cannot move for about a minute while the head restarts). The X70 Head window shows "
+				   "each step.")
+		: tracking_new
+			? obs_module_text("Switches to the newer tracking build now: tracking pauses for a moment and "
+					  "picks the presenter up again. While OBS streams or records, it asks first.")
+			: obs_module_text(
+				  "Asks GitHub for the newest tracking, head and joystick box builds. While OBS is not "
+				  "streaming or recording, a newer tracking is switched to at once (tracking pauses for "
+				  "a moment); while it is, this only says what is there, and the button becomes Update "
+				  "tracking. A newer head build makes this button Update all.")));
+	if (head_busy || head_new || tracking_new)
 		updateButton->setStyleSheet("QPushButton{background:#5b4520;color:#ffe3b8;font-weight:bold;"
 					    "border:1px solid #ffb347;border-radius:4px;padding:3px 8px}");
 	else
@@ -974,11 +982,38 @@ void FTDock::updateHead(const std::string &address, int reversed)
 	updateButton->show();
 }
 
-// The update button: the tracking checks (and switches to a newer one by itself); the head is asked for its newest
-// build, and when there is a newer one, it and the joystick box are updated (after a question while OBS is live).
+// The update button. The tracking: a newer build an earlier check found is switched to now (after a question while OBS
+// streams or records); otherwise it is a check, which switches to a newer build by itself only while OBS is not live.
+// The head is asked for its newest build, and when there is a newer one, it and the joystick box are updated (after a
+// question while OBS is live).
 void FTDock::updateAll()
 {
-	x70update::start();
+	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
+	if (const int tracking_new = x70update::available()) {
+		bool go = true;
+		if (live && x70update::available_not_closed_cleanly())
+			// the build OBS did not close cleanly with last time: on air, the safe answer is the default
+			go = QMessageBox::question(
+				     this, obs_module_text("Switch the tracking now?"),
+				     QString(obs_module_text(
+						     "OBS is live, and OBS did not close cleanly the last time it ran with "
+						     "tracking build %1. Switching to it now could stop OBS during the "
+						     "service; best try it after the service.\n\nSwitch now anyway?"))
+					     .arg(tracking_new),
+				     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+		else if (live)
+			go = QMessageBox::question(
+				     this, obs_module_text("Switch the tracking now?"),
+				     QString(obs_module_text(
+						     "OBS is live. Switching to tracking build %1 pauses the tracking for a "
+						     "moment; it picks the presenter up again at its next look.\n\n"
+						     "Switch now?"))
+					     .arg(tracking_new)) == QMessageBox::Yes;
+		if (go)
+			x70update::start(x70update::what::switch_any);
+	} else {
+		x70update::start(live ? x70update::what::check_only : x70update::what::switch_newer);
+	}
 	const x70head::status &s = head->st;
 	if (!head->link || !(s.valid && s.online && s.answering)) {
 		updateStatus();

@@ -3538,6 +3538,23 @@ static void cb_set_state(void *data, calldata_t *cd)
 		emit_state_changed(s);
 	}
 
+	// A preset recalled in the dock or the X70 Head window while tracking runs: once the camera got there, the tracker
+	// pulled it back to the person (or cut to the wide shot). Pause instead, so the camera stays at the preset, and
+	// say how to follow again. Released (nobody followed): the camera stays there anyway.
+	long long preset = -1;
+	if (calldata_get_int(cd, "preset", &preset) && preset >= 0 && !s->is_paused && obs_source_enabled(s->context) &&
+	    (x70_follow_packed(s) & 15) != (int)x70::who_released) {
+		const std::string n = std::to_string(preset + 1);
+		s->is_paused = true;
+		x70_note(s, x70::by_person, "pause", "tracking paused: preset " + n + " recalled");
+		emit_state_changed(s);
+		if (s->ui)
+			s->ui->say(
+				"Preset " + n +
+					": tracking paused, so the camera stays there. Press Resume to follow again.",
+				2, x70_now(), 15.0);
+	}
+
 	bool reset = false;
 	calldata_get_bool(cd, "reset", &reset);
 	if (reset)

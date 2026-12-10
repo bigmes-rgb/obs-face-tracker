@@ -128,6 +128,20 @@ static std::string find_head_address(OBSSource &filter_out)
 	return ctx.addr;
 }
 
+// A preset recalled from the dock or the X70 Head window: while tracking runs, the filter pauses so the camera stays
+// at the preset, and its status line says to press Resume to follow again.
+static void preset_recalled(obs_source_t *filter, int n)
+{
+	proc_handler_t *ph = filter ? obs_source_get_proc_handler(filter) : nullptr;
+	if (!ph)
+		return;
+	calldata_t cd;
+	uint8_t stack[128];
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_int(&cd, "preset", n);
+	proc_handler_call(ph, "set_state", &cd);
+}
+
 static x70_head_hooks window_hooks()
 {
 	x70_head_hooks h;
@@ -180,6 +194,10 @@ static x70_head_hooks window_hooks()
 		calldata_init_fixed(&cd, stack, sizeof(stack));
 		calldata_set_bool(&cd, "calibrate", true);
 		proc_handler_call(ph, "set_state", &cd);
+	};
+	h.preset_recalled = [](int n) {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		preset_recalled(f, n);
 	};
 	h.finding = []() { return window_finding; };
 	h.find_head = []() { window_find_now = true; };
@@ -446,8 +464,12 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	mainLayout->addWidget(headStrip);
 	headStrip->open = [](int page) { open_head_window(page); };
 	headStrip->preset = [this](int n) {
-		if (head->link)
-			head->link->cmd("/p?n=" + std::to_string(n));
+		if (!head->link)
+			return;
+		head->link->cmd("/p?n=" + std::to_string(n));
+		OBSSource target = get_source();
+		preset_recalled(target, n);
+		updateStatus();
 	};
 	headStrip->flip = [this](int axis) {
 		if (!head->link)

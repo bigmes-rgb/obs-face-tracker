@@ -104,13 +104,97 @@ static int slow_connect_test(int head_port)
 	return failures;
 }
 
+// legacy-stop: the older law drives (a head not calibrated yet, or an older head) and sets a speed on every picture.
+// When the pictures stop (the filter switched off, the capture signal lost, OBS stalled) nothing sets a speed any
+// more. The link used to repeat the last speed every 0.4 s on its own, so the head's 3 s stop timer never fired and
+// the camera turned on to its limit. It must stop within about 1 s. Then the same after protocol 2 took over: when
+// protocol 2 stops, the older law's last speed must not come back (it can be the other way).
+static int legacy_stop_test(libvisca_thread *link)
+{
+	struct rep
+	{
+		double t;
+		float pan, vpan;
+	};
+	std::vector<rep> all;
+	// what = 0: nothing sets a speed, 1: the older law at `speed` (table units), 2: protocol 2 at `speed` (deg/s);
+	// every 33 ms, as OBS's pictures at 30 a second
+	auto run = [&](double secs, int what, float speed) {
+		const double t0 = now_s();
+		double last_set = -1.0;
+		while (now_s() - t0 < secs) {
+			if (what == 1)
+				link->set_pantiltzoom_speed(speed, 0.0f, 0.0f);
+			else if (what == 2)
+				link->set_speed_deg(speed, 0.0f);
+			if (what)
+				last_set = now_s();
+			std::vector<ptz_backend::head_report> r;
+			link->take_reports(r);
+			for (auto &x : r)
+				all.push_back({x.t, x.pan, x.vpan});
+			os_sleep_ms(33);
+		}
+		return last_set;
+	};
+	// after `from`: when the camera was still for good (s after `from`), its fastest speed the wrong way (deg/s, + =
+	// the way `bad` points), and how far it went in the last `tail` seconds (deg)
+	auto after = [&](double from, double to, float bad, double tail, double &still, float &wrong, float &drift) {
+		still = -1.0;
+		wrong = 0.0f;
+		float p0 = NAN, p1 = NAN;
+		for (auto &x : all) {
+			if (x.t < from || x.t > to)
+				continue;
+			if (std::fabs(x.vpan) > 0.02f)
+				still = -1.0;
+			else if (still < 0.0)
+				still = x.t - from;
+			wrong = std::max(wrong, x.vpan * bad);
+			if (x.t >= to - tail) {
+				if (std::isnan(p0))
+					p0 = x.pan;
+				p1 = x.pan;
+			}
+		}
+		drift = std::isnan(p0) ? 99.0f : std::fabs(p1 - p0);
+	};
+	// 1. the older law at 6 table units (1.2 deg/s on the head) for 3 s, then nothing for 5 s
+	const double a_last = run(3.0, 1, 6.0f);
+	float vmax = 0.0f;
+	for (auto &x : all)
+		vmax = std::max(vmax, x.vpan);
+	check(vmax > 1.1f, "the older law drives the camera (deg/s)", vmax, "> 1.1");
+	run(5.0, 0, 0.0f);
+	double still;
+	float wrong, drift;
+	after(a_last, now_s(), -1.0f, 2.5, still, wrong, drift);
+	// (stopped 0.5 s after the last speed, then about 0.3 s of braking from 1.2 deg/s; before, it never stopped)
+	check(still >= 0.0 && still < 1.1, "speeds stop: the camera is still within (s)", still, "< 1.1");
+	check(drift < 0.01f, "...and stays still (deg moved in the last 2.5 s)", drift, "< 0.01");
+	// 2. the older law at +6 for 2 s, protocol 2 at -3 deg/s for 2 s, then nothing for 4 s (OBS stalls)
+	run(2.0, 1, 6.0f);
+	const double b_last = run(2.0, 2, -3.0f);
+	run(4.0, 0, 0.0f);
+	after(b_last, now_s(), 1.0f, 2.0, still, wrong, drift);
+	check(wrong < 0.05f, "protocol 2 stops: the older law's last speed does not come back (deg/s)", wrong,
+	      "< 0.05");
+	// (from 3 deg/s: stopped 0.5 s after the last speed, then 0.4 s of braking)
+	check(still >= 0.0 && still < 1.2, "...the camera is still within (s)", still, "< 1.2");
+	check(drift < 0.01f, "...and stays still (deg moved in the last 2 s)", drift, "< 0.01");
+	link->release();
+	os_sleep_ms(200);
+	printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
 int main(int argc, char **argv)
 {
 	const int port = argc > 1 ? atoi(argv[1]) : 5678;
 	const char *mode =
 		argc > 2
 			? argv[2]
-			: "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost / lag-reconnect
+			: "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost / lag-reconnect / legacy-stop
 	if (strcmp(mode, "slow-connect") == 0)
 		return slow_connect_test(port);
 	obs_data_t *d = obs_data_create();
@@ -189,6 +273,8 @@ int main(int argc, char **argv)
 		link->set_tracker_status(ts);
 	}
 	check(link->link_up(), "the camera answers (link up)", link->link_up(), "1");
+	if (strcmp(mode, "legacy-stop") == 0)
+		return legacy_stop_test(link);
 	if (strcmp(mode, "outage") == 0) {
 		// The head stops answering (pretend-head --outage 2:12) while the tracker drives it: the link gives up and
 		// asks again, gets no answer and is marked down ("No camera connection"). Then the tracker stops asking for

@@ -59,7 +59,9 @@ jobs:
           # slow-connect: first an address where the connection hangs: settings changes must not wait for it (they run on
           # OBS's video thread), and the link must give it up and take the right address
           # proto-lost: the answers to the protocol question are lost on the first connection; the link must ask again
-          for mode in v2 legacy late outage refuse slow-connect proto-lost; do
+          # legacy-stop: the older law's speeds stop (the filter switched off, the capture lost): the camera must stop
+          # within about 1 s, not run on to its limit; and its last speed must not come back when protocol 2 stops
+          for mode in v2 legacy late outage refuse slow-connect proto-lost legacy-stop; do
             port=$((5700 + RANDOM % 200))
             extra=""; [ "$mode" = legacy ] && extra="--legacy"
             # late: the pretend head answers two requests after the plugin has stopped waiting (a Wi-Fi stall)
@@ -84,6 +86,9 @@ jobs:
           ./test-x70-link $pp lag-reconnect; rc=$?
           kill $HP $PP || true
           [ $rc -eq 0 ] || exit $rc
+          # the last older-law speed the head received was a stop
+          grep ' fine ' head-legacy-stop.log | tail -1 | grep -q ' fine 0.00 0.00$' || { echo "the last speed was not a stop"; exit 1; }
+          echo "the last older-law speed the head received was a stop"
           # the head received the tracker's status for its phone pages, exactly as sent
           grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
           echo "the status for the phone pages reached the head exactly as sent"

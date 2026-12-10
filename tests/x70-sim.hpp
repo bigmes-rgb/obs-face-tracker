@@ -42,6 +42,10 @@ struct config
 				   // top edge (the follower's box stuck there while he moves on)
 	float report_stale = 0.0f; // s: the head's angle reports carry where it was this long ago (a camera link out
 				   // of step, 29 Nov 2026: every answer read one or more requests late)
+	// every bad_every s the follower gives no reading for bad_gap s, then bad_n readings bad_off of the width to the
+	// right of him (a box on something else for a picture or two after a gap: pressure test, 10 Dec 2026)
+	float bad_every = 0.0f, bad_gap = 0.2f, bad_off = 0.10f;
+	int bad_n = 1;
 };
 
 struct trace
@@ -131,6 +135,8 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 	double next_look = 0.0;
 	bool stuck_set = false;
 	float stuck_y = 0.0f;
+	double next_bad = c.bad_every > 0.0f ? c.bad_every : 1e18, bad_gap_until = -1.0;
+	int bad_left = 0;
 	float sent_p = 1e9f, sent_t = 1e9f;
 	double last_send = -1.0;
 
@@ -174,8 +180,19 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 				yt = stuck_y + nd(rng) * c.noise * truth.width;
 			const float body_px = sb / truth.deg_per_px();
 			const double arrival = now + c.video_delay;
-			frames.push_back({arrival + (c.follower ? c.follower_ms * 1e-3 : c.look_proc), arrival, xp, yt,
-					  body_px, c.follower, cam_p});
+			if (now >= next_bad) {
+				next_bad += c.bad_every;
+				bad_gap_until = now + c.bad_gap;
+				bad_left = c.bad_n;
+			}
+			const bool in_gap = now < bad_gap_until;
+			if (!in_gap && bad_left > 0) {
+				bad_left--;
+				xp += c.bad_off * truth.width;
+			}
+			if (!in_gap)
+				frames.push_back({arrival + (c.follower ? c.follower_ms * 1e-3 : c.look_proc), arrival, xp,
+						  yt, body_px, c.follower, cam_p});
 		}
 		if (c.follower && c.looks_too &&
 		    now >= next_look) { // a detector look: the right person (slower, noisier)

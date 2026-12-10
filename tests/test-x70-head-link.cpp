@@ -51,6 +51,8 @@ int main(int argc, char **argv)
 	status direct;
 	check(x70head::parse_status(body, direct) && direct.fw == 47, "its JSON parses (build 47)", num(direct.fw));
 	check(!x70head::parse_status("{\"a\":1}", direct), "something else is not taken for the status");
+	check(direct.jw == (direct.gp > 0 ? 9.0 : 0.0) && direct.jws == 2, "the joystick's picture width parses",
+	      num(direct.jw));
 
 	auto l = x70head::get(addr);
 	check(x70head::get(addr) == l, "one link per head address");
@@ -128,6 +130,23 @@ int main(int argc, char **argv)
 	g9.gp = 9.0;
 	ok = g9.feel_values(1, fm, fr) && fm == 90 && g9.feel_values(2, fm, fr) && fm == 135;
 	check(ok, "Balanced / Lively for 9 motor turns per camera turn", "90 / 135 rpm");
+	status js; // the joystick's full speed, as the head works it out
+	js.gp = 4.22;
+	js.max = 120;
+	js.jw = 9.0;
+	check(js.joy_words(0.5) == "1 picture width a second \xc2\xb7 9\xc2\xb0/s" &&
+		      js.joy_words(0.2) == "0.4 picture widths a second \xc2\xb7 4\xc2\xb0/s" &&
+		      js.joy_words(1.0) == "2 picture widths a second \xc2\xb7 18\xc2\xb0/s",
+	      "joystick speed in picture widths: Precise / Normal / Fast", js.joy_words(0.5));
+	js.max = 30; // 42.7 deg/s at the pan gear
+	js.jw = 25.0;
+	check(js.joy_words(1.0) == "43\xc2\xb0/s (top speed)", "... never past the top speed", js.joy_words(1.0));
+	check(std::fabs(js.joy_full_in(1.0) - 1.2) < 1e-9,
+	      "the stick reaches full speed in about 1.1 x Smoothness + 0.1 s", num(js.joy_full_in(1.0)));
+	status older = js; // an older head (no picture width) or the gears not known: as before
+	older.jw = 0;
+	check(older.joy_words(0.5) == "50% of top speed" && std::fabs(older.joy_full_in(1.0) - 2.0) < 1e-9,
+	      "an older head: a share of the top speed, full speed in 2 x Smoothness", older.joy_words(0.5));
 	l->cmd("/set?invt=1");
 	check(wait_until([&] { return l->get().inv[1] == 1; }, 2), "flip up / down");
 	l->cmd("/set?invt=1");

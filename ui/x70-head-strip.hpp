@@ -201,10 +201,12 @@ public:
 				     : QString();
 			if (b->styleSheet() != style)
 				b->setStyleSheet(style);
-			b->setToolTip(wrapped_tip(QString("Aim at preset %1, %2%3")
-							  .arg(i + 1)
-							  .arg(name)
-							  .arg(here ? " (the camera is there now)" : "")));
+			b->setToolTip(wrapped_tip(
+				QString("Aim at preset %1, %2%3. While someone is followed, tracking pauses so the camera "
+					"stays there: press Resume or LOCK to follow again.")
+					.arg(i + 1)
+					.arg(name)
+					.arg(here ? " (the camera is there now)" : "")));
 			b->setEnabled(s.online && s.answering);
 		}
 		presetRow->setVisible(n > 0);

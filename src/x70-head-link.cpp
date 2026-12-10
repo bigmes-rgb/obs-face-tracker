@@ -111,6 +111,30 @@ bool status::feel_values(int i, int &max_rpm, double &ramp_s) const
 	return true;
 }
 
+std::string status::joy_words(double x) const
+{
+	char b[80];
+	const double top = dps(0, max);
+	if (std::isnan(top) || jw <= 0) {
+		// an older head, or the gears not known: the head drives the stick as a share of the top speed
+		snprintf(b, sizeof b, "%.0f%% of top speed", x * 100.0);
+		return b;
+	}
+	const double n = std::round(x * 2.0 * 10.0) / 10.0, d = x * 2.0 * jw;
+	if (d > top)
+		snprintf(b, sizeof b, "%.0f\xc2\xb0/s (top speed)", top);
+	else
+		snprintf(b, sizeof b, "%g picture width%s a second \xc2\xb7 %.0f\xc2\xb0/s", n, n == 1.0 ? "" : "s", d);
+	return b;
+}
+
+double status::joy_full_in(double ramp_s) const
+{
+	// the head's joystick follow (x70_joystick_feel.h) reaches full speed in about 1.1 x Smoothness + 0.1 s; the
+	// older easing (an older head, or the gears not known) in 2 x Smoothness
+	return gp > 0 && jw > 0 ? ramp_s * 1.1 + 0.1 : ramp_s * 2.0;
+}
+
 int status::feel_now() const
 {
 	for (int i = 0; i < 3; i++) {
@@ -397,6 +421,8 @@ bool parse_status(const std::string &json, status &st)
 	n("v2", st.v2);
 	a("tpro", st.tpro, 3);
 	a("ts", st.ts, 11);
+	n("jw", st.jw);
+	n("jws", st.jws);
 	return true;
 }
 

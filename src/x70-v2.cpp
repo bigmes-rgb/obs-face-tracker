@@ -120,6 +120,21 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 	return true;
 }
 
+// Whether the head's reports say where the lens pointed at time t: a report at most a quarter second before t, and the
+// next one (if there is one yet) at most a quarter second after that one. In a spell without reports (Wi-Fi) the head's
+// history holds the angle of the newest report, and once they return it draws a straight line across the spell:
+// neither says how the lens moved, so the picture checks leave those pictures out. (The held angle against a picture
+// that still slid made a turning camera look reversed, and the head was held for 3 s while he walked out of the shot.)
+bool x70v2_state::head_known_at(double t) const
+{
+	const auto next = std::lower_bound(head_recent.begin(), head_recent.end(), t,
+					   [](const head_s &h, double v) { return h.t < v; });
+	if (next == head_recent.begin())
+		return false;
+	const double before = (next - 1)->t;
+	return t - before <= 0.25 && (next == head_recent.end() || next->t - before <= 0.25);
+}
+
 // Does the picture follow the head? With the switcher's program feed, the picture is another camera's whenever the
 // X70 is off air: the head turns and nothing slides. Then tracking holds (10 s, doubling to a minute while it
 // repeats) instead of steering the X70 by someone else's picture. Judged every tick on the last second: once the lens
@@ -157,7 +172,9 @@ void x70v2_state::check_picture_follows(double now, float second)
 		if (now - gm_recent[i].t > 3.0)
 			break;
 		float p1, t1, p2, t2;
-		if (gm_recent[i].conf < 0.6f || !hist.at(gm_recent[i - 1].t - geom.video_delay, p1, t1) ||
+		if (gm_recent[i].conf < 0.6f || !head_known_at(gm_recent[i - 1].t - geom.video_delay) ||
+		    !head_known_at(gm_recent[i].t - geom.video_delay) ||
+		    !hist.at(gm_recent[i - 1].t - geom.video_delay, p1, t1) ||
 		    !hist.at(gm_recent[i].t - geom.video_delay, p2, t2))
 			continue;
 		const double e = -geom.f_px * std::tan((p2 - p1) * RADF);
@@ -510,6 +527,11 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	// presenter's state would stay "on him" and the card green while he walks out of the shot. Pictures come 12 to
 	// 30 times a second; 1.5 s without one means the tracker is blind. The camera already holds (his estimate
 	// expires); say so, in red.
+	// The presenter tracker still calls him seen (no look has missed him yet: the first looks after a stall of OBS's
+	// ticks), but the law has no place for him (his estimate ran out): "On him" showed for a second while he was out
+	// of the picture. Lost sight of him for a moment, until the looks say which.
+	if (ps == presenter_tracker::st_locked && out.active && !out.found)
+		in.presenter = (int)presenter_tracker::st_coast;
 	const double pic_age = gm_recent.empty() ? 1e9 : now - gm_recent.back().t;
 	const bool no_picture = geom.valid() && !paused && pic_age > 1.5;
 	if (no_picture && (ps == presenter_tracker::st_locked || ps == presenter_tracker::st_coast))
@@ -633,6 +655,9 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	save_calibration = false;
 	out.active = false;
 	out.calibrating = cal.active() || (solving && !solving_auto);
+	// (whether the tick before this one stepped the law: see "starts afresh" below)
+	const bool law_skipped = law_t >= 0.0 && drive_t > law_t;
+	drive_t = now;
 	protocol = dev ? dev->protocol() : 0;
 	if (!dev || protocol < 2)
 		return false;
@@ -776,8 +801,10 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 		em.y_head_top = m.y_head; // the tracked head point: the middle of the face
 		em.body_h = m.body_h;
 		em.precise = m.precise;
-		if (est.update(em, geom, hist))
+		if (est.update(em, geom, hist)) {
 			minute_meas++;
+			meas_t = now;
+		}
 	}
 	est.expire(now, 1.5);
 	check_picture_follows(now, second);
@@ -819,6 +846,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	in.subj_vpan = vp;
 	in.subj_head = hh;
 	in.subj_vtilt = vh;
+	// (his quick speed and pace stay as last measured while his place is held: zeroing them there lost the walk's
+	// feed-forward, and a brisk walk out of a tight shot was lost for good more often)
 	in.subj_vpan_quick = est.get().vpan_quick;
 	in.subj_vpan_pace = est.get().vpan_pace;
 	in.subj_age = (float)std::max(0.0, now - est.get().t);
@@ -846,11 +875,43 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	row.subj_age = in.subj_age;
 	row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
 	law.set.pan_only = set.pan_only || tilt_reversed;
+	// Released, or nobody chosen (the presenter tracker looks for someone): the camera follows nobody. The law forgets
+	// whom it followed, so it does not turn after him (it took a Release while he walked for "lost at the edge of the
+	// picture" and kept turning his way for 2 s: 13 degrees in a picture 8 degrees wide, under "Following nobody").
+	// And when the ticks went on without it for a while (the head on protocol 1, the Calibrate button's moves), what
+	// it remembers is old: it starts afresh and waits to see him (back from 3 s of protocol 1 it turned 7 degrees at
+	// his speed of 3 s before, with no sighting). (A stall of OBS's ticks is not such a gap: the law carries on.)
+	if (ps == presenter_tracker::st_search || (law_skipped && now - law_t > LAW_GAP_S))
+		law.reset();
+	law_t = now;
 	out.law = law.step(in, second);
+	// No report from the head for a while (a Wi-Fi spell): where the camera points is not known, so pictures taken
+	// since are not placed on the stage (stage_estimator::update) and the law steers on his estimate moved forward.
+	// Once nothing has been placed for BLIND_AFTER_S, the camera eases to a hold (over BLIND_EASE_S), and holds until
+	// a picture of him is placed again. (A spell of 1-1.5 s while he walked made his estimated place fall back: the
+	// camera was sent the wrong way and he was lost. Held at once instead, a spell mid-walk loses him; never held,
+	// the camera ran 4 degrees past him when he stopped during the spell. Measured in the loop's stress test.)
+	{
+		x70::head_history::sample nr{};
+		const bool reported = hist.latest(nr);
+		const bool reports_late = !reported || now - nr.t > 0.25;
+		if (blind_t < 0.0 && reports_late && now - meas_t > BLIND_AFTER_S) {
+			blind_t = now;
+			say(by_link, "blind", -1,
+			    "no report from the head for %.1f s: where the camera points is not known, it holds",
+			    reported ? now - nr.t : 0.0);
+		}
+		if (blind_t >= 0.0 && meas_t > blind_t) {
+			blind_t = -1.0;
+			say(by_link, "blind", -1,
+			    "he is placed on the stage again: the hold for the head's reports ends");
+		}
+		blind_k = blind_t >= 0.0 ? std::max(0.0f, blind_k - second / BLIND_EASE_S) : 1.0f;
+	}
 	// the head has one profile for both axes: the pan limits (tilt asks for small, slow moves only)
 	dev->set_profile(out.law.pan_lim.accel, out.law.pan_lim.decel, out.law.pan_lim.jerk);
-	dev->set_speed_deg((held || pan_hold) ? 0.0f : out.law.vpan,
-			   (held || pan_hold || set.pan_only) ? 0.0f : out.law.vtilt);
+	dev->set_speed_deg((held || pan_hold) ? 0.0f : blind_k * out.law.vpan,
+			   (held || pan_hold || set.pan_only) ? 0.0f : blind_k * out.law.vtilt);
 
 	out.active = true;
 	out.found = in.found;
@@ -1598,7 +1659,9 @@ void x70v2_state::check_directions(double now)
 		if (now - gm_recent[i].t > 1.5)
 			break;
 		float p1, t1, p2, t2;
-		if (gm_recent[i].conf < 0.6f || !hist.at(gm_recent[i - 1].t - geom.video_delay, p1, t1) ||
+		if (gm_recent[i].conf < 0.6f || !head_known_at(gm_recent[i - 1].t - geom.video_delay) ||
+		    !head_known_at(gm_recent[i].t - geom.video_delay) ||
+		    !hist.at(gm_recent[i - 1].t - geom.video_delay, p1, t1) ||
 		    !hist.at(gm_recent[i].t - geom.video_delay, p2, t2))
 			continue;
 		// the camera turns right: the background slides left; it tilts up: the background slides down

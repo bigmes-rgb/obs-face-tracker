@@ -13,9 +13,12 @@
 //   g++ -O2 -std=c++17 tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon
 //   gunzip -k tests/data/sermon-2026-12-06-stage.csv.gz
 //   ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv
+//   ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv glitches
+// The second form: glitches in the follower's readings (pressure test, 10 Dec 2026) the camera must not swing on.
 #include "x70-sim.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -88,7 +91,7 @@ struct steadiness
 {
 	double minutes = 0, samples = 0;
 	int moves = 0, tiny = 0, turns = 0, long_moves = 0, surges = 0;
-	double wobble = 0, moving = 0, off_p99 = 0, off_mean = 0, out = 0;
+	double wobble = 0, moving = 0, off_p99 = 0, off_mean = 0, out = 0, off20 = 0;
 };
 
 // The head's speed, 30 a second. A move: the head turning faster than 0.02 degrees/s.
@@ -190,6 +193,7 @@ static void add_steadiness(const trace &tr, steadiness &s)
 	for (float e : ae) {
 		s.off_mean += e;
 		s.out += e > 0.5f; // he is outside the picture
+		s.off20 += e > 0.2f;
 	}
 	s.samples += (double)n;
 	s.minutes += (tt.back() - tt.front()) / 60.0;
@@ -243,6 +247,85 @@ static void replay(const std::vector<stage_path> &shots, const config &c, const 
 	check(lag <= 0.90, "lag his movement -> camera (s)", lag, "<= 0.90");
 }
 
+// Part of one recording, its clock starting at 0. His true place: the middle (median) of his readings over a second,
+// which readings that run away for half a second and snap back do not move as an average does.
+static stage_path cut(const stage_path &p, double t0, double t1)
+{
+	stage_path q;
+	for (size_t i = 0; i < p.t.size(); i++)
+		if (p.t[i] >= t0 && p.t[i] <= t1) {
+			std::vector<float> w;
+			for (size_t j = i >= 15 ? i - 15 : 0; j <= std::min(p.t.size() - 1, i + 15); j++)
+				w.push_back(p.meas[j]);
+			std::nth_element(w.begin(), w.begin() + (long)(w.size() / 2), w.end());
+			q.t.push_back(p.t[i] - t0);
+			q.pan.push_back(w[w.size() / 2]);
+			q.meas.push_back(p.meas[i]);
+			q.head.push_back(p.head[i]);
+			q.body.push_back(p.body[i]);
+		}
+	return q;
+}
+
+// Glitches in the follower's readings (pressure test, 10 Dec 2026): the camera must not swing away from him on them.
+// ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv glitches
+static int glitches(const std::vector<stage_path> &shots, const config &day, const x70::law_settings &set)
+{
+	// 1. The second recording at 276-278 s: he had stopped, and his readings ran away at 5-7 degrees/s for half a
+	// second and snapped back, twice (most likely the head's angle reports standing still while it turned). The
+	// estimate took a run up as a walk within three pictures, and the camera swung away from him and back: here
+	// 41-47 % of the width off centre at worst and 5-5.8 degrees of camera travel in 4 s, where he stepped about
+	// 1.3 degrees (with the fix of 10 Dec: 18 % and 0.8 degrees).
+	if (shots.size() < 2) {
+		printf("the sermon file has no second recording\n");
+		return 1;
+	}
+	const stage_path p = cut(shots[1], 250.0, 300.0);
+	for (int link = 0; link < 2; link++) {
+		config c = day;
+		c.spike_rate = link ? day.spike_rate : 0.0f;
+		const trace tr = run(p, c, set);
+		double worst = 0, cam = 0, lo = 1e9, hi = -1e9;
+		for (size_t i = 1; i < tr.t.size(); i++)
+			if (tr.t[i] >= 26.0 && tr.t[i] < 30.0) {
+				worst = std::max(worst, (double)std::fabs(tr.err[i]) / tr.true_width_deg);
+				cam += std::fabs(tr.cam[i] - tr.cam[i - 1]);
+				lo = std::min(lo, (double)tr.subj[i]);
+				hi = std::max(hi, (double)tr.subj[i]);
+			}
+		printf("\n== 6 Dec, second recording, 276-280 s (his readings run away and snap back, twice): %s\n",
+		       link ? "as on the day" : "a clean Wi-Fi link");
+		printf("   worst off-centre %.0f%%, camera travel %.2f degrees (his place within %.2f degrees)\n", 100 * worst,
+		       cam, hi - lo);
+		check(worst <= 0.30, "worst off-centre (share of width)", worst, "<= 0.30");
+		check(cam <= 2.0, "camera travel (degrees)", cam, "<= 2.0");
+	}
+	// 2. Every 7 s, 0.2 s without a reading and then one or two boxes 10 % of the width to one side (a box on
+	// someone else for a picture or two), over the whole 10 minutes. The first reading after the gap set his speed on
+	// its own (6.8 degrees/s), and the camera started after it each time and came back: here p99 off-centre 35-36 %,
+	// 10 % of the time more than 20 % off, 17-19 moves a minute (with the fix: 21 %, 0.9 %, 13).
+	for (int n = 1; n <= 2; n++) {
+		config c = day;
+		c.bad_every = 7.0f;
+		c.bad_gap = 0.2f;
+		c.bad_off = 0.10f;
+		c.bad_n = n;
+		steadiness s;
+		for (const auto &q : shots)
+			add_steadiness(run(q, c, set), s);
+		const double moves = s.moves / s.minutes, off20 = s.off20 / s.samples;
+		printf("\n== 6 Dec, both recordings, as on the day, every 7 s a 0.2 s gap then %d box%s 10%% to one side\n",
+		       n, n > 1 ? "es" : "");
+		printf("   moves %.1f/min, off-centre p99 %.1f%%, more than 20%% off %.1f%% of the time\n", moves,
+		       100 * s.off_p99, 100 * off20);
+		check(s.off_p99 <= 0.28, "worst off-centre, 99th percentile (share of width)", s.off_p99, "<= 0.28");
+		check(off20 <= 0.04, "time more than 20 % of the width off centre (share)", off20, "<= 0.04");
+		check(moves <= 15.5, "moves per minute", moves, "<= 15.5");
+	}
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
 int main(int argc, char **argv)
 {
 	std::vector<stage_path> shots;
@@ -265,6 +348,8 @@ int main(int argc, char **argv)
 	x70::feel_normal(set);
 	set.comfort = 0.10f;
 	set.lead = 0.0f;
+	if (argc > 2 && !strcmp(argv[2], "glitches"))
+		return glitches(shots, c, set);
 	replay(shots, c, set, "as on the day (Normal feel, Wi-Fi spikes 300 ms, 1 every 3 s)", true);
 	config c2 = c;
 	c2.spike_rate = 0.0f;

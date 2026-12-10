@@ -52,7 +52,7 @@ struct status
 	    utry = 0;                // updating: stage (1 asking, 2 downloading, 3 installed, 4 failed), percent, try
 	int chk = 0;                 // asking GitHub for the newest build
 	int obs = 0;                 // OBS has talked to it in the last 3 s
-	double jsc = 0;              // joystick speed, share of the top speed
+	double jsc = 0;              // joystick speed: full stick = jsc x 2 picture widths a second (gears known)
 	int heap = 0, blk = 0;       // free memory, largest free piece (KB)
 	std::string msg;             // the head's note (update result, "Stop the head first")
 	int sd = 0;                  // guided setup steps done: 1 directions, 2 centre, 4 movement feel
@@ -69,6 +69,8 @@ struct status
 	int v2 = 0;                  // OBS drives it with the new protocol
 	double tpro[3] = {0, 0, 0};  // tracker's motion profile
 	long ts[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1}; // the tracker's status, as the phone pages show it
+	double jw = 0; // picture width the sticks work in, degrees (0: not sent, older head or gears not known)
+	int jws = 0;   // ... from: 2 OBS now, 1 the last one OBS sent, 0 assumed (9 degrees)
 
 	// derived, the same as the head's page
 	bool gears_known() const { return gp > 0 && gt > 0; }
@@ -80,6 +82,11 @@ struct status
 	bool feel_values(int i, int &max_rpm, double &ramp_s) const; // false: needs the gears
 	const char *wifi_words() const;                              // strong / good / weak / very weak
 	bool update_available() const { return lat > fw && fw > 0; }
+	// The joystick's full speed for joystick speed x, as the head works it out: with the pan gear known, x x 2
+	// picture widths a second, never past the top speed; else a share of the top speed. "1 picture width a
+	// second · 9°/s", "43°/s (top speed)" or "50% of top speed".
+	std::string joy_words(double x) const;
+	double joy_full_in(double ramp_s) const; // seconds the stick takes to reach full speed
 };
 
 // The head's recommended movement feels, as its page has them: name, top speed (deg/s), smoothness (s).

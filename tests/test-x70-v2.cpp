@@ -91,8 +91,15 @@ public:
 	int head_state(int) override { return joystick ? 2 : 0; }
 	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
 	void set_tracker_status(const tracker_status &s) override { trk.push_back({now, s.flags}); }
+	// A Wi-Fi spell: no reports from quiet_from to quiet_to; with quiet_cmds the commands are lost too (the head keeps
+	// the last one it got, until its deadman)
+	double quiet_from = -1.0, quiet_to = -1.0;
+	bool quiet_cmds = false;
+	bool quiet(double t) const { return t >= quiet_from && t < quiet_to; }
 	void set_speed_deg(float p, float t) override
 	{
+		if (quiet_cmds && quiet(now))
+			return;
 		want_p = p;
 		want_t = t;
 		cmd_t = now;
@@ -129,7 +136,9 @@ public:
 		motor_t += st.v * (float)dt;
 		play(motor_p, cam_p, BACK_PAN);
 		play(motor_t, cam_t, BACK_TILT);
-		if (t >= next_report) {
+		if (t >= next_report && quiet(t)) {
+			next_report += 0.025;
+		} else if (t >= next_report) {
 			next_report += 0.025;
 			head_report r;
 			r.t = t -
@@ -337,13 +346,15 @@ struct one_person_rig
 	float prev_phys = 0;
 	bool have = false, locked = false;
 	int fn = 0;
+	float F = F_TRUE; // focal length in pixels (the picture's width in degrees)
 
-	explicit one_person_rig(const std::string &dir)
+	explicit one_person_rig(const std::string &dir, float hfov = HFOV)
 	{
+		F = 960.0f / std::tan(0.5f * hfov * RAD);
 		pt.manual = true;
 		v2.session_dir = dir;
 		x70v2_settings set;
-		set.f_per_width = F_TRUE / W;
+		set.f_per_width = F / W;
 		set.delay = DELAY;
 		set.back_pan = BACK_PAN;
 		set.back_tilt = BACK_TILT;
@@ -370,8 +381,8 @@ struct one_person_rig
 			if (pictures) {
 				pic pc{t + DELAY, 0.0f, 0.0f, 0.0f, false, false};
 				if (have)
-					pc.dx = -F_TRUE * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
-				pc.px = 0.5f * W + F_TRUE * std::tan((subj - phys) * RAD);
+					pc.dx = -F * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
+				pc.px = 0.5f * W + F * std::tan((subj - phys) * RAD);
 				pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
 				pc.look = fn % 4 == 0;
 				fn++;
@@ -566,6 +577,108 @@ static int picture_freeze_test(const std::string &dir)
 #endif
 
 #ifndef X70_VIA_BRAIN
+// He walks right at v deg/s from t0 to t1 (half-second ramps at each end), from 0.5 degrees: where he stands, by time
+static float walk_right(double t, double t0, double t1, float v)
+{
+	const double R = 0.5, a = t0 - 0.5 * R, b = t1 - 0.5 * R;
+	auto ramp_int = [R](double u) {
+		return u <= 0 ? 0.0 : u >= R ? u - 0.5 * R : 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
+	};
+	return 0.5f + v * (float)(ramp_int(t - a) - ramp_int(t - b));
+}
+
+// Release pressed while he walks (an 8-degree picture, 1 m/s at 15 m: 3.8 degrees a second). The camera kept
+// turning after him for 1.9 s (13 degrees) while the dock said "Following nobody": the law took the Release for a
+// presenter walking out of the shot and pursued him. Released, the camera must only brake: nobody is followed.
+static int release_walking_test(const std::string &dir)
+{
+	printf("== Release while he walks: the camera brakes and holds, 'Following nobody'\n");
+	one_person_rig r(dir, 8.0f);
+	const double rel_at = 11.5; // 1.5 s into his walk, while the camera still catches up with him
+	float v_at_rel = 0.0f, phys_rel = 0.0f, v_asked = 0.0f, v_words = 0.0f;
+	std::string words;
+	x70::status_id id_words = x70::st_none;
+	float subj = 0.5f, phys = 0.0f;
+	for (double t = 0.0; t < 20.0; t += 0.001) {
+		subj = walk_right(t, 10.0, 14.0, 3.8f); // 15 degrees
+		phys = r.head.cam_p;
+		r.step(t, phys, subj, true);
+		if (t >= rel_at && t - 0.001 < rel_at) {
+			r.pt.reset(); // the dock's Release (face_tracker_manager: reset_requested)
+			r.pt.manual = true;
+			v_at_rel = r.head.sp.v;
+			phys_rel = phys;
+		}
+		if (t > rel_at + 0.1)
+			v_asked = std::max(v_asked, std::fabs(r.head.want_p));
+		if (t >= rel_at + 1.5 && t - 0.001 < rel_at + 1.5) {
+			id_words = r.status(words).id;
+			v_words = std::fabs(r.head.sp.v);
+		}
+	}
+	r.finish();
+	check(v_at_rel > 2.0f, "he was being followed at the Release (deg/s)", v_at_rel, "> 2");
+	check(v_asked < 0.3f, "no pan asked for from 0.1 s after the Release (deg/s)", v_asked, "< 0.3");
+	check(phys - phys_rel < 4.0f, "the lens turned after the Release (braking only, deg)", phys - phys_rel, "< 4");
+	check(id_words == x70::st_nobody, "'Following nobody' 1.5 s after the Release", id_words, "22");
+	check(v_words < 0.5f, "...while the camera is still (deg/s)", v_words, "< 0.5");
+	printf("    1.5 s after the Release: %s\n", words.c_str());
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
+// The head's reports stop for 1.5 s while he walks (a Wi-Fi spell; 8-degree picture, 3.8 degrees a second): the
+// pictures of him were placed on the stage with the angle of the last report, so he seemed to slow down and stop, and
+// when the reports came back the camera was sent the wrong way and then ran past him; and the picture checks took the
+// held angle against a picture that still slid for a reversed pan, and held the head for 3 s while he walked out of the
+// shot. Once with the commands getting through, once with them lost too (the head then keeps the last one until its
+// deadman). The lens must never turn against his walk, nor run far past him, he must not be lost, and he must be in
+// the shot after.
+static int head_reports_stop_test(const std::string &dir)
+{
+	printf("== the head's reports stop for 1.5 s while he walks: never the wrong way, no run past him\n");
+	const double walk0 = 10.0, walk1 = 14.0, q0 = 11.5, q1 = 13.0;
+	const float hfov = 8.0f;
+	for (int cmds_lost = 0; cmds_lost < 2; cmds_lost++) {
+		printf("  -- %s\n", cmds_lost ? "reports and commands lost" : "reports lost, commands get through");
+		one_person_rig r(dir, hfov);
+		r.head.quiet_from = q0;
+		r.head.quiet_to = q1;
+		r.head.quiet_cmds = cmds_lost != 0;
+		// the picture's edge for the detector (the rig sees him while his centre is 130 px inside it)
+		const float edge = std::atan((0.5f * W - 130.0f) / r.F) / RAD;
+		float wrong = 0.0f, past = 0.0f, prev = 0.0f;
+		double out_s = 0.0;
+		float subj = 0.5f, phys = 0.0f;
+		for (double t = 0.0; t < 25.0; t += 0.001) {
+			subj = walk_right(t, walk0, walk1, 3.8f); // 15 degrees
+			phys = r.head.cam_p;
+			r.step(t, phys, subj, true);
+			if (t > walk0) {
+				if (t < walk1 + 1.0) // (not the ease back onto him a few seconds after he stops)
+					wrong += std::max(0.0f, prev - phys); // he walks right: the lens turning left
+				if (t > walk1)
+					past = std::max(past, phys - subj);
+				if (std::fabs(subj - phys) > edge)
+					out_s += 0.001;
+			}
+			prev = phys;
+		}
+		r.finish();
+		check(wrong < 0.3f, "the lens turned against his walk (deg)", wrong, "< 0.3");
+		check(past < 1.6f, "...ran past him after he stopped (deg; a fifth of the picture)", past, "< 1.6");
+		check(out_s < 1.5, "he was out of the picture (s)", out_s, "< 1.5");
+		// (catching up after the spell, the camera can stop up to a fifth of the picture past him: the law leaves
+		// that until he walks again, see docs/HANDOFF.md)
+		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
+		      std::fabs(subj - phys), "< 1.6");
+	}
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+#endif
+
+#ifndef X70_VIA_BRAIN
 // The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
 // blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
 // 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
@@ -641,6 +754,10 @@ int main(int argc, char **argv)
 		return filter_off_test(dir);
 	if (argc > 2 && strcmp(argv[2], "older-protocol") == 0)
 		return older_protocol_test(dir);
+	if (argc > 2 && strcmp(argv[2], "release-walking") == 0)
+		return release_walking_test(dir);
+	if (argc > 2 && strcmp(argv[2], "head-reports-stop") == 0)
+		return head_reports_stop_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

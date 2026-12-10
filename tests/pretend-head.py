@@ -58,7 +58,8 @@ class Profile:  # port of x70_motion_profile.h profile_step
 
 lock = threading.Lock()
 state = dict(pan=0.0, tilt=0.0, want_p=0.0, want_t=0.0, acc=8.0, dec=14.0, jerk=60.0, last_cmd=0.0, n_v2=0,
-             n_report=0, profile_msgs=0)
+             n_report=0, profile_msgs=0, fine=False)
+TRACK_SCALE = 0.2  # the older law's exact speeds (06 7E) are speed-table units; the head turns them into deg/s
 prof = [Profile(), Profile()]
 log = open(args.log, 'w') if args.log else None
 
@@ -68,8 +69,9 @@ def motion():
         time.sleep(0.01)
         now = time.monotonic(); dt = now - last; last = now
         with lock:
-            # deadman: protocol-2 speeds stop 0.6 s after the last command
-            if now - state['last_cmd'] > 0.6: state['want_p'] = state['want_t'] = 0.0
+            # deadman: protocol-2 speeds stop 0.6 s after the last command, the older law's exact speeds after 3 s
+            # (the head's VISCA_DEADMAN_MS), so a link that keeps repeating a speed keeps the camera turning
+            if now - state['last_cmd'] > (3.0 if state['fine'] else 0.6): state['want_p'] = state['want_t'] = 0.0
             if args.blocked: state['want_p'] = state['want_t'] = 0.0
             prof[0].step(state['want_p'], state['acc'], state['dec'], state['jerk'], dt)
             prof[1].step(state['want_t'], state['acc'], state['dec'], state['jerk'], dt)
@@ -98,7 +100,15 @@ def speeds(q):
     pv = s16(unnib(q[0:4])); tv = s16(unnib(q[4:8]))
     with lock:
         state['want_p'] = pv * 0.01; state['want_t'] = tv * 0.01; state['last_cmd'] = time.monotonic(); state['n_v2'] += 1
+        state['fine'] = False
     if log: log.write('%.4f speeds %.2f %.2f\n' % (time.monotonic() - t0, pv * 0.01, tv * 0.01)); log.flush()
+
+def fine(q):  # the older law's exact speeds, 8x 01 06 7E pppp tttt FF: hundredths of a table unit, tilt + = down
+    pv = s16(unnib(q[0:4])); tv = s16(unnib(q[4:8]))
+    with lock:
+        state['want_p'] = pv * 0.01 * TRACK_SCALE; state['want_t'] = -tv * 0.01 * TRACK_SCALE
+        state['last_cmd'] = time.monotonic(); state['fine'] = True
+    if log: log.write('%.4f fine %.2f %.2f\n' % (time.monotonic() - t0, pv * 0.01, tv * 0.01)); log.flush()
 
 DONE = bytes([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF])
 def handle(p):
@@ -114,6 +124,7 @@ def handle(p):
         return bytes([0x90, 0x60, 0x02, 0xFF])
     if p[1] == 0x01:
         if not args.legacy and n >= 13 and p[2] == 0x06 and p[3] == 0x7F: speeds(p[4:12])
+        elif n >= 13 and p[2] == 0x06 and p[3] == 0x7E: fine(p[4:12])  # older heads know it too
         elif not args.legacy and n >= 17 and p[2] == 0x7E and p[3] == 0x03:
             a = s16(unnib(p[4:8])) * 0.1; d = s16(unnib(p[8:12])) * 0.1; j = unnib(p[12:16])
             with lock:

@@ -92,6 +92,10 @@ public:
 		jumps = 0;
 		recent.clear();
 		pace_pts.clear();
+		cautious_until = -1e18;
+		body_hold = 0.0f;
+		fol_dt = 0.0f;
+		t_last_fol = -1e18;
 	}
 	// Returns false when the measurement was not used (no geometry or head angle yet, older than the estimate, or a
 	// jump that needs confirming).
@@ -105,10 +109,14 @@ public:
 
 private:
 	state st;
-	int jumps = 0;        // measurements in a row that jumped away from the estimate
-	double jump_t0 = 0.0; // capture time of the first of them
-	float jump_p = 0.0f;  // where they put him
-	int resets = 0;       // times the estimate started again on a confirmed jump
+	int jumps = 0;                 // measurements in a row that jumped away from the estimate
+	double jump_t0 = 0.0;          // capture time of the first of them
+	float jump_p = 0.0f;           // where they put him
+	int resets = 0;                // times the estimate started again on a confirmed jump
+	double cautious_until = -1e18; // follower readings before this capture time move the estimate cautiously
+	float body_hold = 0.0f;        // the body box height, held up for a while when the box shrinks (degrees)
+	float fol_dt = 0.0f;           // the follower's usual interval between pictures, s (0: not known yet)
+	double t_last_fol = -1e18;     // capture time of its last picture
 	struct recent_s
 	{
 		double t;

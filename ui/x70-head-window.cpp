@@ -745,8 +745,10 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		stop = button("STOP", bar, "danger");
 		stop->setMinimumWidth(96);
 		stop->setMinimumHeight(40);
-		stop->setToolTip("Stops every movement at once and holds the camera where it is (Ctrl+.). Sent before "
-				 "anything else waiting.");
+		stop->setToolTip(
+			"Stops every movement at once (Ctrl+.), sent before anything else waiting. The tracking "
+			"then stays off until \"Follow the presenter\" is switched on again (an older head build "
+			"pauses it for 3 s). The joystick still works.");
 		hl->addWidget(stop);
 		QObject::connect(stop, &QPushButton::clicked, [this]() {
 			stop_stick();
@@ -1034,7 +1036,9 @@ QWidget *HeadWindow::build_control()
 		sw_follow->clicked = [this]() {
 			follow_sent = clock_s();
 			follow_was = s.trk;
-			cmd("/trk");
+			// says which way (a head of Dec 2026 on sets it, so a repeat or a lost reply cannot turn it the wrong
+			// way; an older head toggles, as before)
+			cmd(s.trk ? "/trk?on=0" : "/trk?on=1");
 			refresh_control();
 		};
 		QObject::connect(ts, &QPushButton::clicked, [this]() {

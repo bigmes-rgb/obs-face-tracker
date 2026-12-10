@@ -256,6 +256,16 @@ Each of these was a root cause found from logs, dumps or footage. Some first dia
 | Headroom not adjusting | Tolerance box could reach the picture top | Box limited vertically (build 27) |
 | OBS at 120 fps: 56% lagged frames, 325 ms looks | OBS frame rate too high for the PC | Owner set 60 fps; 30 fps recommended |
 | Windows build errors | JavaScript in an Arduino `.ino` raw string broke the prototype generator; `CONTEXT` clashes with a Windows type; ncnn needs the full Windows API | Pages moved to `pages.h`; constants renamed; ncnn included first with `_WIN32_WINNT 0x0A00` |
+| Reversed pan reported but the head kept running away on the X70's own feed (audit, Dec 2026) | The reversed check held tilt only | Pan is held too until fixed (test `pan-reversed`) |
+| A stranger walking in could take a Manual LOCK after the presenter left the picture | The locked track could be re-won with no similarity check | The LOCK is kept only by someone who looks like the presenter (follow-state test) |
+| Dock green "On him" while the capture was frozen | Status came from the last detection, not from pictures arriving | Red within 2 s of no picture; the camera holds (test `picture-freeze`) |
+| Head left on the older law for a whole connection after a Wi-Fi blip | VISCA over TCP has no sequence numbers: a late camera-info reply was read as the protocol answer, and silence was taken for "older head" | Only a 4-byte 90 5y 0p FF counts; an address that said protocol 2 keeps it (link tests `proto-lost`, `lag-reconnect` with `tests/lag-proxy.py`) |
+| Camera kept turning after the filter was switched off or the capture froze (older law) | The link thread re-sent the last speed every 0.4 s, so the head's deadman never fired | A speed nobody set for 0.5 s is replaced by one stop |
+| Session log blank for 225 s on 6 Dec | Rows were written only on the protocol-2 driving path | Rows go on whatever the protocol (test `older-protocol`) |
+| A failed STOP was dropped while the window said "STOP sent"; STOP was a 3 s pause | The link popped the request before sending; the head's STOP was a manual hold | STOP is retried for 5 s and the window says whether it arrived; on head builds from Dec 2026 STOP keeps tracking off until Follow is switched on |
+| Head and box stranded on their setup network after a power cut that took the router too | Wi-Fi was tried once at power-up | Retried every 25 s (head PR #6) |
+| A bad update needed a USB reflash | The new build was marked good before setup() ran | Kept only after 60 s of normal running, else the board goes back by itself (head PR #6) |
+| "Check for updates" switched the tracking mid-stream (6 Dec, 14:38) | No live check before the hot swap | Checks only while live; switching asks first; a build OBS did not close cleanly with is skipped at start |
 
 **Wrong diagnoses made earlier (do not repeat)**
 

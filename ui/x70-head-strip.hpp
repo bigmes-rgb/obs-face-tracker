@@ -1,10 +1,11 @@
 #pragma once
-// The X70 head in the Face Tracker dock, under LOCK / Release / Pause. First what the operator presses: the head's saved
-// presets (the one the camera is at outlined amber). Then, only when the tracker sees that the head turns one way the
-// wrong way round, that fix as one button. Then one quiet line about the head itself: a coloured dot and a few words
+// The X70 head in the Face Tracker dock, under LOCK / Release / Pause. Only when the tracker sees that the head turns one
+// way the wrong way round, that fix as one button. Then one quiet line about the head itself: a coloured dot and a few words
 // (ready, Wi-Fi), the one thing that needs someone, if any, as a small coloured link to where it is fixed in the X70
 // Head window, and "Head" to open that window. And, after the motors were off for a while, one quiet line that presets
 // may be off if the camera moved. Nothing here is bold: the status line above is the one headline.
+// The head's saved presets are a separate small row (presetBar(), the one the camera is at outlined amber) that the dock
+// puts under the picture: not in front while zoom is not part of them yet. It shows and hides with this strip.
 // Header-only and independent of OBS, so tests/render-dock-head.cpp can draw it offscreen.
 
 #include "x70-head-link.hpp"
@@ -17,7 +18,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QHideEvent>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -42,8 +45,9 @@ public:
 		v->setContentsMargins(0, 0, 0, 0);
 		v->setSpacing(5);
 
-		// the presets: saved ones only, in their order
+		// the presets: saved ones only, in their order; small, placed by the dock (presetBar())
 		presetRow = new QWidget(this);
+		presetRow->setStyleSheet("QPushButton{padding:2px 6px}");
 		auto *pr = new QHBoxLayout(presetRow);
 		pr->setContentsMargins(0, 0, 0, 0);
 		pr->setSpacing(6);
@@ -51,6 +55,7 @@ public:
 			presets[i] = new QPushButton(presetRow);
 			presets[i]->setCursor(Qt::PointingHandCursor);
 			presets[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+			small(presets[i]);
 			presets[i]->hide();
 			pr->addWidget(presets[i], 1);
 			QObject::connect(presets[i], &QPushButton::clicked, [this, i]() {
@@ -59,7 +64,6 @@ public:
 			});
 		}
 		presetRow->hide();
-		v->addWidget(presetRow);
 
 		// the reversed direction: what the tracker saw, and the fix
 		fixRow = new QFrame(this);
@@ -243,7 +247,8 @@ public:
 					.arg(here ? " (the camera is there now)" : "")));
 			b->setEnabled(s.online && s.answering);
 		}
-		presetRow->setVisible(n > 0);
+		n_saved = n;
+		presetRow->setVisible(n > 0 && isVisible());
 		elide_presets();
 		const bool moved = s.valid && s.answering && s.mv &&
 				   QDateTime::currentMSecsSinceEpoch() - moved_hidden_ms > 15000;
@@ -292,7 +297,21 @@ public:
 		}
 	}
 
+	// the presets' row, for the dock to place (under the picture); it shows and hides with this strip
+	QWidget *presetBar() const { return presetRow; }
+
 protected:
+	void showEvent(QShowEvent *e) override
+	{
+		QFrame::showEvent(e);
+		presetRow->setVisible(n_saved > 0);
+		elide_presets();
+	}
+	void hideEvent(QHideEvent *e) override
+	{
+		QFrame::hideEvent(e);
+		presetRow->hide();
+	}
 	void resizeEvent(QResizeEvent *e) override
 	{
 		QFrame::resizeEvent(e);
@@ -306,7 +325,7 @@ private:
 	QWidget *presetRow, *movedRow;
 	QFrame *fixRow;
 	QString full_line;
-	int shown_lvl = -1, tag_lvl = -1, tag_page = -1, fix_axis = -1;
+	int shown_lvl = -1, tag_lvl = -1, tag_page = -1, fix_axis = -1, n_saved = 0;
 	int sent_axis = -1, sent_inv = 0, last_inv[2] = {0, 0}; // a flip sent, and the head's direction then
 	qint64 sent_ms = 0, moved_hidden_ms = 0;
 

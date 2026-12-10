@@ -505,6 +505,8 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 
 	ftWidget = new FTWidget(data, this);
 	mainLayout->addWidget(ftWidget, 1); // the preview takes all the spare height
+	// the head's presets: small, under the picture (not in front while zoom is not part of them yet)
+	mainLayout->addWidget(headStrip->presetBar());
 	ftWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	connect(ftWidget, &FTWidget::removeDock, this, &FTDock::removeDock);

@@ -1,6 +1,6 @@
 // Draws the Face Tracker dock offscreen as OBS lays it out (ui/face-tracker-dock.cpp): the status line, LOCK / Release /
-// Pause, the head's presets and its quiet line (x70-head-strip.hpp), the picture, and at the bottom Calibrate, Record,
-// Setup and the update line (x70-dock-tools.hpp), in each state the head can be in. Not part of CI (needs Qt 6 Widgets):
+// Pause, the head's quiet line (x70-head-strip.hpp), the picture, the head's presets (small), and at the bottom
+// Calibrate, Record, Setup and the update line (x70-dock-tools.hpp), in each state the head can be in. Not part of CI (needs Qt 6 Widgets):
 //   g++ -std=c++17 -fPIC -Isrc -Iui $(pkg-config --cflags Qt6Widgets) tests/render-dock-head.cpp src/x70-status.cpp
 //       src/x70-head-link.cpp src/x70-head-view.cpp $(pkg-config --libs Qt6Widgets) -pthread -o render-dock-head
 //   QT_QPA_PLATFORM=offscreen ./render-dock-head <folder> [width]          (the g++ command is one line)
@@ -130,6 +130,7 @@ int main(int argc, char **argv)
 		preview->setStyleSheet("background:#111;color:#555;");
 		preview->setFixedHeight(150);
 		lay->addWidget(preview);
+		lay->addWidget(strip->presetBar()); // as the dock: small, under the picture
 		auto *tools = new X70DockTools(&dock);
 		lay->addWidget(tools);
 		tools->source->addItem("Camera  /  X70 tracking");

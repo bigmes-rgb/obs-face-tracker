@@ -47,6 +47,8 @@ struct x70v2_state
 	// follow the head. Not on air (hidden, or in a scene that is not live), it is the X70's own feed: it always
 	// follows the head, and tracking never holds for another camera being on air.
 	bool source_on_air = true;
+	bool filter_on =
+		true; // the filter is switched on in OBS (from the plugin, through the core's ext("filter-enabled"))
 	std::thread solver;
 	std::atomic<bool> solving{false}, solved{false};
 	bool solving_auto = false;

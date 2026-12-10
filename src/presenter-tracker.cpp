@@ -263,6 +263,15 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			pair_s p;
 			p.iou = inter / (tr.w * tr.h + dw * dh - inter);
 			p.sim = track_similarity(tr, d);
+			// A LOCKed presenter is never won on position alone. Once a look has missed him, clothing that is
+			// clearly someone else's (the follower's own limit, below) cannot take his track; once he has been
+			// gone for coast_time, only his own clothing can (as step 3 asks to take him back). Before this, a
+			// newcomer near where he was became "him" while every place still said LOCKED.
+			if (manual && tr.id == presenter_id && tr.n_sig > 0 && d.has_sig) {
+				const float need = since > coast_time ? SIM_SAME : (misses >= 1 ? 0.45f : 0.0f);
+				if (p.sim < need)
+					continue;
+			}
 			p.cost = 0.5f * dist / gate + 0.5f * (1.0f - p.sim);
 			p.ti = (int)ti;
 			p.di = (int)di;

@@ -453,6 +453,15 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 	}
 	const bool drove = tick_drive(now, second, dev, pt, head_cut, following, paused, extra, save_calibration);
 	update_status(now, dev, pt, paused, extra);
+	// Not on protocol 2 (an older head, or its protocol answer lost on a reconnect): the tracking cannot drive in
+	// degrees, but the session log keeps going (it went blank for 225 s on 6 Dec, exactly when something had gone
+	// wrong). Its protocol and link columns show why.
+	if (dev && protocol < 2) {
+		row.paused = paused;
+		row.head_cut = head_cut;
+		row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
+		session_write(now, extra, (int)pt.state());
+	}
 	srt_tick(now);
 	return drove;
 }
@@ -462,6 +471,9 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 				const x70v2_extra &extra)
 {
 	x70::status_in in;
+	// switched off in OBS: "Tracking is off" for everyone (the dock, the X70 Head window, the phone pages), not only
+	// the dock (which used to override it by itself while the head kept showing the last live words)
+	in.enabled = filter_on;
 	in.device = dev != nullptr;
 	in.link_up = dev && dev->link_up();
 	in.protocol = protocol;
@@ -494,6 +506,14 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 		lost_since = -1.0;
 	}
 	in.presenter = (int)ps;
+	// No new picture from the capture for a while (a frozen Cam Link, a stalled capture): the looks stop too, so the
+	// presenter's state would stay "on him" and the card green while he walks out of the shot. Pictures come 12 to
+	// 30 times a second; 1.5 s without one means the tracker is blind. The camera already holds (his estimate
+	// expires); say so, in red.
+	const double pic_age = gm_recent.empty() ? 1e9 : now - gm_recent.back().t;
+	const bool no_picture = geom.valid() && !paused && pic_age > 1.5;
+	if (no_picture && (ps == presenter_tracker::st_locked || ps == presenter_tracker::st_coast))
+		in.presenter = (int)presenter_tracker::st_lost;
 	in.manual = pt.manual;
 	// the answer to the latest LOCK, for the head's pages (which pressed it, or saw it pressed in OBS)
 	if (pt.lock_answers != lock_answers_seen) {
@@ -512,6 +532,9 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	in.play_deg = set.back_pan;
 	in.people = extra.people;
 	x70::status st = x70::make_status(in);
+	// a blind tracker or a reversed pan (which the tracker holds) is a problem: red on the dock and the phone pages
+	if ((no_picture || pan_reversed) && st.level != x70::status_level::off)
+		st.level = x70::status_level::problem;
 	// What the dock and the phone pages show changes at most once a second between the ordinary states (on him,
 	// following, coming to rest, lost sight for a moment, ...): the card flickered between them several times a
 	// second at the church. A problem (red), and what the operator just did (joystick, preset, pause,
@@ -540,15 +563,30 @@ void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker 
 	row.status_id = (int)st.id;
 	if (tilt_reversed || pan_reversed) {
 		const char *axis = tilt_reversed && pan_reversed ? "Tilt and pan" : (tilt_reversed ? "Tilt" : "Pan");
-		h += tilt_reversed ? " (tilt held: reversed)" : " (pan reversed)";
+		h += pan_reversed ? " (pan held: reversed)" : " (tilt held: reversed)";
 		d = std::string(axis) +
 		    " turns the camera the opposite way to what the head reports, so the tracker would chase the wrong "
 		    "way" +
-		    (tilt_reversed ? " (tilt is held until this is fixed)" : "") +
+		    (pan_reversed ? " (the tracker holds the head until this is fixed; a joystick move the right way "
+				    "frees it)"
+				  : " (tilt is held until this is fixed)") +
 		    ". On the head's page: Setup, Advanced calibration, " +
-		    (tilt_reversed ? "Flip up / down" : "Flip left / right") +
+		    (pan_reversed && tilt_reversed ? "Flip left / right and Flip up / down"
+						   : (tilt_reversed ? "Flip up / down" : "Flip left / right")) +
 		    ". Then check the joystick's direction; if it is now reversed, use Reverse on the joystick box's "
 		    "page. " +
+		    d;
+	}
+	if (no_picture) {
+		char b[64];
+		if (pic_age < 900.0)
+			snprintf(b, sizeof b, " (no picture for %.0f s)", pic_age);
+		else
+			snprintf(b, sizeof b, " (no picture)");
+		h += b;
+		d = "The tracker has had no new picture from the camera's capture, so it cannot see anyone and holds the "
+		    "camera. Check the capture device (Cam Link) in OBS: its picture may be frozen or unplugged. "
+		    "Tracking comes back by itself when pictures do. " +
 		    d;
 	}
 	{
@@ -753,7 +791,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 			reason = hs;
 	if (reason == 0 && notlive_left > 0.0f)
 		reason = 6;
-	if (reason == 0 && paused)
+	if (reason == 0 && (paused || !filter_on))
 		reason = 7;
 	const bool held = reason != 0;
 	row.hs[0] = h0;
@@ -798,7 +836,12 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	in.frame_x_deg = geom.pan_of(set.frame_x * (float)width);
 	in.head_y_deg = geom.tilt_of(set.head_y * (float)height);
 	in.head_cut = head_cut;
-	in.obeyed = !held;
+	// Pan that turns the picture the wrong way runs away: every correction moves him further off, and the next is
+	// bigger (about 14 degrees in 2 s on the X70's own feed, where the off-air check never holds). Hold the head
+	// while it is reversed, and for 3 s after a single wrong-way stretch, so a first one costs about a second of
+	// motion and a false one lets go by itself. Joystick moves in the right direction clear it.
+	const bool pan_hold = pan_reversed || (pan_dir_score <= -1 && now - dir_ev_t[0] < 3.0);
+	in.obeyed = !held && !pan_hold;
 	in.precise = following;
 	row.subj_age = in.subj_age;
 	row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
@@ -806,7 +849,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	out.law = law.step(in, second);
 	// the head has one profile for both axes: the pan limits (tilt asks for small, slow moves only)
 	dev->set_profile(out.law.pan_lim.accel, out.law.pan_lim.decel, out.law.pan_lim.jerk);
-	dev->set_speed_deg(held ? 0.0f : out.law.vpan, (held || set.pan_only) ? 0.0f : out.law.vtilt);
+	dev->set_speed_deg((held || pan_hold) ? 0.0f : out.law.vpan,
+			   (held || pan_hold || set.pan_only) ? 0.0f : out.law.vtilt);
 
 	out.active = true;
 	out.found = in.found;
@@ -842,7 +886,7 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 					    "motors off",
 					    "going to a preset",
 					    "the X70 is not on air",
-					    "tracking paused"};
+					    "tracking paused or switched off"};
 		// a person did it (the block switch, the joystick, the motors, a preset, pause), or OBS (off air)
 		const int who = out.held_reason == 6 ? by_obs : by_person;
 		if (out.held_reason)
@@ -1540,9 +1584,10 @@ std::string x70v2_state::state_line() const
 // picture showed the camera tilting down: its tilt direction was set the wrong way round on the head, and the tracker
 // kept asking for more "up"; the camera "just moved down".) Every half second, over the last 1.5 s: where the lens
 // turned (by the head's reports), the background must slide one way; when it clearly slides the other way, in two
-// separate stretches of movement, that axis is reversed. Tilt is then held, and the dock says what to do. For pan the
-// "picture does not follow" check already holds tracking; this names the cause. Cleared once moves show the right
-// direction again (after the head's setting is changed; joystick moves count).
+// separate stretches of movement, that axis is reversed. Tilt is then held, and the dock says what to do. A reversed
+// pan holds the head (tick_drive): the "picture does not follow" check only holds while the source is on air, and the
+// tracker usually watches a source that is not. Cleared once moves show the right direction again (after the head's
+// setting is changed; joystick moves count).
 void x70v2_state::check_directions(double now)
 {
 	if (now - dir_check_t < 0.5 || !geom.valid() || gm_recent.size() < 4)
@@ -1586,14 +1631,17 @@ void x70v2_state::check_directions(double now)
 			    "%s moves the picture the opposite way to what the head reports (the background slid %.0f%% of "
 			    "the expected amount, the wrong way, twice): %s is reversed on the head%s. On the head's page: "
 			    "Setup, Advanced calibration, %s",
-			    axis, 100.0 * std::fabs(r), axis, a == 1 ? "; tilt is held until it is fixed" : "",
+			    axis, 100.0 * std::fabs(r), axis,
+			    a == 1 ? "; tilt is held until it is fixed"
+				   : "; the tracker holds the head until it is fixed",
 			    a == 0 ? "Flip left / right" : "Flip up / down");
 			if (a == 1)
 				law.set.pan_only = true;
 		} else if (rev && score >= 2) {
 			rev = false;
 			say(by_head, a == 0 ? "pan-reversed" : "tilt-reversed", LOG_INFO,
-			    "%s moves the picture the right way again%s", axis, a == 1 ? ": tilt is free again" : "");
+			    "%s moves the picture the right way again%s", axis,
+			    a == 1 ? ": tilt is free again" : ": the tracker drives pan again");
 			if (a == 1)
 				law.set.pan_only = set.pan_only;
 		}

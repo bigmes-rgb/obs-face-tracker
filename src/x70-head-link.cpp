@@ -595,6 +595,11 @@ void link::cmd(const std::string &path)
 			cmds.erase(std::remove_if(cmds.begin(), cmds.end(), is_move), cmds.end());
 			cmds.push_front(path);
 			sx = sy = 0.0f;
+			if (stop_since < 0.0)
+				stop_since = now_s();
+			st.stop = 1;
+			st.stop_n++;
+			gen++;
 		} else {
 			cmds.push_back(path);
 		}
@@ -677,7 +682,7 @@ void link::run()
 	bool was_online = false;
 	while (!quit) {
 		std::string path, method = "GET", form;
-		bool is_text = false, is_stick = false;
+		bool is_text = false, is_stick = false, is_stop = false;
 		{
 			std::unique_lock<std::mutex> lk(m);
 			const double now = now_s();
@@ -698,6 +703,7 @@ void link::run()
 			} else if (!cmds.empty()) {
 				path = cmds.front();
 				cmds.pop_front();
+				is_stop = path == "/stop" || path.compare(0, 6, "/stop?") == 0;
 			} else if (!text_want.empty()) {
 				path = text_want.front();
 				text_want.erase(text_want.begin());
@@ -733,6 +739,24 @@ void link::run()
 			}
 		} else {
 			failed(code > 0 ? "the head answered " + std::to_string(code) : err, now);
+		}
+		if (is_stop) {
+			// a STOP is never dropped quietly: while the head does not take it, it is tried again (first, before
+			// anything else waiting) for 5 s, then the window is told it did not reach the head
+			std::unique_lock<std::mutex> lk(m);
+			if (code == 200) {
+				st.stop = 2;
+				stop_since = -1.0;
+			} else if (stop_since >= 0.0 && now - stop_since < 5.0) {
+				if (cmds.empty() || cmds.front() != path)
+					cmds.push_front(path);
+				cv.wait_for(lk, std::chrono::milliseconds(
+							250)); // not in a tight loop (a refused connection is quick)
+			} else {
+				st.stop = -1;
+				stop_since = -1.0;
+			}
+			gen++;
 		}
 		const bool on = get().online;
 		if (on != was_online) {

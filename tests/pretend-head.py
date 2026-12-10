@@ -9,6 +9,8 @@ import argparse, math, random, socket, struct, threading, time
 ap = argparse.ArgumentParser()
 ap.add_argument('--port', type=int, default=5678)
 ap.add_argument('--legacy', action='store_true', help='an older head: does not know protocol 2')
+ap.add_argument('--no-proto-first', action='store_true',
+                help='no answer to the protocol question on the first connection (lost on a slow Wi-Fi spell)')
 ap.add_argument('--delay-ms', default='2-12', help='reply delay range, like Wi-Fi')
 ap.add_argument('--blocked', action='store_true', help='tracking blocked on the head (state 1)')
 ap.add_argument('--log', default='', help='file to log received commands')
@@ -25,6 +27,7 @@ args = ap.parse_args()
 outage = [float(v) for v in args.outage.split(':')] if args.outage else None
 refuse = [float(v) for v in args.refuse.split(':')] if args.refuse else None
 first_conn = [None]
+conn_count = [0]  # connections taken so far
 def in_window(w):
     if not w or first_conn[0] is None: return False
     t = time.monotonic() - first_conn[0]
@@ -103,6 +106,7 @@ def handle(p):
     if n < 3 or p[-1] != 0xFF: return b''
     if p[1] == 0x09:
         if n >= 5 and p[2] == 0x00 and p[3] == 0x02: return bytes([0x90, 0x50, 0x00, 0x01, 0x58, 0x70, 0x02, 0x00, 0x02, 0xFF])
+        if n >= 5 and p[2] == 0x7E and p[3] == 0x00 and args.no_proto_first and conn_count[0] <= 1: return b''
         if n >= 5 and p[2] == 0x7E and p[3] == 0x00 and not args.legacy: return bytes([0x90, 0x50, 0x02, 0xFF])
         if n >= 5 and p[2] == 0x7E and p[3] == 0x01: st = 1 if args.blocked else 0; return bytes([0x90, 0x50, st, st, 0xFF])
         if not args.legacy and n >= 13 and p[2] == 0x7E and p[3] == 0x03: speeds(p[4:12])
@@ -175,4 +179,5 @@ while True:
     except socket.timeout: continue
     c.settimeout(None); c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     if first_conn[0] is None: first_conn[0] = time.monotonic()
+    conn_count[0] += 1
     threading.Thread(target=serve, args=(c,), daemon=True).start()

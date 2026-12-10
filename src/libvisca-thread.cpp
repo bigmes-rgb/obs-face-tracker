@@ -56,6 +56,7 @@ libvisca_thread::libvisca_thread()
 	prof_j = 60;  // 60 deg/s^3
 	prof_changed = true;
 	v2_set_ns_ms = 0;
+	ptz_set_ms = 0;
 	have_rep = false;
 	last_rep = head_report{0, 0, 0, 0, 0, -1, -1, 0};
 	pthread_mutex_init(&mutex, 0);
@@ -349,16 +350,28 @@ void libvisca_thread::thread_connect()
 	// An X70 head with protocol 2 (firmware of Dec 2026 on) answers the protocol question with 2: degrees per second, its own S-curve, and angle
 	// reports. Older heads do not know the question and keep the exact-speed command.
 	long pr = 0;
+	bool proto_lost = false;
 	if (fine_ok) {
 		int v = -1;
 		for (int i = 0; i < 3 && v < 0; i++)
 			v = ask_protocol();
-		pr = v >= 2 ? 2 : 1;
+		// No answer at all is not "an older head" (that one answers that it does not know the question): the
+		// answers were lost on a slow Wi-Fi spell. Taking it for an older head kept the camera on the older law, with
+		// its 3 s stop timer and no session log, until the next reconnect, which a healthy link never makes. So the
+		// link stays down and asks again in 2 s, keeping what this address said before (a head that spoke protocol 2
+		// is put back up by its first good exchange).
+		if (v >= 2)
+			v2_at = where;
+		else if (v == 0 && v2_at == where)
+			v2_at.clear();
+		proto_lost = v < 0;
+		pr = v >= 2 || (proto_lost && v2_at == where) ? 2 : 1;
 	}
 	os_atomic_set_long(&proto, pr);
 	// up only now, with the protocol known: otherwise the tracker could take a head that is back for an older one
-	// for a moment after a reconnect
-	os_atomic_set_long(&link_state, answered ? 1 : 0);
+	// for a moment after a reconnect. With the protocol answer lost, the link stays down and connects again in 2 s
+	// (and link_answers() does not put an X70 head without protocol 2 up), so the question is asked again.
+	os_atomic_set_long(&link_state, answered && !proto_lost ? 1 : 0);
 	os_atomic_set_bool(&prof_changed, true);
 	clock_offsets.clear();
 	if (connected_once) {
@@ -371,7 +384,9 @@ void libvisca_thread::thread_connect()
 	     pr >= 2   ? "X70 head, protocol 2 (degrees per second, angle reports)"
 	     : fine_ok ? "X70 head, fine speed control"
 		       : "standard speed steps",
-	     answered ? "" : " (no answer to the version question; kept what this address was before)");
+	     !answered    ? " (no answer to the version question; kept what this address was before)"
+	     : proto_lost ? " (no answer to the protocol question: asking again in 2 s)"
+			  : "");
 	debug("libvisca_thread::thread_connect exiting successfully");
 }
 
@@ -509,9 +524,14 @@ int libvisca_thread::ask_protocol()
 	_VISCA_append_byte(&packet, 0x00);
 	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS)
 		return -1;
-	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 4)
-		return 0; // answered, but does not know the question: an older head
-	return iface->ibuf[2] & 15;
+	if (iface->type == VISCA_RESPONSE_ERROR)
+		return 0; // "not supported": an older head
+	// Only the answer's own shape (90 5y 0p FF) counts. VISCA over TCP has no sequence numbers: after a slow spell,
+	// a late reply to an earlier request (the 10-byte camera information, a 3-byte completion) arrives here, and
+	// read as the answer it took a protocol-2 head for an older one for the rest of the connection.
+	if (iface->type == VISCA_RESPONSE_COMPLETED && iface->bytes == 4 && (iface->ibuf[1] & 0xF0) == 0x50)
+		return iface->ibuf[2] & 15;
+	return -1; // a late answer to an earlier request: not this one
 }
 
 static void append_nibbles(VISCAPacket_t *packet, uint32_t v, int halves)
@@ -726,6 +746,13 @@ void libvisca_thread::thread_loop()
 			pan = os_atomic_load_long(&fine_pan);
 			tilt = os_atomic_load_long(&fine_tilt);
 		}
+		// Repeat only what the tracking still asks for. The older law sets the speeds on every picture; when it
+		// stops (no pictures reach the filter: a frozen capture, the filter switched off, OBS stalled), send one stop
+		// instead of repeating the last speed for ever: the repeats below kept the head's own 3 s deadman from ever
+		// firing, so the camera kept turning until a limit or the joystick.
+		if ((pan != 0 || tilt != 0) &&
+		    (int32_t)((uint32_t)now_ms - (uint32_t)os_atomic_load_long(&ptz_set_ms)) > 500)
+			pan = tilt = 0;
 		bool keepalive = (pan != 0 || tilt != 0) && os_gettime_ns() - pantilt_sent_ns > 400000000ULL;
 		const bool may_send = !fine_ok || os_gettime_ns() - pantilt_sent_ns > 40000000ULL ||
 				      (pan == 0 && tilt == 0);

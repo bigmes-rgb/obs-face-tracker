@@ -470,6 +470,15 @@ protected:
 	{
 		stop_stick();
 		timer->stop(); // nothing to show: the filter list is not looked through five times a second
+		// nothing waits to fire whenever the window is next shown (perhaps mid-service): a "This is centre" or a
+		// head update asked for here is given up, and asked again if wanted
+		zero_pending = false;
+		if (uw.go_pending) {
+			uw.go_pending = false;
+			uw.end = 2;
+			uw.why =
+				"Update not started: the window was closed before the head was still. Press Update again.";
+		}
 		QWidget::hideEvent(e);
 	}
 	void showEvent(QShowEvent *e) override
@@ -520,6 +529,8 @@ private:
 	// what was clicked, until the head says it happened: the switch shows amber, the preset "going"
 	double follow_sent = -1.0, motors_sent = -1.0, auto_sent = -1.0, preset_sent = -1.0;
 	int follow_was = 0, motors_was = 0, auto_was = 0, preset_going = -1;
+	bool stop_wait = false; // STOP pressed here: say whether it reached the head
+	uint64_t stop_seen_n = 0;
 	bool asked_github = false; // the newest build, asked by itself once the window has the head
 	bool zero_pending = false; // "This is centre": sent once the head is still
 	double zero_by = 0.0, diag_asked = -100.0;
@@ -734,11 +745,15 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		stop = button("STOP", bar, "danger");
 		stop->setMinimumWidth(96);
 		stop->setMinimumHeight(40);
-		stop->setToolTip("Stops every movement at once and holds the camera where it is (Ctrl+.). Sent before "
-				 "anything else waiting.");
+		stop->setToolTip(
+			"Stops every movement at once (Ctrl+.), sent before anything else waiting. The tracking "
+			"then stays off until \"Follow the presenter\" is switched on again (an older head build "
+			"pauses it for 3 s). The joystick still works.");
 		hl->addWidget(stop);
 		QObject::connect(stop, &QPushButton::clicked, [this]() {
 			stop_stick();
+			stop_seen_n = s.stop_n;
+			stop_wait = true;
 			cmd("/stop");
 			preset_going = -1;
 			toast("STOP sent");
@@ -1021,7 +1036,9 @@ QWidget *HeadWindow::build_control()
 		sw_follow->clicked = [this]() {
 			follow_sent = clock_s();
 			follow_was = s.trk;
-			cmd("/trk");
+			// says which way (a head of Dec 2026 on sets it, so a repeat or a lost reply cannot turn it the wrong
+			// way; an older head toggles, as before)
+			cmd(s.trk ? "/trk?on=0" : "/trk?on=1");
 			refresh_control();
 		};
 		QObject::connect(ts, &QPushButton::clicked, [this]() {
@@ -2426,15 +2443,20 @@ QWidget *HeadWindow::build_software()
 		core_line = label("", c, "dim");
 		core_update = button("Update tracking now", c);
 		core_update->setToolTip("Fetches the newest tracking from GitHub and switches to it while OBS runs. "
-					"Tracking pauses for a moment and picks the presenter up again.");
+					"Tracking pauses for a moment and picks the presenter up again. While OBS "
+					"streams or records, it asks first.");
 		c->body->addWidget(core_line);
 		auto *inst = button("Plugin installer on GitHub", c, "link");
-		inst->setToolTip(
-			"For a new OBS plugin (the window, the dock): close OBS, run the installer, open OBS.");
+		inst->setToolTip("For a newer plugin build (the camera link, the detector, the dock, this window): "
+				 "close OBS, run the installer, open OBS.");
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
 		QObject::connect(core_update, &QPushButton::clicked, [this]() {
-			if (hooks.update_tracking)
-				hooks.update_tracking();
+			if (!hooks.update_tracking)
+				return;
+			ask_live("Switch the tracking now?",
+				 "If GitHub has a newer tracking build, it is switched to now: tracking pauses for a "
+				 "moment and picks the presenter up again at its next look.",
+				 "Update tracking now", [this]() { hooks.update_tracking(); });
 		});
 		QObject::connect(inst, &QPushButton::clicked, []() {
 			QDesktopServices::openUrl(
@@ -2526,7 +2548,7 @@ void HeadWindow::refresh_software()
 		up_close->setVisible(uw.finished() || uw.end == 1);
 	}
 	const std::string cl = hooks.tracking_line ? hooks.tracking_line() : std::string();
-	core_line->setText(cl.empty() ? "The tracking build in use shows here." : qs(cl));
+	core_line->setText(cl.empty() ? "The plugin's build and the tracking build in use show here." : qs(cl));
 	const bool busy = hooks.tracking_busy && hooks.tracking_busy();
 	core_update->setEnabled(!busy && hooks.update_tracking);
 	core_update->setText(busy ? "Checking..." : "Update tracking now");
@@ -2933,6 +2955,12 @@ void HeadWindow::refresh_waiting()
 
 void HeadWindow::refresh()
 {
+	// the STOP pressed here: did it reach the head? (tried again for 5 s while the head does not answer)
+	if (stop_wait && s.stop_n > stop_seen_n && (s.stop == 2 || s.stop == -1)) {
+		stop_wait = false;
+		toast(s.stop == 2 ? "STOP reached the head"
+				  : "STOP did NOT reach the head: it does not answer. Use the joystick box.");
+	}
 	if (!s.valid) {
 		refresh_waiting();
 		return;
@@ -2962,7 +2990,8 @@ void HeadWindow::refresh()
 	else
 		conn->set(1, QString("Connected  \xc2\xb7  build %1").arg(s.fw));
 	conn->setToolTip(qs(s.error));
-	stop->setEnabled(true); // sent first; a head that is not answering gets it as soon as it does
+	stop->setEnabled(true); // sent first, tried again for 5 s while the head does not answer; the window says
+				// whether it got there
 	for (QWidget *w : needs_head)
 		w->setEnabled(up);
 	banner->setVisible(!up && s.ust == 0);

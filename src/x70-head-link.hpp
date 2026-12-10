@@ -29,6 +29,10 @@ struct status
 	bool answering = false; // the latest request was answered (false at once while it restarts)
 	double age = -1.0;      // s since its last answer, -1 never
 	std::string error;      // why the last request failed, empty when it worked
+	// the latest STOP: 0 none yet, 1 on its way (tried again for 5 s while the head does not answer), 2 the head
+	// took it, -1 it did not reach the head; stop_n counts STOPs asked for, so a window can tell which one it was
+	int stop = 0;
+	uint64_t stop_n = 0;
 
 	int on = 0, trk = 0,
 	    src = 0; // motors powered; OBS allowed to move it; who drives (0 still, 1 page, 2 OBS/preset, 3 blocked)
@@ -136,6 +140,7 @@ private:
 	std::condition_variable cv;
 	status st;
 	double last_ok = -1.0;
+	double stop_since = -1.0; // when the STOP still on its way was asked for (-1: none)
 	std::deque<std::string> cmds;
 	std::deque<std::pair<std::string, std::string>> posts; // path, form body
 	std::vector<std::string> text_want;

@@ -47,6 +47,8 @@ public:
 	class X70HeadStrip *headStrip = nullptr;
 	struct FTDockHead *head = nullptr;
 	void updateHead(const std::string &address, int reversed);
+	QString serviceHead(const std::string &address);
+	double hidden_next = 0.0; // the hidden dock's next look after the head
 	void updateAll();
 
 	bool updating_widget = false;

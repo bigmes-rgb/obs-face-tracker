@@ -139,7 +139,7 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 		snprintf(h, sizeof h, "No camera connection");
 		snprintf(d, sizeof d,
 			 "OBS cannot reach the camera. Check that the X70 head has power and is on the Wi-Fi, and the "
-			 "address under \"Camera connection\".");
+			 "address under \"5. Connection to the head\" in the filter's properties.");
 		break;
 	case st_other_cam:
 		snprintf(h, sizeof h, "Following with the standard camera control");
@@ -149,7 +149,7 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 		snprintf(h, sizeof h, "Update the head for the new tracking");
 		snprintf(d, sizeof d,
 			 "The head runs older software, so the earlier tracking is in use. On the head's page: System, "
-			 "Update both now.");
+			 "Update both.");
 		break;
 	case st_head_setup:
 		snprintf(h, sizeof h, "The head is not set up yet");
@@ -244,8 +244,8 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 	case st_blocked:
 		snprintf(h, sizeof h, "Tracking is blocked");
 		snprintf(d, sizeof d,
-			 "The CW/CCW button on the joystick box, or the head's page, has tracking switched off. The "
-			 "joystick still works.");
+			 "The CW/CCW switch on the joystick box, \"Follow the presenter\" in the X70 Head "
+			 "window, or the head's page has tracking switched off. The joystick still works.");
 		break;
 	case st_motors_off:
 		snprintf(h, sizeof h, "The motors are off");

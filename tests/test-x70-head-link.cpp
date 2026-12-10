@@ -153,6 +153,12 @@ int main(int argc, char **argv)
 	std::this_thread::sleep_for(std::chrono::milliseconds(700));
 	check(std::fabs(l->get().pt - p2) < 0.02, "let go: it stops", num(p2) + " -> " + num(l->get().pt));
 
+	printf("== STOP\n");
+	l->cmd("/stop");
+	check(l->get().stop == 1, "STOP: on its way at once", num(l->get().stop));
+	check(wait_until([&] { return l->get().stop == 2; }, 3), "...and the head took it (the window says so)",
+	      num(l->get().stop));
+
 	printf("== text pages and the Wi-Fi form\n");
 	l->fetch_text("/log");
 	check(wait_until([&] { return l->text("/log").find("preset 4 saved") != std::string::npos; }, 3),
@@ -170,10 +176,24 @@ int main(int argc, char **argv)
 	      "asking again brings a newer copy");
 	l->post("/wifisave", {{"s", "Church Hall"}, {"p", "pa ss&word"}, {"s2", ""}, {"p2", ""}, {"d", ""}});
 	check(wait_until([&] { return !l->get().answering; }, 8), "Wi-Fi saved: the head restarts (not answering)");
+	l->cmd("/stop"); // pressed while it restarts: never dropped, tried again until it answers (for 5 s)
+	check(wait_until([&] { return l->get().stop == 2; }, 6),
+	      "a STOP pressed while it restarts reaches it once it is back (tried again)", num(l->get().stop));
 	check(wait_until([&] { return l->get().answering; }, 15), "...and comes back");
 	l->fetch_text("/log");
 	check(wait_until([&] { return l->text("/log").find("Wi-Fi saved: Church Hall") != std::string::npos; }, 3),
 	      "the head got the Wi-Fi name exactly");
+
+	{ // an update asked for while the head moved, then left (the window hidden): it never starts later on its own
+		x70head::update_watch late;
+		x70head::status moving = l->get();
+		moving.src = 2;
+		moving.vn[0] = 3.0;
+		late.ask_when_still(100.0);
+		check(!late.go_now(moving, 101.0), "an update waits while the head moves");
+		check(!late.go_now(moving, 100.0 + 3600.0) && late.end == 2 && !late.why.empty(),
+		      "...and is given up (not sent an hour later)", late.why);
+	}
 
 	printf("== updating the head and the joystick box\n");
 	l->cmd("/fw");
@@ -244,6 +264,12 @@ int main(int argc, char **argv)
 	ok = wait_until([&] { return !gone->get().error.empty(); }, 6);
 	check(ok, "an address with no head says why", gone->get().error);
 	check(!gone->get().online && !gone->get().valid, "...and is not online");
+	const auto t_stop = std::chrono::steady_clock::now();
+	gone->cmd("/stop");
+	ok = wait_until([&] { return gone->get().stop == -1; }, 9);
+	const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_stop).count();
+	check(ok && took > 4.5, "a STOP no head takes: tried for 5 s, then it says it did not reach the head",
+	      num(gone->get().stop) + " after " + num(took) + " s");
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;

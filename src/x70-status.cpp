@@ -75,6 +75,13 @@ status make_status(const status_in &in)
 		set(st_learning, status_level::attention);
 		return st;
 	}
+	// Turning after him (he walked out of the picture while followed): said while the camera turns, whatever the
+	// presenter tracker calls him meanwhile ("Lost him: holding the shot" showed while it turned 6 degrees a second)
+	if (in.pan_mode == pm_pursue) {
+		set(st_pursuing, status_level::good);
+		st.dir = in.cam_vpan >= 0.0f ? 1 : -1;
+		return st;
+	}
 	if (in.presenter == 0) {
 		set(st_nobody, status_level::attention);
 		return st;
@@ -100,10 +107,6 @@ status make_status(const status_in &in)
 		break;
 	case pm_reframe:
 		set(st_reframing, status_level::good);
-		break;
-	case pm_pursue:
-		set(st_pursuing, status_level::good);
-		st.dir = in.cam_vpan >= 0.0f ? 1 : -1;
 		break;
 	default:
 		set(st_framed, status_level::good);

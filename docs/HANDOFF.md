@@ -267,6 +267,10 @@ Each of these was a root cause found from logs, dumps or footage. Some first dia
 | Head and box stranded on their setup network after a power cut that took the router too | Wi-Fi was tried once at power-up | Retried every 25 s (head PR #6) |
 | A bad update needed a USB reflash | The new build was marked good before setup() ran | Kept only after 60 s of normal running, else the board goes back by itself (head PR #6) |
 | "Check for updates" switched the tracking mid-stream (6 Dec, 14:38) | No live check before the hot swap | Checks only while live; switching asks first; a build OBS did not close cleanly with is skipped at start |
+| Release pressed while he walked: the camera kept turning about 13 degrees for 1.9 s while the dock said "Following nobody" (pressure test, Dec 2026) | The law took the Release for a presenter lost at the edge of the picture and pursued him | Released (or nobody chosen) the law forgets whom it followed: the camera only brakes (test `release-walking`) |
+| The head's reports stopped for 1-1.5 s while he walked (Wi-Fi): he seemed to slow down, the camera went the wrong way when they came back, and it was held for 3 s as "reversed" while he walked out of the shot (pressure test, Dec 2026) | His pictures were placed on the stage with the angle held at the last report; the reversed-pan check compared that held angle with a picture that still slid | Pictures more than 0.25 s after the newest report are not placed on the stage; with no report and no placed picture for 0.3 s the camera eases to a hold until he is placed again; the picture checks leave out pictures with no report around them (test `head-reports-stop`) |
+| A first move after a long gap without the law (protocol 1, the Calibrate button) started from the old move's speed | The law kept its state across the gap | When the drive ran without the law for more than 0.3 s, the law starts afresh |
+| False status words: "Lost him: holding the shot" or "Following nobody" while the camera turned after him, "On him" after a picture stall while he was out of the shot | The presenter's state was checked before the law's pursuit, and a LOCKed presenter not found was told as "on him" | Pursuit is said first ("Turning after him"); LOCKed but not found is said as "Lost sight of him for a moment" (no words added or changed) |
 
 **Wrong diagnoses made earlier (do not repeat)**
 
@@ -290,6 +294,7 @@ The biggest open problem is that the camera moves after the presenter has alread
 | Plugin presets | May not save the newer settings | Not checked |
 | Zoom | X70 zoom control (LANC was researched early) | On hold by the owner |
 | Online logs | A log receiver on a DigitalOcean droplet was planned | Blocked on a token; owner now pastes logs |
+| A catch-up that ends past him stays there | Test `head-reports-stop` (reports and commands lost for 1.5 s, then caught up): the camera stopped 1.1 degrees (14 %) past him and the law stayed in "follow", still, until he walked again. A "catching up" move ends only within 0.3 of the comfort box of him, and the swing back is refused | Candidate fix measured, not shipped: end such a move (to a reframe) once he has stood 2.5 s. Sermon replay better (fewer surges, less off-centre), clip replay with the Lively feel 0.02-0.05 more turn-backs a minute |
 | Default device password in public code | `x70head123` in the README and firmware | Should be forced to change on first setup |
 
 **Unverified on the owner's hardware**

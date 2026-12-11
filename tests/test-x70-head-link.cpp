@@ -107,8 +107,8 @@ int main(int argc, char **argv)
 		fresh.lm[0] = fresh.lm[1] = fresh.lm[2] = fresh.lm[3] = 0;
 		fresh.dpw = 1;
 		const auto al = x70head::alerts(fresh);
-		check(al.size() == 2 && al[0].go == x70head::pg_network && al[1].go == x70head::pg_setup,
-		      "default password and unfinished setup are raised, each with its page", num((double)al.size()));
+		check(al.size() == 1 && al[0].go == x70head::pg_setup,
+		      "unfinished setup is raised with its page; the default password is not", num((double)al.size()));
 		int lvl = 0;
 		x70head::status lim = s;
 		lim.why[0] = 6;

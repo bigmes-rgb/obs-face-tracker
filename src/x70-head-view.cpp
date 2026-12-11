@@ -186,10 +186,6 @@ std::vector<check> alerts(const status &s)
 	std::vector<check> a;
 	if (!s.valid || !s.answering)
 		return a;
-	if (s.dpw)
-		a.push_back({lv_problem,
-			     "The device password is still the default, which is published on the internet.",
-			     "Change it", pg_network});
 	if (!s.dp || !s.dt)
 		a.push_back({lv_problem,
 			     std::string(s.dp ? "The tilt" : (s.dt ? "The pan" : "Both")) + " motor driver" +

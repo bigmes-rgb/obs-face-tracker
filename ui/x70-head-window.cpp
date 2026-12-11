@@ -617,7 +617,7 @@ private:
 	QWidget *wifi_body;
 	QLineEdit *wf_s, *wf_p, *wf_s2, *wf_p2, *wf_d;
 	QCheckBox *wf_second;
-	QLabel *wf_note, *wf_pass_note;
+	QLabel *wf_note;
 	QPushButton *wf_save;
 	QPushButton *diag_toggle;
 	QWidget *diag_body;
@@ -2665,10 +2665,6 @@ QWidget *HeadWindow::build_system()
 	v->addLayout(grid);
 
 	// the Wi-Fi details and the device password, folded away: rarely changed, and a typo takes the head off the network
-	wf_pass_note = label("", w);
-	wf_pass_note->setStyleSheet(QString("color:%1").arg(lvl_fg(3)));
-	wf_pass_note->hide();
-	v->addWidget(wf_pass_note);
 	QVBoxLayout *wv;
 	wifi_toggle = fold(w, v, "Change the Wi-Fi or the device password", wifi_body, wv);
 	anchors[h::pg_network] = wifi_toggle;
@@ -2814,14 +2810,6 @@ void HeadWindow::refresh_system()
 			    : QString("not seen"));
 	nw_up->set(up ? qs(h::uptime_words(s.up)) : QString("-"));
 	nw_mem->set(QString("%1 KB (largest piece %2 KB)").arg(s.heap).arg(s.blk), up && s.blk < 30 ? 2 : 0);
-	if (s.dpw) {
-		wf_pass_note->setText("The device password is still the default, which is published on the internet. "
-				      "Set your own under \xe2\x80\x9c"
-				      "Change the Wi-Fi or the device password\xe2\x80\x9d.");
-		wf_pass_note->show();
-	} else {
-		wf_pass_note->hide();
-	}
 }
 
 // Only what was typed is sent; an empty field keeps what the head has (x70_head.ino /wifisave). The second network
@@ -3069,7 +3057,7 @@ void HeadWindow::refresh_nav()
 	const int n = s.setup_done();
 	badge(np_setup, n < 6 ? QString("%1/6").arg(n) : QString(), 2);
 	badge(np_updates, s.update_available() || (s.jon && s.lat > 0 && s.jfw < s.lat) ? "new" : "", 2);
-	badge(np_system, s.dpw || !s.dp || !s.dt ? "!" : "", 3);
+	badge(np_system, !s.dp || !s.dt ? "!" : "", 3);
 	nav->viewport()->update();
 }
 

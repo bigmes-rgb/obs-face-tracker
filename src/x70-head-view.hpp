@@ -50,7 +50,7 @@ struct check
 	int go = pg_none; // the page that fixes it
 };
 std::vector<check> health(const status &s); // the head page's nine lines, in its order
-std::vector<check> alerts(const status &s); // only what needs someone now: default password, drivers, update
+std::vector<check> alerts(const status &s); // only what needs someone now: drivers, setup, update
 
 // The guided setup's six steps.
 struct step

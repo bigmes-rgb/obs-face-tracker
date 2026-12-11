@@ -97,14 +97,9 @@ int main(int argc, char **argv)
 	}
 	states.push_back({"7-tilt-reversed", healthy(), 2, "", upd, "Check for updates", false, false, false});
 	{
-		auto s = healthy();
-		s.dpw = 1;
-		states.push_back({"8-default-password", s, 0, "", upd, "Check for updates", false, false, false});
-	}
-	{
 		x70head::status s;
 		s.error = "cannot connect to x70head.local";
-		states.push_back({"9-not-reachable", s, 0, "", "Tracking build 125, the newest", "Check for updates",
+		states.push_back({"8-not-reachable", s, 0, "", "Tracking build 125, the newest", "Check for updates",
 				  false, false, false});
 	}
 	for (auto &st : states) {

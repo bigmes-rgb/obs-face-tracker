@@ -1,0 +1,202 @@
+#pragma once
+// The bottom of the Face Tracker dock, under the picture, kept quiet. Calibrate and Record, small (Record turns red and
+// counts down while it records), and "Setup", which opens what is set once and not touched during the service: the
+// source the dock shows, the filter's switch and its window, "Show all region", and "Check for updates". The update line
+// shows by itself only when it has news (a newer build ready, an update or a check running, how an update ended).
+// With no X70 status (another filter, or nothing chosen yet) Calibrate and Record are not there and Setup stays open:
+// it is where the source is chosen.
+// Header-only and independent of OBS, so tests/render-dock-head.cpp can draw it offscreen.
+
+#include "tip-text.hpp"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFontMetrics>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QVBoxLayout>
+#include <QWidget>
+
+// one line of small grey words, cut with "..." when the dock is narrow (all of it in the tooltip)
+class X70ElidedLabel : public QLabel {
+public:
+	explicit X70ElidedLabel(QWidget *parent = nullptr) : QLabel(parent)
+	{
+		setTextFormat(Qt::PlainText);
+		setWordWrap(false);
+		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // never widens the dock
+	}
+	void set_full(const QString &t)
+	{
+		if (t == full)
+			return;
+		full = t;
+		setToolTip(wrapped_tip(t));
+		elide();
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *e) override
+	{
+		QLabel::resizeEvent(e);
+		elide();
+	}
+
+private:
+	QString full;
+	void elide()
+	{
+		const int w = contentsRect().width();
+		const QString t = w > 20 ? QFontMetrics(font()).elidedText(full, Qt::ElideRight, w) : full;
+		if (text() != t)
+			setText(t);
+	}
+};
+
+class X70DockTools : public QWidget {
+public:
+	QPushButton *cal, *rec, *setup;
+	QComboBox *source;
+	QPushButton *enable, *props;
+	QCheckBox *notrack;
+	X70ElidedLabel *updateLabel;
+	QPushButton *updateButton;
+
+	explicit X70DockTools(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setObjectName("x70tools");
+		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+		setStyleSheet(
+			// the panel of things set once: a quiet box
+			"QWidget#x70setup{background:#1b1f27;border:1px solid #2a313c;border-radius:6px}"
+			"QWidget#x70setup QLabel{background:transparent;border:none}"
+			"QWidget#x70setup QCheckBox{background:transparent}");
+		auto *v = new QVBoxLayout(this);
+		v->setContentsMargins(0, 0, 0, 0);
+		v->setSpacing(6);
+
+		// Calibrate, Record, Setup
+		toolsRow = new QWidget(this);
+		auto *t = new QHBoxLayout(toolsRow);
+		t->setContentsMargins(0, 0, 0, 0);
+		t->setSpacing(6);
+		cal = small(new QPushButton("Calibrate", toolsRow));
+		rec = small(new QPushButton("Record 5 min", toolsRow));
+		setup = small(new QPushButton(toolsRow));
+		setup->setToolTip(wrapped_tip("What is set once: the source this dock shows, the filter's switch and "
+					      "its window, Show all region, and Check for updates."));
+		t->addWidget(cal, 1);
+		t->addWidget(rec, 1);
+		t->addWidget(setup, 0);
+		v->addWidget(toolsRow);
+		QObject::connect(setup, &QPushButton::clicked, [this]() {
+			open_ = !open_;
+			layout_now();
+		});
+
+		// the things set once
+		panel = new QWidget(this);
+		panel->setObjectName("x70setup");
+		panel->setAttribute(Qt::WA_StyledBackground, true);
+		auto *p = new QVBoxLayout(panel);
+		p->setContentsMargins(8, 8, 8, 8);
+		p->setSpacing(6);
+		source = new QComboBox(panel);
+		source->setToolTip(
+			wrapped_tip("The source (and its Face Tracker filter) this dock shows and controls."));
+		p->addWidget(source);
+		auto *b = new QHBoxLayout();
+		b->setSpacing(6);
+		enable = small(new QPushButton(panel));
+		enable->setCheckable(true);
+		props = small(new QPushButton("Properties", panel));
+		props->setToolTip(wrapped_tip("The filter's own window: the head's address and every setting."));
+		b->addWidget(enable, 1);
+		b->addWidget(props, 1);
+		p->addLayout(b);
+		notrack = new QCheckBox("Show all region", panel);
+		small(notrack);
+		p->addWidget(notrack);
+		v->addWidget(panel);
+
+		// the update line
+		footer = new QWidget(this);
+		auto *f = new QHBoxLayout(footer);
+		f->setContentsMargins(2, 0, 0, 0);
+		f->setSpacing(8);
+		updateLabel = new X70ElidedLabel(footer);
+		updateLabel->setStyleSheet("color:#8e98a7");
+		small(updateLabel, 0.88);
+		updateButton = small(new QPushButton("Check for updates", footer));
+		f->addWidget(updateLabel, 1);
+		f->addWidget(updateButton, 0);
+		v->addWidget(footer);
+
+		layout_now();
+	}
+
+	// x70: the dock shows an X70 status (Calibrate, Record and Setup are there, and Setup may be closed)
+	void set_x70(bool x70)
+	{
+		if (x70 == x70_)
+			return;
+		x70_ = x70;
+		layout_now();
+	}
+	// news: the update line has something to say by itself
+	void set_update_news(bool news)
+	{
+		if (news == news_)
+			return;
+		news_ = news;
+		layout_now();
+	}
+	// the update button in its accent (a newer build ready, or an update running), or plain
+	void set_update_accent(bool on)
+	{
+		const QString st = on ? "QPushButton{background:#3a2c14;color:#ffcf8a;border:1px solid #ffb347;"
+					"border-radius:4px;padding:3px 10px}"
+				      : QString();
+		if (updateButton->styleSheet() != st)
+			updateButton->setStyleSheet(st);
+	}
+	void set_recording(bool on)
+	{
+		const QString st = on ? "QPushButton{background:#7a1f18;color:#ffffff;border:1px solid #ff7a70;"
+					"border-radius:4px;padding:3px 8px}"
+				      : QString();
+		if (rec->styleSheet() != st)
+			rec->setStyleSheet(st);
+	}
+	bool setup_open() const { return open_ || !x70_; }
+	// for the renderer: open or close Setup as a click would
+	void set_setup_open(bool open)
+	{
+		open_ = open;
+		layout_now();
+	}
+
+private:
+	QWidget *toolsRow, *panel, *footer;
+	bool open_ = false, x70_ = false, news_ = false;
+
+	template<class W> static W *small(W *w, double k = 0.92)
+	{
+		QFont fo = w->font();
+		fo.setPointSizeF(fo.pointSizeF() * k);
+		w->setFont(fo);
+		if (auto *pb = qobject_cast<QPushButton *>(w))
+			pb->setCursor(Qt::PointingHandCursor);
+		return w;
+	}
+	void layout_now()
+	{
+		const bool open = setup_open();
+		toolsRow->setVisible(x70_);
+		setup->setText(QString::fromUtf8(open ? "Setup \xe2\x96\xb4" : "Setup \xe2\x96\xbe")); // up / down
+		panel->setVisible(open);
+		footer->setVisible(x70_ && (news_ || open));
+	}
+};

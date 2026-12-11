@@ -1,0 +1,206 @@
+name: X70 tracking tests
+# The operator law, the stage estimator, the motion profile and the camera calibration in closed loop against the
+# 28 Nov 2026 service footage and standard moves (docs/AUDIT.md pass conditions), the camera link against a pretend
+# X70 head, and the plugin's X70 glue end to end with a simulated head, picture and presenter. Fast (about a minute);
+# runs on every push and pull request.
+on:
+  push:
+  pull_request:
+  # the release (main.yml, x70_release) runs these first and is not published when one fails
+  workflow_call:
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Law, estimator and motion profile (closed loop, footage and scenarios)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
+          ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: Steady following on the 6 Dec sermon (his real walk in a 9 degree picture; surges, small corrections, framing)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon
+          gunzip -k tests/data/sermon-2026-12-06-stage.csv.gz
+          ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv
+          # glitches in his readings (pressure test, 10 Dec): the 277 s readings that run away and snap back, and a
+          # gap then one or two boxes on someone else; the camera must not swing away from him on them
+          ./test-x70-sermon tests/data/sermon-2026-12-06-stage.csv glitches
+      - name: The preacher's real walking through the tracking (a clip, and the 29 Nov sermon; report, every setting)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tools/clip_sim.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o clip_sim
+          ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          CLIP_GRID=1 ./clip_sim tests/data/clip-2026-11-29-stage.csv tests/data/clip-2026-11-29-camera.csv 9.5
+          # the 29 Nov sermon: 54 min of his real walking, every setting
+          gunzip -k tests/data/sermon-2026-11-29-stage.csv.gz tests/data/sermon-2026-11-29-camera.csv.gz
+          CLIP_GRID=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          # the Predictive feel against the rules on the same 54 min, full body and knee level
+          CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+          CLIP_CAM_HFOV=6.5 CLIP_BODY=0.75 CLIP_SET=predictive=1 CLIP_OPERATOR=1 ./clip_sim tests/data/sermon-2026-11-29-stage.csv tests/data/sermon-2026-11-29-camera.csv 9.5
+      - name: Camera calibration and background shift (rendered pictures with known values)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration
+          ./test-x70-calibration
+      - name: The Record button's files (the flight recorder's whole video, index and tables; stop; no overwrite)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -pthread tests/test-flight-recorder.cpp src/flight-recorder.cpp -o test-flight-recorder
+          ./test-flight-recorder
+      - name: Camera link against a pretend X70 head
+        run: |
+          git clone --depth 1 https://github.com/norihiro/libvisca-ip.git libvisca-src
+          git clone --depth 1 --branch 31.0.0 --filter=blob:none --sparse https://github.com/obsproject/obs-studio.git obs-src
+          (cd obs-src && git sparse-checkout set libobs)
+          mkdir -p stub
+          printf '#pragma once\n#define OBS_DATA_PATH ""\n#define OBS_PLUGIN_PATH ""\n#define OBS_PLUGIN_DESTINATION ""\n#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n' > stub/obsconfig.h
+          sed 's/^#cmakedefine \(\w*\).*/#define \1 1/' src/plugin-macros.h.in > stub/plugin-macros.generated.h
+          INC="-Istub -Iobs-src/libobs -Isrc -Ilibvisca-src/visca"
+          gcc -c -O2 $INC libvisca-src/visca/libvisca.c -o libvisca.o
+          gcc -c -O2 $INC libvisca-src/visca/libvisca_tcp.c -o libvisca_tcp.o
+          g++ -O2 -std=c++17 -DWITH_PTZ_TCP $INC tests/test-x70-link.cpp tests/obs-stubs.cpp src/libvisca-thread.cpp src/ptz-backend.cpp libvisca.o libvisca_tcp.o -lpthread -o test-x70-link
+          # slow-connect: first an address where the connection hangs: settings changes must not wait for it (they run on
+          # OBS's video thread), and the link must give it up and take the right address
+          # proto-lost: the answers to the protocol question are lost on the first connection; the link must ask again
+          # legacy-stop: the older law's speeds stop (the filter switched off, the capture lost): the camera must stop
+          # within about 1 s, not run on to its limit; and its last speed must not come back when protocol 2 stops
+          for mode in v2 legacy late outage refuse slow-connect proto-lost legacy-stop; do
+            port=$((5700 + RANDOM % 200))
+            extra=""; [ "$mode" = legacy ] && extra="--legacy"
+            # late: the pretend head answers two requests after the plugin has stopped waiting (a Wi-Fi stall)
+            [ "$mode" = late ] && extra="--late 2"
+            # outage: the head answers nothing for 12 s (a Wi-Fi drop); the link must come back by itself when idle
+            [ "$mode" = outage ] && extra="--outage 2:12"
+            # refuse: replies stop for 6 s and no new connection can be made for 30 s; the old one answers again
+            [ "$mode" = refuse ] && extra="--outage 2:6 --refuse 2:30"
+            [ "$mode" = proto-lost ] && extra="--no-proto-first"
+            python3 tests/pretend-head.py --port $port $extra --log head-$mode.log & HP=$!
+            sleep 0.7
+            ./test-x70-link $port $mode; rc=$?
+            kill $HP || true
+            [ $rc -eq 0 ] || exit $rc
+          done
+          # lag-reconnect: through tests/lag-proxy.py, replies dropped 3-7 s (the link connects again), then 0.9 s late
+          # 7-13 s: a late reply must not be taken for the protocol answer (the head stayed on the older law, green)
+          port=$((5700 + RANDOM % 150)); pp=$((port + 200))
+          python3 tests/pretend-head.py --port $port --log head-lag.log & HP=$!
+          python3 tests/lag-proxy.py $pp $port --drop 3:4 --lag 7:6:900 --jitter 100 & PP=$!
+          sleep 0.7
+          ./test-x70-link $pp lag-reconnect; rc=$?
+          kill $HP $PP || true
+          [ $rc -eq 0 ] || exit $rc
+          # the last older-law speed the head received was a stop
+          grep ' fine ' head-legacy-stop.log | tail -1 | grep -q ' fine 0.00 0.00$' || { echo "the last speed was not a stop"; exit 1; }
+          echo "the last older-law speed the head received was a stop"
+          # the head received the tracker's status for its phone pages, exactly as sent
+          grep -q "trkstatus 11 1 2 255 255 15 1 131 120 30" head-v2.log || { echo "the status did not reach the head"; exit 1; }
+          echo "the status for the phone pages reached the head exactly as sent"
+      - name: The X70 Head window's link against a pretend head (settings, presets, stick, Wi-Fi form, the whole update)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -pthread tests/test-x70-head-link.cpp src/x70-head-link.cpp src/x70-head-view.cpp src/x70-status.cpp -o test-x70-head-link
+          port=$((8100 + RANDOM % 200))
+          python3 tests/mock-head.py --port $port --state ready --fw 47 --lat 48 & MP=$!
+          sleep 0.7
+          ./test-x70-head-link 127.0.0.1:$port; rc=$?
+          kill $MP || true
+          exit $rc
+      - name: Finding the head on the network by itself (multicast DNS question and answers, the scan of the network)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -pthread tests/test-x70-head-find.cpp src/x70-head-find.cpp src/x70-head-link.cpp src/x70-head-view.cpp src/x70-status.cpp -o test-x70-head-find
+          port=$((8300 + RANDOM % 200))
+          python3 tests/mock-head.py --port $port --state ready & MP=$!
+          sleep 0.7
+          ./test-x70-head-find $port; rc=$?
+          kill $MP || true
+          exit $rc
+      - name: Telemetry parts (CSV, subtitle cues of a recording, pauses, a recording carried on by a newer tracking)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-telemetry.cpp src/x70-telemetry.cpp -o test-x70-telemetry
+          ./test-x70-telemetry
+      - name: LOCK and Release (who is followed, the answer to each press, what every screen shows)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-follow-state.cpp src/presenter-tracker.cpp -o test-follow-state
+          ./test-follow-state
+      - name: The wide shot while the person is out of sight (when OBS switches to it and back, losses noted)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-wide-fallback.cpp -o test-wide-fallback
+          ./test-wide-fallback
+      - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
+        run: |
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-telemetry.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          ./test-x70-v2 sessions
+          ./test-x70-v2 sessions-detector detector-only
+          ./test-x70-v2 sessions-own-feed own-feed
+          ./test-x70-v2 sessions-slow-looks slow-looks
+          ./test-x70-v2 sessions-stored-delay stored-delay
+          ./test-x70-v2 sessions-predictive predictive
+          # a head with its tilt direction set the wrong way round (6 Dec 2026): found, tilt held, freed once fixed
+          ./test-x70-v2 sessions-tilt tilt-reversed
+          # a head with its pan reversed: held at once (on the X70's own feed nothing else stops it), red, freed once fixed
+          ./test-x70-v2 sessions-pan pan-reversed
+          # the capture freezes while LOCKed: red within 2 s, the camera holds, followed again when pictures are back
+          ./test-x70-v2 sessions-freeze picture-freeze
+          # the filter switched off while he walks: held at once, "Tracking is off" sent to the head, back when on
+          ./test-x70-v2 sessions-filter-off filter-off
+          # the head not on protocol 2 (an older head, or its answer lost): the session log keeps going and says so
+          ./test-x70-v2 sessions-older-protocol older-protocol
+          # Release pressed while he walks: the camera only brakes and holds (it turned 13 degrees after him), "Following nobody"
+          ./test-x70-v2 sessions-release-walking release-walking
+          # the head's reports stop for 1.5 s while he walks (Wi-Fi): never the wrong way, not held as reversed, not lost
+          ./test-x70-v2 sessions-head-reports-stop head-reports-stop
+          python3 tools/score_recording.py sessions/*.csv
+      - name: Updating the tracking while it runs ("Update tracking now")
+        run: |
+          set -e
+          # the interface between the plugin and its tracking core must not change unnoticed
+          python3 tools/brain_abi.py
+          INC="-Istub -Iobs-src/libobs -Isrc"
+          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp src/x70-telemetry.cpp"
+          # the tracking core as the release ships it, in two builds
+          for b in 101 102; do
+            g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden -Wall -Wextra -Werror -DX70_BRAIN_LIBRARY -DX70_BUILD=$b $INC src/x70-brain-core.cpp $CORE -o x70-brain-$b.so
+          done
+          nm -D --defined-only x70-brain-102.so | grep -q " T x70_brain_module_v1"
+          # the checksum that guards a download agrees with sha256sum
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-sha256.cpp src/sha256.cpp -o test-sha256
+          [ "$(./test-sha256 x70-brain-102.so)" = "$(sha256sum x70-brain-102.so | cut -d' ' -f1)" ]
+          # the plugin's side with its own core (build 100), running the whole end-to-end test through its handles
+          g++ -O2 -std=c++17 -rdynamic -Wall -Wextra -Werror -DX70_VIA_BRAIN -DX70_BUILD=100 $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp tests/obs-stubs-brain.cpp src/x70-brain-host.cpp src/x70-brain-core.cpp $CORE src/ptz-backend.cpp -ldl -lpthread -o test-x70-brain
+          mkdir -p brains-none
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain
+          # ...switching to build 102 at 75 s, while tracking him
+          X70_BRAIN_DIR=$PWD/brains-none ./test-x70-brain sessions-brain-switch swap $PWD/x70-brain-102.so
+          # at start, the newest core already downloaded is taken (and a core of another interface is not)
+          mkdir -p brains
+          abi=$(sed -n 's/^#define X70_BRAIN_ABI \([0-9]*\).*/\1/p' src/x70-brain.hpp)
+          cp x70-brain-101.so brains/x70-brain-101-linux-x86_64-abi$abi.so
+          cp x70-brain-102.so brains/x70-brain-102-linux-x86_64-abi$abi.so
+          touch brains/x70-brain-999-linux-x86_64-abi$((abi + 1)).so
+          X70_V2_LOG=1 X70_BRAIN_DIR=$PWD/brains ./test-x70-brain sessions-brain-start > start.log
+          grep -q "tracking: build 102 is now in use" start.log
+          grep -q "tracking build 102" sessions-brain-start/*.csv
+          echo "at start the newest downloaded tracking (build 102) was taken"
+          # that run never unloaded the plugin, as when OBS crashes or is ended from Task Manager: its running-102 is
+          # still there, so the next start uses the plugin's own tracking (build 100) and says why
+          test -f brains/running-102
+          X70_V2_LOG=1 X70_BRAIN_DIR=$PWD/brains ./test-x70-brain sessions-brain-crashed > crashed.log
+          grep -q "tracking build 102 was not used at start: OBS did not close cleanly" crashed.log
+          if grep -q "is now in use" crashed.log; then echo "a downloaded tracking was used all the same"; exit 1; fi
+          grep -q "tracking build 100" sessions-brain-crashed/*.csv
+          echo "after a start that did not close cleanly, the plugin's own tracking (build 100) was taken"
+          # the update path with a stand-in curl answering as GitHub: the status line (plugin build and tracking
+          # build), check only while OBS is live, no switch by itself to a build OBS did not close cleanly with, the
+          # switch a person asks for, a clean unload, a bad checksum, and curl's limits for a stalled transfer
+          g++ -O2 -std=c++17 -rdynamic -Wall -Wextra -Werror -DX70_BUILD=100 -DX70_UPDATE_REPO='"example/obs-face-tracker"' $INC tests/test-x70-update.cpp tests/obs-stubs-v2.cpp tests/obs-stubs-brain.cpp tests/obs-stubs-update.cpp src/x70-update.cpp src/sha256.cpp src/x70-brain-host.cpp src/x70-brain-core.cpp $CORE src/ptz-backend.cpp -ldl -lpthread -o test-x70-update
+          ./test-x70-update $PWD/update-work $PWD/x70-brain-102.so
+      - name: The head's phone pages say exactly what the plugin says (every tracker status)
+        run: |
+          # the x70-head branch of the same name when there is one (a pair of pull requests), else its main
+          git clone --depth 1 --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" https://github.com/bigmes-rgb/x70-head.git head-src \
+            || git clone --depth 1 https://github.com/bigmes-rgb/x70-head.git head-src
+          if grep -q "function trkWords" head-src/x70_head/pages.h; then
+            python3 tools/check_status_words.py head-src/x70_head/pages.h
+          else
+            echo "this head firmware does not show the tracker's status yet: nothing to compare"
+          fi

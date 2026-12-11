@@ -1,0 +1,513 @@
+// LOCK and Release, end to end through the real presenter tracker (src/presenter-tracker.cpp) and the answer every
+// place shows (src/follow-state.hpp): who is followed, the press's answer, the "Now:" line, when the filter's window is
+// drawn again. The plugin's part is done here as face-tracker-ptz.cpp does it: LOCK = Manual + request_lock at the
+// yellow cross; Release = Manual + forget the person (the manager's reset); a double-click in the dock's preview =
+// person_at on the detector's boxes, then the same LOCK at that person's upper body. Exit code = number of failed
+// checks.
+#include "../src/follow-state.hpp"
+#include "../src/presenter-tracker.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+static void check(bool ok, const char *what, const std::string &got = std::string())
+{
+	printf("  [%s] %-66s %s\n", ok ? " ok " : "FAIL", what, got.c_str());
+	if (!ok)
+		failures++;
+}
+
+// a person standing with the middle of the body at x, top of the head at y0, h px tall, wearing colour c
+static pt_det person(float x, float y0, float h, int c)
+{
+	pt_det d;
+	memset(&d, 0, sizeof d);
+	d.x0 = x - 0.2f * h;
+	d.x1 = x + 0.2f * h;
+	d.y0 = y0;
+	d.y1 = y0 + h;
+	d.score = 0.85f;
+	for (int k = 0; k < PT_SIG; k++)
+		d.sig[k] = k == c ? 1.0f : 0.0f;
+	d.has_sig = true;
+	return d;
+}
+
+struct rig
+{
+	presenter_tracker pt;
+	x70::follow_state fs;
+	bool manual = false;
+	double t = 0.0;
+	std::string ev;
+	// the yellow cross on a 1920x1080 picture (framing point 50 %, head 25 % from the top)
+	const float cross_x = 960.0f, cross_y = 270.0f;
+
+	// one detector look (about 4 a second) and the plugin's ticks until the next one
+	void look(const std::vector<pt_det> &dets)
+	{
+		pt.manual = manual;
+		pt.update(dets, t);
+		ev = pt.take_event();
+		for (int k = 0; k < 8; k++) {
+			fs.tick(t, manual, (int)pt.state(), k == 0 ? ev : std::string());
+			t += 1.0 / 30.0;
+		}
+	}
+	void lock_at(float x, float y, bool clicked = false)
+	{
+		manual = true;
+		pt.request_lock(x, y);
+		fs.lock_pressed(t, clicked);
+	}
+	// a double-click in the dock's preview at (x, y), as face-tracker-ptz.cpp's lock_at_point: false when nobody
+	// was there (and nothing was asked of the tracker)
+	bool double_click(const std::vector<pt_det> &dets, float x, float y)
+	{
+		std::vector<x70::person_box> boxes;
+		for (const pt_det &d : dets)
+			boxes.push_back({d.x0, d.y0, d.x1, d.y1});
+		const int i = x70::person_at(boxes, x, y);
+		if (i < 0) {
+			fs.lock_missed(t);
+			return false;
+		}
+		const x70::person_box &b = boxes[(size_t)i];
+		lock_at(0.5f * (b.x0 + b.x1), b.y0 + 0.25f * (b.y1 - b.y0), true);
+		return true;
+	}
+	void release()
+	{
+		manual = true;
+		pt.reset();
+		fs.release_pressed(t);
+	}
+	float followed_x()
+	{
+		float x0, y0, x1, y1;
+		return pt.predict(t, x0, y0, x1, y1) ? 0.5f * (x0 + x1) : -1.0f;
+	}
+};
+
+static std::string num(float v)
+{
+	char b[32];
+	snprintf(b, sizeof b, "%.0f", v);
+	return b;
+}
+
+// the same person in clothing that matches colour 3 by `like` (the rest in colour `rest`): similarity = like
+static pt_det dressed(float x, float y0, float h, float like, int rest)
+{
+	pt_det d = person(x, y0, h, 3);
+	d.sig[3] = like;
+	d.sig[rest] = 1.0f - like;
+	return d;
+}
+
+// The plugin's whole loop around the tracker, with the follower (face-tracker-manager.cpp): a look every 0.25 s whose
+// picture is 0.3 s old when it comes back, then follow_stop_wanted / follow_wanted / follow_started; the follower on
+// every frame in between (30 a second). The follower keeps to the person it was started on: while that person is
+// behind the pulpit it stays on the pulpit (score 0.5); when he steps out beside it, it finds him again.
+struct follower_rig
+{
+	presenter_tracker pt;
+	double t = 0.0, next_look = 0.0;
+	struct pic
+	{
+		double t;
+		std::vector<pt_det> dets;
+	};
+	std::vector<pic> pending;
+	bool f_on = false;
+	float f_box[4] = {0, 0, 0, 0};
+	int accepted = 0; // follower results the tracker took
+	std::vector<presenter_tracker::measurement> meas;
+
+	// x and hidden: where he is at time t, and whether he is behind the pulpit
+	void run_until(double t_end, float (*x)(double), bool (*hidden)(double))
+	{
+		const float h = 640.0f, y0 = 300.0f;
+		for (; t < t_end; t += 1.0 / 30.0) {
+			if (t >= next_look - 1e-9) {
+				pic p;
+				p.t = t;
+				if (!hidden(t))
+					p.dets.push_back(person(x(t), y0, h, 3));
+				pending.push_back(p);
+				next_look += 0.25;
+			}
+			while (!pending.empty() && pending.front().t + 0.3 <= t + 1e-9) {
+				const pic p = pending.front();
+				pending.erase(pending.begin());
+				pt.update(p.dets, p.t);
+				pt.take_event();
+				if (pt.follow_stop_wanted())
+					f_on = false;
+				float b[4];
+				if (pt.follow_wanted(b[0], b[1], b[2], b[3])) {
+					memcpy(f_box, b, sizeof b);
+					f_on = true;
+					pt.follow_started();
+				}
+			}
+			if (f_on && pt.following()) {
+				float score = 0.5f;
+				if (!hidden(t)) {
+					const pt_det d = person(x(t), y0, h, 3);
+					f_box[0] = d.x0;
+					f_box[1] = d.y0;
+					f_box[2] = d.x1;
+					f_box[3] = d.y1;
+					score = 0.7f;
+				}
+				if (pt.follow_update(t, f_box[0], f_box[1], f_box[2], f_box[3], score))
+					accepted++;
+			}
+			std::vector<presenter_tracker::measurement> m;
+			pt.take_measurements(m);
+			meas.insert(meas.end(), m.begin(), m.end());
+		}
+	}
+};
+
+int main()
+{
+	using namespace x70;
+	std::string text;
+	int level = 0;
+	double secs = 0.0;
+
+	printf("== Automatic: the biggest person is taken\n");
+	rig r;
+	// the preacher at x 700 (big, near the camera's line), a reader at x 1250 (smaller)
+	const std::vector<pt_det> two = {person(700.0f, 300.0f, 640.0f, 3), person(1250.0f, 330.0f, 480.0f, 40)};
+	for (int i = 0; i < 8; i++)
+		r.look(two);
+	check(r.fs.who() == who_auto, "Automatic follows somebody", num((float)r.fs.who()));
+	check(r.followed_x() > 650.0f && r.followed_x() < 750.0f, "...the biggest person (x 700)", num(r.followed_x()));
+	r.fs.take_answer(text, level, secs);
+	int lvl = 0;
+	check(follow_state::now_words(r.fs.packed(r.t), lvl).find("Automatic, following") != std::string::npos,
+	      "Now line: Automatic, following", follow_state::now_words(r.fs.packed(r.t), lvl));
+
+	printf("== LOCK on the reader: the camera is turned so the reader is at the yellow cross\n");
+	// the camera turned right by 290 px: the reader is now at 960, the preacher at 410
+	const std::vector<pt_det> turned = {person(410.0f, 300.0f, 640.0f, 3), person(960.0f, 330.0f, 480.0f, 40)};
+	for (int i = 0; i < 6; i++)
+		r.look(turned);
+	r.lock_at(r.cross_x, r.cross_y);
+	check(r.fs.pending(), "LOCK pressed: pending until the next look");
+	check(follow_state::now_words(r.fs.packed(r.t), lvl).find("LOCK pressed") != std::string::npos && lvl == 2,
+	      "Now line says LOCK pressed (amber)", follow_state::now_words(r.fs.packed(r.t), lvl));
+	r.look(turned);
+	check(!r.fs.pending(), "the next look answers it");
+	check(r.fs.take_answer(text, level, secs) && level == 1 && text == "LOCKED on the person at the yellow cross.",
+	      "answer: LOCKED on the person at the yellow cross (green)", text);
+	check(r.fs.who() == who_locked, "who: locked (Manual)", num((float)r.fs.who()));
+	check(r.followed_x() > 910.0f && r.followed_x() < 1010.0f, "the reader is followed (x 960)",
+	      num(r.followed_x()));
+	check((r.fs.packed(r.t) & 64) != 0, "the preview pulses (a LOCK took in the last 1.5 s)");
+	for (int i = 0; i < 8; i++)
+		r.look(turned);
+	check((r.fs.packed(r.t) & 64) == 0, "...and stops pulsing after 1.5 s");
+	check(r.fs.who() == who_locked && r.followed_x() > 910.0f && r.followed_x() < 1010.0f,
+	      "still the reader 2 s later (the bigger preacher does not take it back)", num(r.followed_x()));
+
+	printf("== LOCKED person walks out of the picture: waits for them, never someone else\n");
+	const std::vector<pt_det> preacher_only = {person(410.0f, 300.0f, 640.0f, 3)};
+	for (int i = 0; i < 60; i++) // 15 s
+		r.look(preacher_only);
+	check(r.fs.who() == who_locked && r.fs.lost(), "who: locked, lost", num((float)r.fs.who()));
+	check(follow_state::now_words(r.fs.packed(r.t), lvl).find("out of the picture") != std::string::npos &&
+		      lvl == 2,
+	      "Now line: out of the picture (amber)", follow_state::now_words(r.fs.packed(r.t), lvl));
+	r.look(turned);
+	r.look(turned);
+	check(r.fs.who() == who_locked && !r.fs.lost(), "the reader is back: followed again");
+
+	printf("== LOCKED person out of the picture, a stranger walks in near where they were: never taken\n");
+	// (Before: the search around the LOCKed person grows to 3 body heights while they are gone, and a newcomer with
+	// nobody's track was paired with theirs on position alone; the camera followed the newcomer, still "LOCKED".)
+	for (double gone : {2.0, 60.0}) {
+		rig s;
+		const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+		for (int i = 0; i < 6; i++)
+			s.look(him);
+		s.lock_at(s.cross_x, s.cross_y);
+		for (int i = 0; i < 8; i++)
+			s.look(him);
+		const bool locked_ok = s.fs.who() == who_locked && s.followed_x() > 910.0f && s.followed_x() < 1010.0f;
+		for (int i = 0; i < (int)(gone * 4.0); i++)
+			s.look({}); // nobody in the picture
+		// another person, in other clothing, the same size, one body height from where he was
+		const std::vector<pt_det> stranger = {person(1600.0f, 300.0f, 640.0f, 40)};
+		for (int i = 0; i < 20; i++) // 5 s
+			s.look(stranger);
+		const std::string g = num((float)gone) + " s";
+		check(locked_ok && s.fs.who() == who_locked && s.fs.lost() && s.followed_x() < 0.0f,
+		      ("gone " + g + ": the stranger is not followed (LOCKED, waiting)").c_str(), num(s.followed_x()));
+		// he comes back on the other side, with the stranger still there
+		const std::vector<pt_det> both = {person(600.0f, 300.0f, 640.0f, 3),
+						  person(1600.0f, 300.0f, 640.0f, 40)};
+		for (int i = 0; i < 4; i++)
+			s.look(both);
+		check(!s.fs.lost() && s.followed_x() > 550.0f && s.followed_x() < 650.0f,
+		      ("gone " + g + ": he comes back elsewhere and is taken back (x 600)").c_str(),
+		      num(s.followed_x()));
+	}
+
+	printf("== Release: follows nobody, and keeps following nobody\n");
+	r.release();
+	check(r.fs.take_answer(text, level, secs) && level == 2 && text.find("Released") == 0,
+	      "answer: Released (amber), at once", text);
+	for (int i = 0; i < 40; i++) // 10 s with both people in view
+		r.look(turned);
+	check(r.fs.who() == who_released, "who: released", num((float)r.fs.who()));
+	check(r.followed_x() < 0.0f, "nobody is followed, the camera holds (10 s, two people in view)",
+	      num(r.followed_x()));
+	check(follow_state::now_words(r.fs.packed(r.t), lvl).find("following nobody") != std::string::npos,
+	      "Now line: following nobody", follow_state::now_words(r.fs.packed(r.t), lvl));
+
+	printf("== Release from Automatic: it must not take the biggest person again\n");
+	rig a;
+	for (int i = 0; i < 8; i++)
+		a.look(two);
+	check(a.fs.who() == who_auto, "Automatic follows somebody first");
+	a.release(); // the plugin switches "Choosing the person" to Manual with it
+	for (int i = 0; i < 40; i++)
+		a.look(two);
+	check(a.fs.who() == who_released && a.followed_x() < 0.0f, "10 s later: still nobody",
+	      num((float)a.fs.who()) + " " + num(a.followed_x()));
+	// the operator turns the camera onto the reader (now at the cross, 960) and presses LOCK
+	for (int i = 0; i < 6; i++)
+		a.look(turned);
+	a.lock_at(a.cross_x, a.cross_y);
+	a.look(turned);
+	check(a.fs.who() == who_locked && a.followed_x() > 910.0f && a.followed_x() < 1010.0f,
+	      "LOCK after it follows the one at the cross (the reader, not the bigger preacher)", num(a.followed_x()));
+
+	printf("== LOCK with nobody in the picture\n");
+	rig e;
+	for (int i = 0; i < 4; i++)
+		e.look({});
+	e.lock_at(e.cross_x, e.cross_y);
+	e.look({});
+	check(e.fs.take_answer(text, level, secs) && level == 3 && text.find("nobody") != std::string::npos,
+	      "answer: found nobody (red)", text);
+	check(e.fs.who() == who_released, "who: nobody (Manual)", num((float)e.fs.who()));
+	const double shown = e.t;
+	check(e.fs.warning(shown + 8.5).find("found nobody") != std::string::npos,
+	      "the filter's window shows it in place of the Now: line while the dock does", e.fs.warning(shown + 8.5));
+	check(e.fs.warning(shown + 10.5).empty(), "...and not after 10 s");
+	e.fs.refresh_due(shown + 2.0); // drawn with it
+	e.fs.tick(shown + 10.5, true, 0, std::string());
+	check(e.fs.refresh_due(shown + 10.6), "...and the window is drawn again when it goes");
+	e.lock_at(e.cross_x, e.cross_y);
+	e.look({person(960.0f, 300.0f, 640.0f, 3)});
+	check(e.fs.take_answer(text, level, secs) && level == 1 && e.fs.warning(e.t).empty(),
+	      "a LOCK that takes replaces the red line at once", text);
+
+	printf("== LOCK while the detector does not look (camera not showing in OBS)\n");
+	rig n;
+	n.lock_at(n.cross_x, n.cross_y);
+	for (int k = 0; k < 60; k++) { // 2 s of ticks, no look
+		n.fs.tick(n.t, true, 0, std::string());
+		n.t += 1.0 / 30.0;
+	}
+	check(n.fs.pending() && !n.fs.take_answer(text, level, secs), "2 s: still waiting, no answer yet");
+	for (int k = 0; k < 40; k++) {
+		n.fs.tick(n.t, true, 0, std::string());
+		n.t += 1.0 / 30.0;
+	}
+	check(!n.fs.pending() && n.fs.take_answer(text, level, secs) && level == 3 &&
+		      text.find("did not take") != std::string::npos,
+	      "3 s: did not take (red)", text);
+
+	printf("== Double-click a person in the dock's preview\n");
+	{
+		rig d;
+		for (int i = 0; i < 8; i++)
+			d.look(turned); // Automatic: the bigger preacher (x 410)
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "Automatic follows the preacher first",
+		      num(d.followed_x()));
+		// on the reader's knees, far below the cross
+		check(d.double_click(turned, 1000.0f, 760.0f), "a double-click on the reader's knees finds the reader");
+		check((d.fs.packed(d.t) & (32 | 128)) == (32 | 128), "pending, as a double-click (bits 5 and 7)");
+		check(follow_state::now_words(d.fs.packed(d.t), lvl).find("you double-clicked") != std::string::npos,
+		      "Now line: taking the person you double-clicked", follow_state::now_words(d.fs.packed(d.t), lvl));
+		d.look(turned);
+		check(d.fs.take_answer(text, level, secs) && level == 1 &&
+			      text == "LOCKED on the person you double-clicked.",
+		      "answer: LOCKED on the person you double-clicked (green)", text);
+		check(d.fs.who() == who_locked && d.followed_x() > 910.0f && d.followed_x() < 1010.0f,
+		      "the reader is followed (x 960)", num(d.followed_x()));
+		check((d.fs.packed(d.t) & 128) == 0, "bit 7 goes with the pending LOCK");
+		for (int i = 0; i < 8; i++)
+			d.look(turned);
+		check(d.followed_x() > 910.0f && d.followed_x() < 1010.0f, "still the reader 2 s later",
+		      num(d.followed_x()));
+
+		check(d.double_click(turned, 538.0f + 20.0f, 500.0f), "just outside the preacher's box counts (20 px)");
+		d.look(turned);
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "...and takes the preacher",
+		      num(d.followed_x()));
+		d.fs.take_answer(text, level, secs);
+
+		check(!d.double_click(turned, 1600.0f, 900.0f), "a double-click on the empty floor finds nobody");
+		check(d.fs.take_answer(text, level, secs) && level == 2 && text.find("Nobody there") == 0,
+		      "answer at once: Nobody there (amber), not a red problem", text);
+		check(!d.fs.pending() && d.fs.warning(d.t).empty(),
+		      "nothing pending, no red line in the filter's window");
+		d.look(turned);
+		check(d.followed_x() > 360.0f && d.followed_x() < 460.0f, "the preacher is still followed",
+		      num(d.followed_x()));
+
+		// two people overlapping: A at x 900 (600 px tall), B a step behind at x 1000 (500 px)
+		const std::vector<pt_det> overlap = {person(900.0f, 300.0f, 600.0f, 3),
+						     person(1000.0f, 350.0f, 500.0f, 40)};
+		std::vector<person_box> ob;
+		for (const pt_det &p : overlap)
+			ob.push_back({p.x0, p.y0, p.x1, p.y1});
+		check(person_at(ob, 950.0f, 360.0f) == 0, "overlapping: near A's head takes A",
+		      num((float)person_at(ob, 950.0f, 360.0f)));
+		check(person_at(ob, 990.0f, 480.0f) == 1, "overlapping: on B's chest takes B",
+		      num((float)person_at(ob, 990.0f, 480.0f)));
+		check(person_at(ob, 1080.0f, 700.0f) == 1, "only in B's box: B",
+		      num((float)person_at(ob, 1080.0f, 700.0f)));
+		check(person_at({}, 500.0f, 500.0f) == -1, "nobody seen: nobody");
+	}
+
+	printf("== LOCKED, the follower on: he stops behind the pulpit 3 s and steps out half a body height aside\n");
+	// (Before: the follower, started again on him where he came out, had every result rejected against the old
+	// place, and was started again at every look, for good: no measurement reached the camera, which held 0.5 body
+	// heights from him while every screen said following. Identity stress test, Dec 2026.)
+	{
+		follower_rig f;
+		f.pt.manual = true;
+		auto x = [](double t) { return t < 7.0 ? 900.0f : 1220.0f; };
+		auto hidden = [](double t) { return t >= 4.0 && t < 7.0; };
+		f.run_until(1.0, x, hidden);
+		f.pt.request_lock(900.0f, 460.0f);
+		f.run_until(4.0, x, hidden);
+		const bool locked_ok = f.pt.state() == presenter_tracker::st_locked && f.pt.following();
+		f.run_until(12.0, x, hidden);
+		int n = 0, off = 0;
+		for (const auto &m : f.meas)
+			if (m.t >= 9.0) {
+				n++;
+				off += fabsf(m.x - 1220.0f) > 0.15f * 640.0f;
+			}
+		float x0, y0, x1, y1;
+		const float fx = f.pt.predict(f.t, x0, y0, x1, y1) ? 0.5f * (x0 + x1) : -1.0f;
+		check(locked_ok, "LOCKED and followed before he goes behind the pulpit");
+		check(n >= 30 && off == 0, "the camera is given his new place, 2-5 s after he stepped out (x 1220)",
+		      num((float)n) + " measurements, " + num((float)off) + " elsewhere");
+		check(fabsf(fx - 1220.0f) < 0.15f * 640.0f && f.pt.state() == presenter_tracker::st_locked,
+		      "...he is followed there", num(fx));
+		check(f.pt.following() && f.pt.follow_starts() <= 6,
+		      "...with the follower (not started again at every look)",
+		      num((float)f.pt.follow_starts()) + " starts");
+	}
+
+	printf("== LOCKED person out of sight; somebody in similar clothes or a screen showing him: never taken\n");
+	// (Before: in Manual, clothing that scored 0.6 took the LOCK anywhere once he had been gone 1 s: a man in a
+	// similar dark suit (0.62), or the IMAG screen showing him (0.9), was followed, still "LOCKED", and kept it.)
+	{
+		// a man in a similar suit (0.62) walks in from the right 2 s after he left, across where he was, and stays
+		rig s;
+		const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+		for (int i = 0; i < 6; i++)
+			s.look(him);
+		s.lock_at(s.cross_x, s.cross_y);
+		for (int i = 0; i < 8; i++)
+			s.look(him);
+		for (int i = 0; i < 8; i++) // 2 s: nobody
+			s.look({});
+		float worst = -1.0f;
+		for (int i = 0; i < 40; i++) { // 10 s: from x 1850 across his place to x 600, then standing there
+			const float wx = std::max(600.0f, 1850.0f - 110.0f * (float)i);
+			s.look({dressed(wx, 300.0f, 640.0f, 0.62f, 40)});
+			worst = std::max(worst, s.followed_x());
+		}
+		check(worst < 0.0f && s.fs.who() == who_locked && s.fs.lost(),
+		      "a man in a similar suit (0.62) walks across his place: not followed (LOCKED, waiting)",
+		      num(worst));
+		const std::vector<pt_det> back = {person(960.0f, 300.0f, 640.0f, 3),
+						  dressed(600.0f, 300.0f, 640.0f, 0.62f, 40)};
+		for (int i = 0; i < 2; i++)
+			s.look(back);
+		check(!s.fs.lost() && fabsf(s.followed_x() - 960.0f) < 50.0f,
+		      "...he comes back where he was: taken back at once (x 960)", num(s.followed_x()));
+	}
+	{
+		// the screen beside the stage shows him (0.9, a little smaller), the whole time; he leaves for 8 s
+		rig s;
+		const pt_det screen = dressed(1500.0f, 360.0f, 540.0f, 0.9f, 41);
+		const std::vector<pt_det> both = {person(700.0f, 300.0f, 640.0f, 3), screen};
+		for (int i = 0; i < 6; i++)
+			s.look(both);
+		s.lock_at(700.0f, 460.0f);
+		for (int i = 0; i < 8; i++)
+			s.look(both);
+		const bool locked_ok = fabsf(s.followed_x() - 700.0f) < 50.0f;
+		float worst = -1.0f; // after the first 2 s (until then the camera coasts on his last place, x 700)
+		bool on_screen = false;
+		for (int i = 0; i < 32; i++) {
+			s.look({screen});
+			on_screen = on_screen || fabsf(s.followed_x() - 1500.0f) < 200.0f;
+			if (i >= 8)
+				worst = std::max(worst, s.followed_x());
+		}
+		check(locked_ok && !on_screen && worst < 0.0f && s.fs.lost(),
+		      "a screen showing him (0.9) while he is gone 8 s: not followed", num(worst));
+		for (int i = 0; i < 2; i++)
+			s.look(both);
+		check(!s.fs.lost() && fabsf(s.followed_x() - 700.0f) < 50.0f,
+		      "...he comes back: taken back at once (x 700)", num(s.followed_x()));
+	}
+	{
+		// and he is still taken back: on the other side of the picture in his own clothes; near where he was lost
+		// in clothes that match less well (another light: 0.65)
+		for (int k = 0; k < 2; k++) {
+			rig s;
+			const std::vector<pt_det> him = {person(960.0f, 300.0f, 640.0f, 3)};
+			for (int i = 0; i < 6; i++)
+				s.look(him);
+			s.lock_at(s.cross_x, s.cross_y);
+			for (int i = 0; i < 8; i++)
+				s.look(him);
+			for (int i = 0; i < 16; i++) // 4 s out of sight
+				s.look({});
+			const float bx = k == 0 ? 1700.0f : 1200.0f;
+			const pt_det d = k == 0 ? person(bx, 300.0f, 640.0f, 3)
+						: dressed(bx, 300.0f, 640.0f, 0.65f, 40);
+			for (int i = 0; i < 4; i++)
+				s.look({d});
+			check(!s.fs.lost() && fabsf(s.followed_x() - bx) < 50.0f,
+			      k == 0 ? "he comes back on the other side (1.2 body heights away): taken back within 1 s"
+				     : "he comes back 0.4 body heights away, clothing 0.65: taken back within 1 s",
+			      num(s.followed_x()));
+		}
+	}
+
+	printf("== the filter's window is drawn again when who changes, at most once a second\n");
+	follow_state f;
+	f.tick(0.0, false, 1, "");
+	check(f.refresh_due(0.0), "first state: drawn");
+	f.tick(0.1, false, 1, "");
+	check(!f.refresh_due(0.1), "no change: not drawn");
+	f.tick(0.2, false, 3, ""); // lost
+	check(!f.refresh_due(0.2), "a change 0.2 s later: waits");
+	f.tick(0.5, false, 1, ""); // found again
+	check(!f.refresh_due(0.5), "...still waiting at 0.5 s");
+	check(f.refresh_due(1.05), "...drawn at 1 s, with the latest state");
+	check(!f.refresh_due(2.5), "nothing new after: not drawn");
+
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}

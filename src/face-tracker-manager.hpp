@@ -3,12 +3,16 @@
 #include <deque>
 #include <string>
 #include "face-tracker-base.h"
+#include "x70-brain-host.hpp"
+#include "flight-recorder.hpp"
+#include "follower-thread.hpp"
 
 class face_tracker_manager {
 public:
 	enum detector_engine_e {
 		engine_dlib_hog = 0,
 		engine_dlib_cnn = 1,
+		engine_person = 2, // whole-body detection with a presenter lock (needs WITH_NCNN)
 		engine_uninitialized = -1,
 	};
 
@@ -48,6 +52,43 @@ public: // properties
 	std::string detector_dlib_hog_model;
 	std::string detector_dlib_cnn_model;
 	int detector_crop_l, detector_crop_r, detector_crop_t, detector_crop_b;
+	bool detector_upsample = false;
+	float detect_interval = 1.0f; // seconds between detector runs
+	float lock_hold = 6.0f;       // seconds to stay on the current target while the detector cannot confirm it
+	uint64_t target_confirmed_ns = 0;
+	int diag_target_state = 0;
+	// person engine
+	std::string person_model;     // "tiny" (accurate) or "nano" (fast)
+	float person_interval = 0.1f; // seconds between detector runs
+	bool follow_manual = false;   // only the operator chooses who is followed
+	// what the presenter tracker said after its latest look ("locked by the operator", ...), for the answer to LOCK
+	// (follow-state.hpp); read and cleared on OBS's video thread, like the looks themselves
+	std::string presenter_said;
+	x70brain::handle presenter;      // the presenter tracker, in the tracking core in use (x70-brain-host.hpp)
+	double presenter_det_time = 0.0; // when the picture now in the detector was taken
+	float presenter_vx = 0.0f, presenter_vy = 0.0f; // presenter's speed across the picture, px/s
+	flight_recorder rec;                            // writes down pictures and numbers while a recording is running
+	int look_count = 0;                             // looks taken since the plugin started
+	float look_latency = 0.0f; // how old the knowledge of where the person is, on average, s (0 = not measured)
+	double look_last_s = 0.0;
+	bool pose_on = true; // find the presenter's head, shoulders and limbs
+	// The follower: NanoTrack on every frame between looks, so the camera knows where the presenter is now.
+	bool follow_on = true;
+	follower_thread *follow = nullptr;
+	std::shared_ptr<texture_object> det_tex; // the picture now (or last) in the detector, to start the follower on
+	double det_tex_t = 0.0;
+	const texture_object *follow_offered = nullptr;
+	double follow_last_t = 0.0;                                    // picture time of the follower's latest result
+	float follow_latency = 0.0f;                                   // how old its knowledge is on average, s
+	float det_latency = 0.0f;                                      // the same for the detector's looks
+	int follow_results = 0, follow_ms_sum = 0, follow_rejects = 0; // since the last minute line
+	bool head_off_top = false; // the body runs off the top of the picture: the head is at the edge or out of sight
+	bool pose_known = false;   // the framing point comes from the body pose right now
+	float presenter_head = 0.0f;              // size of the presenter's head, px
+	float presenter_facing = 0.0f;            // -1 = facing left, 0 = towards the camera, +1 = facing right
+	bool camera_speed_known = false;          // the camera's own movement was measured from the background
+	float camera_vx = 0.0f, camera_vy = 0.0f; // how fast the camera sweeps the picture, px/s (+ = right / down)
+	static bool person_engine_available();
 	char *landmark_detection_data;
 
 public: // realtime status
@@ -69,6 +110,10 @@ public: /* not sure they are necessary to be public */
 private:
 	int next_tick_stage_to_detector;
 	bool detector_in_progress;
+	// diagnostics written to the OBS log
+	int diag_last_faces = -1;
+	int diag_last_tick = 0;
+	uint64_t diag_detect_start_ns = 0;
 
 public:
 	face_tracker_manager();
@@ -89,6 +134,7 @@ private:
 	void attenuate_tracker();
 	void copy_detector_to_tracker();
 	void stage_to_detector();
+	void stage_to_follower();
 	int stage_surface_to_tracker(struct tracker_inst_s &t);
 	void stage_to_trackers();
 };

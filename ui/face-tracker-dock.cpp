@@ -7,10 +7,26 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QPushButton>
+#include <QTimer>
+#include <QLabel>
+#include <QHBoxLayout>
 #include "plugin-macros.generated.h"
+#include "x70-update.hpp"
 #include "face-tracker-dock.hpp"
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
+#include "x70-status-card.hpp"
+#include "x70-follow-row.hpp"
+#include "x70-head-strip.hpp"
+#include "x70-dock-tools.hpp"
+#include "x70-head-window.hpp"
+#include "x70-head-find.hpp"
+#include "tip-text.hpp"
+#include <QDateTime>
+#include <QToolTip>
+#include <QCursor>
+#include <QMessageBox>
+#include <memory>
 
 #define SAVE_DATA_NAME "face-tracker-dock"
 #define OBJ_NAME_SUFFIX "_ft_dock"
@@ -22,6 +38,177 @@ void FTDock::closeEvent(QCloseEvent *event)
 
 // accessed only from UI thread
 static std::vector<FTDock *> *docks;
+
+// The head a dock shows: its link (shared with the X70 Head window), its last status, and an update started here.
+struct FTDockHead
+{
+	std::shared_ptr<x70head::link> link;
+	std::string addr;
+	x70head::status st;
+	uint64_t gen = 0;
+	x70head::update_watch up;
+	bool retried = false;
+	double checking_until = 0.0;
+	// finding the head by itself when it is not at the filter's address (a new address after a power cut)
+	x70head::head_finder finder;
+	double found_at = -1.0; // when it was found at a new address (the line says so for a while)
+	std::string found_how;
+};
+
+// May the head finder put another address in this filter? Only when the filter talks to a head over the network and
+// its address is empty, a name (x70head.local), or where the head was last seen: never an address typed for another
+// camera.
+static bool head_address_replaceable(obs_source_t *filter, const std::string &address)
+{
+	if (!filter)
+		return false;
+	OBSDataAutoRelease set = obs_source_get_settings(filter);
+	if (strcmp(obs_data_get_string(set, "ptz-type"), "visca-over-tcp") != 0)
+		return false;
+	if (address.empty() || address.find_first_not_of("0123456789.:") != std::string::npos)
+		return true;
+	return address == obs_data_get_string(set, "x70_head_seen");
+}
+
+// The head answered here: remembered in the filter (once per address), so that it may be replaced when the head moves.
+static void head_seen_at(obs_source_t *filter, const std::string &address)
+{
+	if (!filter || address.empty())
+		return;
+	OBSDataAutoRelease set = obs_source_get_settings(filter);
+	if (address == obs_data_get_string(set, "x70_head_seen"))
+		return;
+	OBSDataAutoRelease d = obs_data_create();
+	obs_data_set_string(d, "x70_head_seen", address.c_str());
+	obs_source_update(filter, d);
+}
+
+static double now_s()
+{
+	return QDateTime::currentMSecsSinceEpoch() / 1000.0;
+}
+
+// The head the X70 Head window shows: the one the dock last showed (UI thread only).
+static std::string window_head;
+static OBSWeakSource window_filter;
+// what that dock's search for the head is doing, for the window; and the window's "Look for it now", for that dock
+static std::string window_finding;
+static bool window_find_now = false;
+
+// No dock has shown a head yet (the window opened from the Tools menu): the first Face Tracker filter that drives a
+// camera over the network.
+static std::string find_head_address(OBSSource &filter_out)
+{
+	struct ctx_s
+	{
+		std::string addr;
+		OBSSource filter;
+	} ctx;
+	obs_enum_sources(
+		[](void *p, obs_source_t *src) {
+			auto *c = static_cast<ctx_s *>(p);
+			if (!c->addr.empty())
+				return false;
+			obs_source_enum_filters(
+				src,
+				[](obs_source_t *, obs_source_t *f, void *p2) {
+					auto *c2 = static_cast<ctx_s *>(p2);
+					if (!c2->addr.empty() || strcmp(obs_source_get_id(f), "face_tracker_ptz") != 0)
+						return;
+					OBSDataAutoRelease set = obs_source_get_settings(f);
+					if (strcmp(obs_data_get_string(set, "ptz-type"), "visca-over-tcp") != 0)
+						return;
+					c2->addr = obs_data_get_string(set, "ptz.visca-over-tcp.address");
+					c2->filter = f;
+				},
+				c);
+			return true;
+		},
+		&ctx);
+	filter_out = ctx.filter;
+	return ctx.addr;
+}
+
+// A preset recalled from the dock or the X70 Head window: while tracking runs, the filter pauses so the camera stays
+// at the preset, and its status line says to press Resume to follow again.
+static void preset_recalled(obs_source_t *filter, int n)
+{
+	proc_handler_t *ph = filter ? obs_source_get_proc_handler(filter) : nullptr;
+	if (!ph)
+		return;
+	calldata_t cd;
+	uint8_t stack[128];
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_int(&cd, "preset", n);
+	proc_handler_call(ph, "set_state", &cd);
+}
+
+static x70_head_hooks window_hooks()
+{
+	x70_head_hooks h;
+	h.address = []() {
+		if (window_head.empty()) {
+			OBSSource f;
+			window_head = find_head_address(f);
+			window_filter = OBSGetWeakRef(f);
+		}
+		return window_head;
+	};
+	h.open_tracking_settings = []() {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		obs_source_t *parent = f ? obs_filter_get_parent(f) : nullptr;
+		if (parent)
+			obs_frontend_open_source_filters(parent);
+	};
+	h.tracking_line = []() { return x70update::status_line(); };
+	// "Update tracking now" (the window asks first while OBS is live): a person asked for this switch
+	h.update_tracking = []() { x70update::start(x70update::what::switch_any); };
+	h.tracking_busy = []() { return x70update::busy(); };
+	h.live = []() { return obs_frontend_streaming_active() || obs_frontend_recording_active(); };
+	// the tracker's calibration of the camera, from the filter the window's head belongs to
+	h.calibration = [](int &progress, bool &busy) {
+		progress = -1;
+		busy = false;
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		std::string words;
+		if (!ph)
+			return words;
+		calldata_t cd;
+		calldata_init(&cd);
+		if (proc_handler_call(ph, "get_x70_status", &cd)) {
+			const char *c = calldata_string(&cd, "calibration");
+			words = c ? c : "";
+			busy = calldata_int(&cd, "id") == 5; // x70::st_calibrating
+			progress = (int)calldata_int(&cd, "progress");
+		}
+		calldata_free(&cd);
+		return words;
+	};
+	h.calibrate = []() {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		if (!ph)
+			return;
+		calldata_t cd;
+		uint8_t stack[128];
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_bool(&cd, "calibrate", true);
+		proc_handler_call(ph, "set_state", &cd);
+	};
+	h.preset_recalled = [](int n) {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		preset_recalled(f, n);
+	};
+	h.finding = []() { return window_finding; };
+	h.find_head = []() { window_find_now = true; };
+	return h;
+}
+
+static void open_head_window(int page)
+{
+	x70_head_window_open(static_cast<QWidget *>(obs_frontend_get_main_window()), window_hooks(), page);
+}
 
 static std::string generate_unique_name()
 {
@@ -189,6 +376,21 @@ void FTDock::frontendEvent_cb(enum obs_frontend_event event, void *private_data)
 	dock->frontendEvent(event);
 }
 
+// One rule with the X70 Head window (its ask_live): something that shows in the stream is asked first while OBS is
+// live (streaming or recording); otherwise it is done at once. True: go ahead.
+static bool ok_if_live(QWidget *parent, const QString &title, const QString &text, const QString &yes)
+{
+	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active())
+		return true;
+	QMessageBox box(QMessageBox::Question, title, text + "\n\n" + obs_module_text("OBS is live."),
+			QMessageBox::NoButton, parent);
+	QPushButton *go = box.addButton(yes, QMessageBox::AcceptRole);
+	box.addButton(QMessageBox::Cancel);
+	box.setDefaultButton(QMessageBox::Cancel);
+	box.exec();
+	return box.clickedButton() == go;
+}
+
 FTDock::FTDock(QWidget *parent) : QFrame(parent)
 {
 	data = face_tracker_dock_create();
@@ -200,37 +402,143 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	setAttribute(Qt::WA_DeleteOnClose);
 
 	mainLayout = new QVBoxLayout(this);
+	mainLayout->setContentsMargins(6, 6, 6, 6);
+	mainLayout->setSpacing(6);
+	// From the top: what the camera is doing (the one headline), what the operator presses (LOCK, Release, Pause; the
+	// head's presets), the head's own quiet line, the picture, and at the bottom, small, the tools and what is set
+	// once (x70-dock-tools.hpp). The bottom widgets are made here and placed after the picture.
+	tools = new X70DockTools(this);
+	calButton = tools->cal;
+	recButton = tools->rec;
+	targetSelector = tools->source;
+	enableButton = tools->enable;
+	propertyButton = tools->props;
+	notrackButton = tools->notrack;
+	updateLabel = tools->updateLabel;
+	updateButton = tools->updateButton;
 
-	targetSelector = new QComboBox(this);
-	init_target_selector(targetSelector);
-	mainLayout->addWidget(targetSelector);
-	connect(targetSelector, &QComboBox::currentTextChanged, this, &FTDock::targetSelectorChanged);
+	// ---- the status card (x70-status-card.hpp): what the X70 tracking is doing, in plain English
+	statusCard = new X70StatusCard(this);
+	statusCard->hide();
+	mainLayout->addWidget(statusCard);
+	statusTimer = new QTimer(this);
+	connect(statusTimer, &QTimer::timeout, this, [this]() {
+		updateFollow();
+		updateStatus();
+	});
+	statusTimer->start(250);
 
-	pauseButton = new QPushButton(obs_module_text("Pause"), this);
-	pauseButton->setCheckable(true);
-	mainLayout->addWidget(pauseButton);
+	// ---- the operator's buttons, under the status line that answers them: LOCK, Release, Pause
+	followRow = new X70FollowRow(this);
+	mainLayout->addWidget(followRow);
+	pauseButton = followRow->pause;
+	resetButton = followRow->release;
 	connect(pauseButton, &QPushButton::clicked, this, &FTDock::pauseButtonClicked);
-
-	resetButton = new QPushButton(obs_module_text("Reset"), this);
-	mainLayout->addWidget(resetButton);
 	connect(resetButton, &QPushButton::clicked, this, &FTDock::resetButtonClicked);
+	connect(followRow->lock, &QPushButton::clicked, this, [this]() {
+		x70Press("lock");
+		updateFollow(); // "Locking..." at once; "LOCKED" (or why not, on the status line) after the next look
+	});
 
-	enableButton = new QPushButton("", this);
-	enableButton->setCheckable(true);
-	mainLayout->addWidget(enableButton);
+	// ---- Calibrate and Record: at the bottom, small (the status line at the top answers them)
+	{
+		calButton->setText(obs_module_text("Calibrate"));
+		calButton->setToolTip(wrapped_tip(obs_module_text(
+			"Measures how the camera moves: it turns a few degrees and comes back (about 10 s). Do it with the "
+			"presenter standing still in the picture, before the service. The line at the top says whether it "
+			"started, and why not.")));
+		recButton->setText(obs_module_text("Record 5 min"));
+		recButton->setToolTip(wrapped_tip(obs_module_text(
+			"Records what the tracker sees and does for 5 minutes (press again to stop sooner), for analysis "
+			"afterwards. The files go to Videos\\X70 tracking recordings. The stream is not affected.")));
+		connect(calButton, &QPushButton::clicked, this, [this]() {
+			// one rule with the X70 Head window: asked first while OBS is live (it shows in the stream)
+			if (ok_if_live(this, obs_module_text("Calibrate while OBS is live?"),
+				       obs_module_text("The camera turns a few degrees and comes back (about 10 s): it "
+						       "shows in the stream."),
+				       obs_module_text("Calibrate now")))
+				x70Press("calibrate");
+		});
+		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
+	}
+
+	// ---- the X70 head: its line, its presets, a fix (x70-head-strip.hpp)
+	head = new FTDockHead();
+	headStrip = new X70HeadStrip(this);
+	headStrip->hide();
+	mainLayout->addWidget(headStrip);
+	headStrip->open = [](int page) { open_head_window(page); };
+	headStrip->moved_ok = [this]() {
+		if (head->link)
+			head->link->cmd("/set?mvok=1");
+	};
+	headStrip->preset = [this](int n) {
+		if (!head->link)
+			return;
+		head->link->cmd("/p?n=" + std::to_string(n));
+		OBSSource target = get_source();
+		preset_recalled(target, n);
+		updateStatus();
+	};
+	headStrip->flip = [this](int axis) {
+		if (!head->link)
+			return false;
+		if (!ok_if_live(this,
+				obs_module_text(axis ? "Flip tilt while OBS is live?" : "Flip pan while OBS is live?"),
+				obs_module_text(
+					"The head turns it the other way round at once. Do it only if the camera "
+					"really turns the wrong way: if not, it then runs the wrong way on air."),
+				obs_module_text("Flip it")))
+			return false;
+		head->link->cmd(axis ? "/set?invt=1" : "/set?invp=1");
+		blog(LOG_INFO, "X70 dock: %s flipped on the head (the tracker saw it turned the wrong way)",
+		     axis ? "tilt" : "pan");
+		return true;
+	};
+
+	init_target_selector(targetSelector);
+	connect(targetSelector, &QComboBox::currentTextChanged, this, &FTDock::targetSelectorChanged);
+	// setting up, not used during the service (in Setup at the bottom): the filter switch and its window
+	propertyButton->setText(obs_module_text("Properties"));
 	connect(enableButton, &QPushButton::clicked, this, &FTDock::enableButtonClicked);
-
-	propertyButton = new QPushButton(obs_module_text("Properties"), this);
-	mainLayout->addWidget(propertyButton);
 	connect(propertyButton, &QPushButton::clicked, this, &FTDock::propertyButtonClicked);
 
 	ftWidget = new FTWidget(data, this);
-	mainLayout->addWidget(ftWidget);
+	mainLayout->addWidget(ftWidget, 1); // the preview takes all the spare height
+	// the head's presets: small, under the picture (not in front while zoom is not part of them yet)
+	mainLayout->addWidget(headStrip->presetBar());
+	ftWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
 	connect(ftWidget, &FTWidget::removeDock, this, &FTDock::removeDock);
+	// double-click a person in the preview: LOCK on that person (the filter finds who is under the pointer)
+	connect(ftWidget, &FTWidget::lockAt, this, [this](double x, double y) {
+		OBSSource target = get_source();
+		proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+		calldata_t cd;
+		calldata_init(&cd);
+		calldata_set_float(&cd, "x", x);
+		calldata_set_float(&cd, "y", y);
+		bool can = false;
+		if (ph && proc_handler_call(ph, "lock_at", &cd))
+			calldata_get_bool(&cd, "can_lock", &can);
+		calldata_free(&cd);
+		if (can)
+			QTimer::singleShot(80, this, [this]() { updateFollow(); }); // "Locking..." once it is asked
+		else
+			QToolTip::showText(
+				QCursor::pos(),
+				QString::fromUtf8(obs_module_text(
+					"Nothing to LOCK on here: double-click LOCK works with the X70 tracking "
+					"filter, which follows people. Choose it in the list above the picture.")),
+				ftWidget);
+	});
 
-	notrackButton = new QCheckBox(obs_module_text("Show all region"), this);
-	mainLayout->addWidget(notrackButton);
+	notrackButton->setText(obs_module_text("Show all region"));
+
+	// ---- at the bottom, small: Calibrate, Record, Setup; the update line when it has news (x70-dock-tools.hpp)
+	mainLayout->addWidget(tools);
+	updateButton->setText(obs_module_text("Check for updates"));
+	connect(updateButton, &QPushButton::clicked, this, [this]() { updateAll(); });
 	connect(notrackButton,
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 		&QCheckBox::stateChanged,
@@ -259,6 +567,8 @@ FTDock::~FTDock()
 	}
 
 	face_tracker_dock_release(data);
+	delete head;
+	head = nullptr;
 	if (docks)
 		for (size_t i = 0; i < docks->size(); i++) {
 			if ((*docks)[i] == this) {
@@ -280,6 +590,8 @@ void FTDock::hideEvent(QHideEvent *)
 
 void FTDock::frontendEvent(enum obs_frontend_event event)
 {
+	if (event == OBS_FRONTEND_EVENT_EXIT)
+		x70_head_window_close();
 	if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP || event == OBS_FRONTEND_EVENT_EXIT) {
 		if (docks)
 			while (docks->size()) {
@@ -348,14 +660,26 @@ static void set_enable_button(QPushButton *enableButton, bool is_filter, bool is
 		enableButton->setText(obs_module_text("Enable filter"));
 }
 
-static void set_pause_button(QPushButton *pauseButton, bool is_paused)
+// Who is followed (the filter's get_follow; a target without it, such as the Face Tracker source, has nothing to
+// lock on) and whether tracking is paused: the LOCK, Release and Pause buttons show it.
+void FTDock::updateFollow()
 {
-	pauseButton->setEnabled(true);
-	pauseButton->setChecked(is_paused);
-	if (is_paused)
-		pauseButton->setText(obs_module_text("Resume"));
-	else
-		pauseButton->setText(obs_module_text("Pause"));
+	if (!followRow)
+		return;
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	calldata_t cd;
+	calldata_init(&cd);
+	long long packed = 0;
+	bool can_lock = false;
+	if (ph && proc_handler_call(ph, "get_follow", &cd)) {
+		calldata_get_int(&cd, "follow", &packed);
+		calldata_get_bool(&cd, "can_lock", &can_lock);
+	}
+	calldata_free(&cd);
+	followRow->show_state((int)packed, can_lock, paused_now);
+	if (ftWidget)
+		ftWidget->setLockable(can_lock);
 }
 
 void FTDock::onStateChanged(void *data, calldata_t *)
@@ -385,7 +709,8 @@ void FTDock::updateState()
 		bool b;
 
 		if (calldata_get_bool(&cd, "paused", &b)) {
-			set_pause_button(pauseButton, b);
+			paused_now = b;
+			updateFollow();
 		}
 	}
 
@@ -410,6 +735,325 @@ void FTDock::updateState()
 		set_monitor(data->src_monitor, targetSelector->currentData().toList());
 
 	pthread_mutex_unlock(&data->mutex);
+}
+
+// The status card. Colours as on the head's phone pages and in the picture: green following, amber waiting (nothing
+// wrong), red needs fixing, grey off.
+void FTDock::updateStatus()
+{
+	if (!statusCard)
+		return;
+	if (!isVisible()) {
+		// hidden: no widgets, but the head is still looked for and an update still followed, once a second
+		const double now = now_s();
+		if (now < hidden_next)
+			return;
+		hidden_next = now + 1.0;
+		OBSSource target = get_source();
+		proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+		calldata_t cd;
+		calldata_init(&cd);
+		if (ph && proc_handler_call(ph, "get_x70_status", &cd)) {
+			const char *ha = calldata_string(&cd, "head_address");
+			if (ha) // an older filter does not say
+				serviceHead(ha);
+		}
+		calldata_free(&cd);
+		return;
+	}
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	calldata_t cd;
+	calldata_init(&cd);
+	const bool ok = ph && proc_handler_call(ph, "get_x70_status", &cd);
+	const char *head = ok ? calldata_string(&cd, "headline") : nullptr;
+	if (!ok || !head || !*head) {
+		calldata_free(&cd);
+		statusCard->hide();
+		headStrip->hide();
+		tools->set_x70(false);
+		return;
+	}
+	const QString h = QString::fromUtf8(head);
+	const QString detail = QString::fromUtf8(calldata_string(&cd, "detail"));
+	const QString cal = QString::fromUtf8(calldata_string(&cd, "calibration"));
+	const int level = (int)calldata_int(&cd, "level");
+	const int progress = (int)calldata_int(&cd, "progress");
+	const int countdown = (int)calldata_int(&cd, "countdown");
+	const int id = (int)calldata_int(&cd, "id");
+	const char *said = calldata_string(&cd, "notice");
+	const QString notice = said ? QString::fromUtf8(said) : QString();
+	const int notice_level = (int)calldata_int(&cd, "notice_level");
+	// seconds of recording left, -1 not recording (an older filter does not say: also -1)
+	long long left = -1;
+	calldata_get_int(&cd, "recording_left", &left);
+	// the head's address and a direction turned the wrong way round (an older filter does not say: none)
+	const char *ha = calldata_string(&cd, "head_address");
+	const std::string head_address = ha ? ha : "";
+	long long reversed = 0;
+	calldata_get_int(&cd, "reversed", &reversed);
+	calldata_free(&cd);
+
+	statusCard->show_status(h, detail, cal, level, progress, countdown, notice, notice_level);
+	statusCard->show();
+
+	// the buttons say what they are doing
+	const bool calibrating = id == 5; // x70::st_calibrating
+	calButton->setEnabled(!calibrating);
+	calButton->setText(calibrating ? QString(obs_module_text("Calibrating... %1%")).arg(progress < 0 ? 0 : progress)
+				       : QString(obs_module_text("Calibrate")));
+	const QString rec_text = left >= 0 ? QString::fromUtf8("\xe2\x96\xa0 ") +
+						     QString(obs_module_text("Stop recording")) +
+						     QString(" %1:%2").arg(left / 60).arg(left % 60, 2, 10, QChar('0'))
+					   : QString(obs_module_text("Record 5 min"));
+	if (recButton->text() != rec_text)
+		recButton->setText(rec_text);
+	tools->set_recording(left >= 0);
+	tools->set_x70(true);
+
+	updateHead(head_address, (int)reversed);
+}
+
+// The head's service, without any widget: its link, finding it at a new address, and following an update started
+// here. Runs with the dock's line (four times a second), and once a second while the dock is hidden (tabbed behind
+// another dock, or closed): before, a head on a new address was looked for only while the dock was on screen, and a
+// head update started here was not followed through. Returns what finding it says (empty: nothing).
+QString FTDock::serviceHead(const std::string &address)
+{
+	if (address != head->addr) {
+		head->addr = address;
+		head->link = x70head::get(address);
+		head->gen = 0;
+		head->up = x70head::update_watch();
+		head->st = x70head::status();
+	}
+	const double now = now_s();
+	if (head->link) {
+		const uint64_t g = head->link->generation();
+		if (g != head->gen) {
+			head->gen = g;
+			head->st = head->link->get();
+		}
+	}
+
+	// Not where the filter says: look for it on the network, and when it is somewhere else, put that address in the
+	// filter (the camera link and this line follow at once). While it restarts for an update it is not looked for.
+	QString finding;
+	{
+		OBSSource filter = get_source();
+		const x70head::status &s = head->st;
+		const bool there = head->link && s.valid && s.online;
+		const bool updating_now = head->up.active && head->up.end == 0;
+		const bool replaceable = !there && head_address_replaceable(filter, address);
+		if (window_find_now && (address == window_head || window_head.empty())) {
+			window_find_now = false; // the X70 Head window's "Look for it now"
+			head->finder.find_now();
+		}
+		head->finder.tick(now, address, there || updating_now, replaceable);
+		if (there && s.fw > 0)
+			head_seen_at(filter, address);
+		std::string found, how;
+		if (head->finder.take(found, how) && filter) {
+			blog(LOG_INFO,
+			     "[X70] the head was not answering at '%s'; found it at %s (%s), the filter now uses it",
+			     address.c_str(), found.c_str(), how.c_str());
+			OBSDataAutoRelease d = obs_data_create();
+			obs_data_set_string(d, "ptz.visca-over-tcp.address", found.c_str());
+			obs_data_set_string(d, "x70_head_seen", found.c_str());
+			obs_source_update(filter, d);
+			head->found_at = now;
+			head->found_how = how;
+		}
+		if (there && head->found_at > 0.0 && now - head->found_at < 12.0)
+			finding = "found it at its new address";
+		else if (!there && head->finder.searching())
+			finding = "looking for it on the network...";
+		else if (!there && replaceable && head->finder.failed() > 0 && head->finder.next_in(now) > 0.0)
+			finding = QString("not found on the network; looking again in %1")
+					  .arg(head->finder.next_in(now) >= 90.0
+						       ? QString("%1 min").arg(
+								 (int)(head->finder.next_in(now) / 60.0 + 0.5))
+						       : QString("%1 s").arg((int)head->finder.next_in(now)));
+		if (address == window_head || window_head.empty()) { // for the X70 Head window, as a sentence
+			std::string f = finding.toStdString();
+			if (!f.empty())
+				f[0] = (char)toupper((unsigned char)f[0]);
+			window_finding = f;
+		}
+	}
+
+	if (head->link) {
+		window_head = address; // the X70 Head window shows the head this dock shows
+		window_filter = OBSGetWeakRef(get_source());
+		const bool busy = head->up.active && !head->up.finished();
+		head->link->watch(busy ? 1 : 0);
+		const x70head::status &s = head->st;
+		// an update started here: follow it, and ask once more if the head was still moving when asked
+		if (head->up.active) {
+			if (!head->retried && head->up.end == 0 && s.answering && s.ust == 0 &&
+			    s.msg == "Stop the head first" && now - head->up.t0 < 6.0) {
+				head->retried = true;
+				head->link->cmd("/stop");
+				head->up.t0 = now;
+				head->up.ask_when_still(now);
+			}
+			if (head->up.go_now(s, now))
+				head->link->cmd("/fwgo");
+			if (s.valid)
+				head->up.feed(s, now);
+			if (head->up.finished() && now - head->up.t0 > 600.0)
+				head->up.active = false;
+		}
+	}
+	return finding;
+}
+
+// The head's line and presets, and the update row at the bottom (tracking, head, joystick box). Four times a second
+// with the status line; the head itself is asked every 5 s (every second while it updates), in the background.
+void FTDock::updateHead(const std::string &address, int reversed)
+{
+	const QString finding = serviceHead(address);
+	const double now = now_s();
+	if (!head->link && !finding.isEmpty()) {
+		headStrip->show_head(head->st, reversed, QString(), finding);
+		headStrip->show();
+	} else if (head->link) {
+		const x70head::status &s = head->st;
+		QString updating;
+		if (head->up.active && head->up.end == 0) {
+			const int st = head->up.stage;
+			updating = st == 3 ? QString("downloading build %1, %2%").arg(head->up.target).arg(head->up.pct)
+				   : st == 4 ? QString("installing build %1").arg(head->up.target)
+					     : QString("updating to build %1").arg(head->up.target);
+		}
+		headStrip->show_head(s, reversed, updating, finding);
+		headStrip->show();
+	} else {
+		headStrip->hide();
+	}
+
+	// the bottom line: the tracking build in use (and what its last check found), then the head and the box
+	QString line = QString::fromStdString(x70update::status_line());
+	const x70head::status &s = head->st;
+	const bool head_ok = head->link && s.valid && s.online && s.answering;
+	bool head_new = false;
+	// the news first (the line is cut at the end when the dock is narrow), then what is in use
+	if (head->link && head->up.active && head->up.end != 0) {
+		line = (head->up.end == 1
+				? QString("Head updated to build %1").arg(head->up.head_build)
+				: QString("Head update did not finish: %1").arg(QString::fromStdString(head->up.why))) +
+		       "  \xc2\xb7  " + line;
+	} else if (head_ok) {
+		head_new = s.update_available();
+		if (head_new)
+			line = QString("Head build %1 is ready").arg(s.lat) + "  \xc2\xb7  " + line;
+	}
+	updateLabel->set_full(line);
+	const bool head_busy = head->up.active && head->up.end == 0;
+	const bool checking = x70update::busy() || (head_ok && s.chk) || now < head->checking_until;
+	const bool tracking_new = x70update::available() > 0; // found by a check, not switched to yet
+	updateButton->setEnabled(!head_busy && !x70update::busy());
+	updateButton->setText(head_busy      ? QString(obs_module_text("Updating the head..."))
+			      : checking     ? QString(obs_module_text("Checking..."))
+			      : head_new     ? QString(obs_module_text("Update all"))
+			      : tracking_new ? QString(obs_module_text("Update tracking"))
+					     : QString(obs_module_text("Check for updates")));
+	updateButton->setToolTip(wrapped_tip(
+		head_new ? obs_module_text(
+				   "Updates the tracking (OBS keeps running; while it streams or records, it only says "
+				   "which tracking build is there), then the X70 head and the joystick box (the camera "
+				   "cannot move for about a minute while the head restarts). The X70 Head window shows "
+				   "each step.")
+		: tracking_new
+			? obs_module_text("Switches to the newer tracking build now: tracking pauses for a moment and "
+					  "picks the presenter up again. While OBS streams or records, it asks first.")
+			: obs_module_text(
+				  "Asks GitHub for the newest tracking, head and joystick box builds. While OBS is not "
+				  "streaming or recording, a newer tracking is switched to at once (tracking pauses for "
+				  "a moment); while it is, this only says what is there, and the button becomes Update "
+				  "tracking. A newer head build makes this button Update all.")));
+	tools->set_update_accent(head_busy || head_new || tracking_new);
+	// by itself only with news; otherwise under Setup, where Check for updates is
+	tools->set_update_news(head_busy || head_new || tracking_new || checking ||
+			       (head->link && head->up.active && head->up.end != 0));
+}
+
+// The update button. The tracking: a newer build an earlier check found is switched to now (after a question while OBS
+// streams or records); otherwise it is a check, which switches to a newer build by itself only while OBS is not live.
+// The head is asked for its newest build, and when there is a newer one, it and the joystick box are updated (after a
+// question while OBS is live).
+void FTDock::updateAll()
+{
+	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
+	if (const int tracking_new = x70update::available()) {
+		bool go = true;
+		if (live && x70update::available_not_closed_cleanly())
+			// the build OBS did not close cleanly with last time: on air, the safe answer is the default
+			go = QMessageBox::question(
+				     this, obs_module_text("Switch the tracking now?"),
+				     QString(obs_module_text(
+						     "OBS is live, and OBS did not close cleanly the last time it ran with "
+						     "tracking build %1. Switching to it now could stop OBS during the "
+						     "service; best try it after the service.\n\nSwitch now anyway?"))
+					     .arg(tracking_new),
+				     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+		else if (live)
+			go = QMessageBox::question(
+				     this, obs_module_text("Switch the tracking now?"),
+				     QString(obs_module_text(
+						     "OBS is live. Switching to tracking build %1 pauses the tracking for a "
+						     "moment; it picks the presenter up again at its next look.\n\n"
+						     "Switch now?"))
+					     .arg(tracking_new)) == QMessageBox::Yes;
+		if (go)
+			x70update::start(x70update::what::switch_any);
+	} else {
+		x70update::start(live ? x70update::what::check_only : x70update::what::switch_newer);
+	}
+	const x70head::status &s = head->st;
+	if (!head->link || !(s.valid && s.online && s.answering)) {
+		updateStatus();
+		return;
+	}
+	if (!s.update_available()) {
+		head->link->cmd("/fw");
+		head->checking_until = now_s() + 4.0;
+		updateStatus();
+		return;
+	}
+	if (obs_frontend_streaming_active() || obs_frontend_recording_active()) {
+		const auto answer = QMessageBox::question(
+			this, obs_module_text("Update the X70 head now?"),
+			QString(obs_module_text(
+					"OBS is live. The head stops and restarts to install build %1: the camera "
+					"cannot move for about a minute, then the joystick box updates by itself.\n\n"
+					"Update now?"))
+				.arg(s.lat));
+		if (answer != QMessageBox::Yes)
+			return;
+	}
+	blog(LOG_INFO, "X70 dock: updating the head from build %d to %d", s.fw, s.lat);
+	head->link->cmd("/stop"); // the head updates only when still: /fwgo follows once it is (updateHead)
+	head->up.start(s, now_s());
+	head->up.ask_when_still(now_s());
+	head->retried = false;
+	updateStatus();
+}
+
+// Calibrate or Record pressed in the dock: the filter does it (or says why not) and its answer shows on the status
+// line within a quarter of a second.
+void FTDock::x70Press(const char *what)
+{
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	if (!ph)
+		return;
+	calldata_t cd;
+	uint8_t stack[128];
+	calldata_init_fixed(&cd, stack, sizeof(stack));
+	calldata_set_bool(&cd, what, true);
+	proc_handler_call(ph, "set_state", &cd);
+	updateStatus();
 }
 
 void FTDock::updateWidget()
@@ -458,7 +1102,8 @@ void FTDock::pauseButtonClicked(bool checked)
 	calldata_set_bool(&cd, "paused", checked);
 	proc_handler_call(ph, "set_state", &cd);
 
-	set_pause_button(pauseButton, checked);
+	paused_now = checked;
+	updateFollow();
 }
 
 void FTDock::resetButtonClicked(bool checked)
@@ -476,8 +1121,10 @@ void FTDock::resetButtonClicked(bool checked)
 	calldata_t cd;
 	uint8_t stack[128];
 	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_bool(&cd, "reset", true);
+	calldata_set_bool(&cd, "reset",
+			  true); // Release: follow nobody until LOCK (the filter answers on the status line)
 	proc_handler_call(ph, "set_state", &cd);
+	updateFollow();
 }
 
 void FTDock::enableButtonClicked(bool checked)
@@ -597,6 +1244,9 @@ void ft_docks_init()
 		obs_data_release(props);
 	};
 	QAction::connect(action, &QAction::triggered, cb);
+
+	QAction *head_action = static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(obs_module_text("X70 Head")));
+	QAction::connect(head_action, &QAction::triggered, []() { open_head_window(-1); });
 }
 
 void ft_docks_release()

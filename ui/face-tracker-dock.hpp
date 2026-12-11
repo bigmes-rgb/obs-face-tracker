@@ -24,6 +24,34 @@ public:
 	class FTWidget *ftWidget;
 	class QCheckBox *notrackButton;
 
+	// what the X70 tracking is doing, in plain English (the filter's get_x70_status), refreshed 4 times a second
+	class X70StatusCard *statusCard = nullptr;
+	class QTimer *statusTimer = nullptr;
+	void updateStatus();
+	// which tracking build is in use, and "Update tracking now" (x70-update.hpp): no OBS restart needed
+	class X70ElidedLabel *updateLabel = nullptr;
+	class QPushButton *updateButton = nullptr;
+	// the bottom of the dock (x70-dock-tools.hpp): Calibrate, Record, Setup (source, filter, Show all region) and the
+	// update line; Calibrate and Record answer on the status line at the top
+	class X70DockTools *tools = nullptr;
+	class QPushButton *calButton = nullptr;
+	class QPushButton *recButton = nullptr;
+	void x70Press(const char *what);
+	// LOCK, Release and Pause, right under the status line (x70-follow-row.hpp): lit by who is followed (the
+	// filter's get_follow), refreshed with the status 4 times a second and at once after a press
+	class X70FollowRow *followRow = nullptr;
+	bool paused_now = false;
+	void updateFollow();
+	// the X70 head itself, under Calibrate and Record (x70-head-strip.hpp): its line, its presets, the fix for a
+	// direction turned the wrong way round; the X70 Head window (x70-head-window.hpp); and one update button at the
+	// bottom for the tracking, the head and the joystick box
+	class X70HeadStrip *headStrip = nullptr;
+	struct FTDockHead *head = nullptr;
+	void updateHead(const std::string &address, int reversed);
+	QString serviceHead(const std::string &address);
+	double hidden_next = 0.0; // the hidden dock's next look after the head
+	void updateAll();
+
 	bool updating_widget = false;
 	bool in_updateState = false;
 

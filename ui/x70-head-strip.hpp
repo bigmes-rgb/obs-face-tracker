@@ -30,6 +30,7 @@ public:
 	std::function<void(int)> open;   // the X70 Head window, at this page (x70head::page)
 	std::function<void(int)> preset; // go to preset n (0-5)
 	std::function<bool(int)> flip; // turn round this axis on the head (0 pan, 1 tilt); false: not done (asked first)
+	std::function<void(int)> fine;  // the axis turns the right way after all: the tracker's warning was wrong
 	std::function<void()> moved_ok; // "it did not move": the head puts its note away (/set?mvok=1)
 
 	explicit X70HeadStrip(QWidget *parent = nullptr) : QFrame(parent)
@@ -79,8 +80,24 @@ public:
 		fixText->setWordWrap(true);
 		fixButton = new QPushButton(fixRow);
 		fixButton->setCursor(Qt::PointingHandCursor);
+		// the quiet way out when the camera does turn the right way (a close shot can fool the check)
+		fineButton = new QPushButton(fixRow);
+		fineButton->setObjectName("x70fine");
+		fineButton->setCursor(Qt::PointingHandCursor);
+		fineButton->setStyleSheet("QPushButton#x70fine{background:transparent;border:1px solid #6b2a25;"
+					  "border-radius:4px;color:#ffb0a8;padding:3px 8px}");
+		auto *btns = new QVBoxLayout();
+		btns->setSpacing(4);
+		btns->addWidget(fixButton);
+		btns->addWidget(fineButton);
 		fr->addWidget(fixText, 1);
-		fr->addWidget(fixButton);
+		fr->addLayout(btns);
+		QObject::connect(fineButton, &QPushButton::clicked, [this]() {
+			if (!fine || fix_axis < 0)
+				return;
+			fine(fix_axis);
+			fixRow->hide();
+		});
 		fixRow->hide();
 		v->addWidget(fixRow);
 		QObject::connect(fixButton, &QPushButton::clicked, [this]() {
@@ -276,6 +293,7 @@ public:
 						: QString("Flipping %1 on the head...").arg(sent_axis ? "tilt" : "pan"));
 				fixButton->setVisible(!flipped);
 				fixButton->setEnabled(false);
+				fineButton->setVisible(false);
 				fixRow->show();
 				return;
 			}
@@ -286,6 +304,12 @@ public:
 			fixText->setText(fix_axis ? "Tilt turns the wrong way: the tracker holds tilt still."
 						  : "Pan turns the wrong way round.");
 			fixButton->setText(fix_axis ? "Flip up / down" : "Flip left / right");
+			fineButton->setText(fix_axis ? "Tilt is fine" : "Pan is fine");
+			fineButton->setVisible(true);
+			fineButton->setToolTip(wrapped_tip(
+				QString("The camera does turn the right way: the warning goes and %1 is followed again. "
+					"Use it when the joystick and the tracker both move the camera the way they should.")
+					.arg(fix_axis ? "tilt" : "pan")));
 			fixButton->setToolTip(wrapped_tip(
 				QString("Turns round %1 on the head (as Calibration, Flip %2 does). Then try the joystick box: "
 					"if it now goes the wrong way, flip it in the X70 Head window, Setup, Fine-tuning, Joystick "
@@ -321,7 +345,7 @@ protected:
 
 private:
 	QLabel *line, *fixText, *movedText;
-	QPushButton *tag, *more, *presets[6], *fixButton;
+	QPushButton *tag, *more, *presets[6], *fixButton, *fineButton;
 	QWidget *presetRow, *movedRow;
 	QFrame *fixRow;
 	QString full_line;

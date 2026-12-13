@@ -493,7 +493,13 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		head->link->cmd(axis ? "/set?invt=1" : "/set?invp=1");
 		blog(LOG_INFO, "X70 dock: %s flipped on the head (the tracker saw it turned the wrong way)",
 		     axis ? "tilt" : "pan");
+		x70Press(axis ? "tilt_flipped" : "pan_flipped"); // a "fine" said earlier no longer holds
 		return true;
+	};
+	headStrip->fine = [this](int axis) {
+		blog(LOG_INFO, "X70 dock: %s is fine (the tracker's reversed warning was wrong)",
+		     axis ? "tilt" : "pan");
+		x70Press(axis ? "tilt_fine" : "pan_fine");
 	};
 
 	init_target_selector(targetSelector);

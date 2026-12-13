@@ -71,6 +71,9 @@ struct x70v2_state
 	} out;
 	std::string status_text() const;      // one line for the filter's window
 	std::string calibration_text() const; // the calibration in use, for the text under the button
+	// someone says this axis (0 pan, 1 tilt) turns the right way: the warning goes, and the check asks for more
+	void direction_fine(int axis, bool said_now);
+	int direction_needs(int axis) const { return dir_need[axis & 1]; } // wrong-way stretches that call it reversed
 	// What the tracking is doing now, in plain English (any thread: the dock asks from the UI thread).
 	void get_status(x70::status &st, std::string &headline, std::string &detail, std::string &calibration) const;
 
@@ -242,5 +245,8 @@ private:
 	double dir_check_t = 0.0;
 	float dir_last_ratio[2] = {0, 0};  // the last answer of each axis (1 right, -1 reversed, 0 none)
 	double dir_ev_t[2] = {-1e9, -1e9}; // when each axis last gave an answer
+	// wrong-way stretches that make an axis reversed: 2, or 4 once someone said it turns the right way ("Tilt is
+	// fine" on the dock: a close shot can make the picture look as if it slid the wrong way)
+	int dir_need[2] = {2, 2};
 	void check_directions(double now);
 };

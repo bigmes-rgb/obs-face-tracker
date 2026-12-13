@@ -1691,7 +1691,7 @@ void x70v2_state::check_directions(double now)
 		}
 		bool &rev = a == 0 ? pan_reversed : tilt_reversed;
 		const char *axis = a == 0 ? "pan" : "tilt";
-		if (!rev && score <= -2) {
+		if (!rev && score <= -dir_need[a]) {
 			rev = true;
 			say(by_head, a == 0 ? "pan-reversed" : "tilt-reversed", LOG_WARNING,
 			    "%s moves the picture the opposite way to what the head reports (the background slid %.0f%% of "
@@ -1712,6 +1712,24 @@ void x70v2_state::check_directions(double now)
 				law.set.pan_only = set.pan_only;
 		}
 	}
+}
+
+void x70v2_state::direction_fine(int axis, bool said_now)
+{
+	if (axis < 0 || axis > 1)
+		return;
+	bool &rev = axis == 0 ? pan_reversed : tilt_reversed;
+	int &score = axis == 0 ? pan_dir_score : tilt_dir_score;
+	const bool was = rev;
+	rev = false;
+	score = 0;
+	dir_need[axis] = 4;
+	if (axis == 1)
+		law.set.pan_only = set.pan_only;
+	if (said_now || was)
+		say(by_person, axis == 0 ? "pan-fine" : "tilt-fine", LOG_INFO,
+		    "%s turns the right way, says the operator%s: the check now needs four wrong-way stretches",
+		    axis ? "tilt" : "pan", was ? " (the reversed warning is cleared and tilt is free)" : "");
 }
 
 std::string x70v2_state::calibration_text() const

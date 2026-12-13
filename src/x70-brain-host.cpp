@@ -550,6 +550,13 @@ std::string v2_handle::status_text() const
 	return s;
 }
 
+bool v2_handle::direction_fine(int axis, bool quiet)
+{
+	std::lock_guard<std::mutex> lk(h.mtx);
+	std::string out;
+	return h.inst->ext("direction-fine", std::to_string(axis) + (quiet ? " quiet" : ""), out);
+}
+
 bool v2_handle::calibration_answer(int &n, bool &ok, std::string &why) const
 {
 	std::lock_guard<std::mutex> lk(h.mtx);

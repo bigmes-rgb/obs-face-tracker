@@ -320,6 +320,15 @@ static int tilt_reversed_test(const std::string &dir)
 	check(vtilt_while_held == 0.0f, "no tilt asked for while it is reversed (deg/s)", vtilt_while_held, "0");
 	check(freed_at > fix_at && freed_at < 26.0, "tilt free again after the fix (s)", freed_at, "20 - 26");
 	check(!v2.pan_reversed, "pan is not called reversed", v2.pan_reversed, "0");
+	// "Tilt is fine" on the dock (13 Dec 2026: a close shot of a gesturing preacher called a right tilt reversed)
+	v2.tilt_reversed = true;
+	v2.law.set.pan_only = true;
+	v2.direction_fine(1, true);
+	check(!v2.tilt_reversed && !v2.law.set.pan_only,
+	      "\"Tilt is fine\": the warning goes and tilt is followed again", v2.tilt_reversed, "0");
+	check(v2.direction_needs(1) == 4 && v2.direction_needs(0) == 2,
+	      "...and calling it reversed again takes four wrong-way stretches", v2.direction_needs(1), "4");
+	check(logged("tilt turns the right way, says the operator"), "the OBS log says who said so", 1, "1");
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }
@@ -582,7 +591,9 @@ static float walk_right(double t, double t0, double t1, float v)
 {
 	const double R = 0.5, a = t0 - 0.5 * R, b = t1 - 0.5 * R;
 	auto ramp_int = [R](double u) {
-		return u <= 0 ? 0.0 : u >= R ? u - 0.5 * R : 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
+		return u <= 0   ? 0.0
+		       : u >= R ? u - 0.5 * R
+				: 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
 	};
 	return 0.5f + v * (float)(ramp_int(t - a) - ramp_int(t - b));
 }

@@ -367,6 +367,11 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		v.back_pan = (float)obs_data_get_double(settings, "x70_cal_back_pan");
 		v.back_tilt = (float)obs_data_get_double(settings, "x70_cal_back_tilt");
 		s->v2->apply(v, s->known_width, s->known_height);
+		// an axis someone said turns the right way ("Tilt is fine" on the dock), until it is flipped on the head
+		const long long fine = obs_data_get_int(settings, "x70_dir_fine");
+		for (int a = 0; a < 2; a++)
+			if (fine & (1LL << a))
+				s->v2->direction_fine(a, true);
 		// the phone page asks for a calibration by changing this number
 		const long long cal_request = obs_data_get_int(settings, "calibrate_request");
 		if (s->cal_request_seen >= 0 && cal_request != s->cal_request_seen)
@@ -3614,6 +3619,26 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "record", &record);
 	if (record)
 		x70_record_toggle(s);
+
+	// the dock's reversed-direction row: "Tilt is fine" (the warning was wrong), or the axis was flipped on the head
+	static const char *fine_keys[2] = {"pan_fine", "tilt_fine"}, *flip_keys[2] = {"pan_flipped", "tilt_flipped"};
+	for (int a = 0; a < 2; a++) {
+		bool fine = false, flipped = false;
+		calldata_get_bool(cd, fine_keys[a], &fine);
+		calldata_get_bool(cd, flip_keys[a], &flipped);
+		if (!fine && !flipped)
+			continue;
+		obs_data_t *set = obs_source_get_settings(s->context);
+		long long bits = obs_data_get_int(set, "x70_dir_fine");
+		bits = fine ? (bits | (1LL << a)) : (bits & ~(1LL << a));
+		obs_data_set_int(set, "x70_dir_fine", bits);
+		obs_data_release(set);
+		if (fine) {
+			s->v2->direction_fine(a, false);
+			x70_note(s, x70::by_person, a ? "tilt-fine" : "pan-fine",
+				 std::string(a ? "Tilt" : "Pan") + " is fine (dock): the reversed warning was wrong");
+		}
+	}
 }
 
 static void emit_state_changed(struct face_tracker_ptz *s)

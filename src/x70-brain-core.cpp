@@ -123,6 +123,12 @@ public:
 			v2.filter_on = in == "1";
 			return true;
 		}
+		// the answer to the last Calibrate press: "<count>\t<1 worked, 0 not>\t<why, in plain words>"
+		if (what && strcmp(what, "calibration-answer") == 0) {
+			out = std::to_string(v2.button_answers) + "\t" + (v2.button_ok ? "1" : "0") + "\t" +
+			      v2.button_message;
+			return true;
+		}
 		return false;
 	}
 	void v2_geom(x70brain::geom_s &g) const override

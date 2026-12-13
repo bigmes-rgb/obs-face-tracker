@@ -550,6 +550,21 @@ std::string v2_handle::status_text() const
 	return s;
 }
 
+bool v2_handle::calibration_answer(int &n, bool &ok, std::string &why) const
+{
+	std::lock_guard<std::mutex> lk(h.mtx);
+	std::string out;
+	if (!h.inst->ext("calibration-answer", std::string(), out))
+		return false;
+	const size_t a = out.find('\t'), b = a == std::string::npos ? a : out.find('\t', a + 1);
+	if (b == std::string::npos)
+		return false;
+	n = atoi(out.substr(0, a).c_str());
+	ok = out.compare(a + 1, b - a - 1, "1") == 0;
+	why = out.substr(b + 1);
+	return true;
+}
+
 std::string v2_handle::calibration_text() const
 {
 	std::lock_guard<std::mutex> lk(h.mtx);

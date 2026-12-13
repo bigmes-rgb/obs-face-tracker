@@ -792,10 +792,16 @@ void FTDock::updateStatus()
 	const std::string head_address = ha ? ha : "";
 	long long reversed = 0;
 	calldata_get_int(&cd, "reversed", &reversed);
+	// the answer to Calibrate or Record goes under those buttons, where the press was made
+	long long for_tools = 0;
+	calldata_get_int(&cd, "notice_tools", &for_tools);
 	calldata_free(&cd);
 
-	statusCard->show_status(h, detail, cal, level, progress, countdown, notice, notice_level);
+	const bool tools_answer = for_tools != 0 && !notice.isEmpty();
+	statusCard->show_status(h, detail, cal, level, progress, countdown, tools_answer ? QString() : notice,
+				tools_answer ? 0 : notice_level);
 	statusCard->show();
+	tools->set_answer(tools_answer ? notice : QString(), notice_level);
 
 	// the buttons say what they are doing
 	const bool calibrating = id == 5; // x70::st_calibrating

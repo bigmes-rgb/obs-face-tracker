@@ -159,6 +159,7 @@ The older engines (dlib HOG, CNN face) remain.
 - It compares where the follower had the presenter when that picture was taken.
 - It learns how the follower's box sits on the body core.
 - It restarts the follower after two disagreements, a refused jump, a low score, or clothing that is clearly someone else's.
+- A smaller jump in one picture (0.09 body heights or more from the prediction) is a slip onto a waving arm: its results are left out until the follower is back within 0.07 body heights, and a slip longer than 0.4 s restarts it at the next look (13 Dec close shot: largest step handed to the camera 269 -> 79 px; `tools/rec_replay.cpp` replays a flight recording through the tracker).
 
 While it follows, the law is tuned to the follower's age. The camera speed then comes from the commands sent to the head, not from the looks.
 
@@ -184,7 +185,7 @@ While the head is blocked, the joystick is in hand or the motors are off, the tr
 
 - `X70-STATS` line in the OBS log each minute: seen, lost, off-centre average and worst, commands, people, pose, gain, look age, zone, strength, held %, notlive, follow %, follower ms and starts, detector age.
 - Flight recorder button "Record 5 minutes for analysis" (group 6). It writes an `.avi`, a 50-plus column `.csv` of every tick and a `.det.csv` of every detection and follower box. Files go to Videos\X70 tracking recordings.
-- The Face Tracker dock (since 6 Dec 2026): a one-line status at the top (dot + headline; the why and the calibration in its tooltip; a second small line only for a red problem or a button's answer), then **Calibrate** and **Record 5 min**. Calibrate either starts ("Calibrating... n%" on the button) or says on the status line why it cannot (no link, older head software, detector not Person, no picture, guided setup not done, blocked, joystick, motors off, preset), and when it ends whether it measured something. Record turns red with a countdown ("Stop recording 4:37"); when it ends the status line names the files. The "Update tracking now" row moved to the bottom. Test: `tests/test-flight-recorder.cpp` (CI) checks the files the button writes.
+- The Face Tracker dock (since 6 Dec 2026): a one-line status at the top (dot + headline; the why and the calibration in its tooltip; a second small line only for a red problem or a button's answer), then **Calibrate** and **Record 5 min**. Calibrate either starts ("Calibrating... n%" on the button) or says, in a quiet line right under the buttons, why it cannot (no link, older head software, detector not Person, no picture, guided setup not done, blocked, joystick, motors off, preset), and when it ends whether it measured something, with the measurement's own reason when it did not (since 13 Dec 2026; before, only the OBS log had it). Record turns red with a countdown ("Stop recording 4:37"); when it ends the same line under the buttons names the files. The "Update tracking now" row moved to the bottom. Test: `tests/test-flight-recorder.cpp` (CI) checks the files the button writes.
 
 ## Tools, test harnesses and data
 

@@ -85,6 +85,8 @@ public:
 	// Should the follower be stopped (nobody to follow, or it is on someone else)? Cleared when read.
 	bool follow_stop_wanted();
 	int follow_starts() const { return n_follow_starts; }
+	// How many times the follower slipped off the person for a moment and was not followed (for the logs).
+	int follow_slips() const { return n_follow_slips; }
 
 	// ---- Measurements for the stage estimator (X70 protocol 2): each time a picture gave the presenter's place, the
 	// raw numbers from that picture (not filtered here: the stage estimator filters them in the head's angles).
@@ -178,6 +180,11 @@ private:
 	bool look_found = false;
 	float look_box[4] = {0, 0, 0, 0};
 	bool fol_bad = false, fol_stop = false;
+	// The follower slipped off the body for a moment (onto a waving arm): its results are left out from fol_slip_t
+	// until it is back where the person is, and the track goes on from its prediction and the looks meanwhile.
+	bool fol_slip = false;
+	double fol_slip_t = 0.0;
+	int n_follow_slips = 0;
 	int n_follow_starts = 0;
 	static bool fol_at(const track_s &tr, double t, float &cx, float &top);
 	int next_id;

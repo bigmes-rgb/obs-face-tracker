@@ -318,6 +318,9 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	if (!solving_auto) {
 		blog(result.ok ? LOG_INFO : LOG_WARNING, "X70 calibration: %s", result.message.c_str());
 		say(by_plugin, "calibration", -1, "Calibrate finished: %s", result.message.c_str());
+		button_answers++;
+		button_ok = result.ok;
+		button_message = result.message;
 		if (result.ok && result.delay_impossible)
 			blog(LOG_WARNING,
 			     "X70 calibration: the video delay came out at %.0f ms, which cannot be (a picture takes at least "

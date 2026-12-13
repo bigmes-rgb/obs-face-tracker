@@ -134,6 +134,9 @@ public:
 	void get_status(x70::status &st, std::string &headline, std::string &detail, std::string &calibration) const;
 	std::string status_text() const;
 	std::string calibration_text() const;
+	// The answer to the last Calibrate press: n counts the answers (to tell a new one), ok whether it measured, why in
+	// plain words. False from a tracking core that does not give it (an older build).
+	bool calibration_answer(int &n, bool &ok, std::string &why) const;
 	bool calibrated() const { return geom.valid(); }
 	bool solving() const { return h.inst->v2_solving(); }
 	// Telemetry: what a person, OBS or the plugin did (x70-brain.hpp note()). Any thread, but never while holding the

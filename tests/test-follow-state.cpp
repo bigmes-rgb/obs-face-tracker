@@ -127,6 +127,7 @@ struct follower_rig
 	float f_box[4] = {0, 0, 0, 0};
 	int accepted = 0; // follower results the tracker took
 	std::vector<presenter_tracker::measurement> meas;
+	float (*slip)(double) = nullptr; // optional: how far the follower's box is off the person at time t (px)
 
 	// x and hidden: where he is at time t, and whether he is behind the pulpit
 	void run_until(double t_end, float (*x)(double), bool (*hidden)(double))
@@ -158,7 +159,7 @@ struct follower_rig
 			if (f_on && pt.following()) {
 				float score = 0.5f;
 				if (!hidden(t)) {
-					const pt_det d = person(x(t), y0, h, 3);
+					const pt_det d = person(x(t) + (slip ? slip(t) : 0.0f), y0, h, 3);
 					f_box[0] = d.x0;
 					f_box[1] = d.y0;
 					f_box[2] = d.x1;
@@ -412,6 +413,64 @@ int main()
 		check(f.pt.following() && f.pt.follow_starts() <= 6,
 		      "...with the follower (not started again at every look)",
 		      num((float)f.pt.follow_starts()) + " starts");
+	}
+
+	printf("== Following, a close shot: the follower's box slips onto a waving arm for a moment\n");
+	// (13 Dec sermon, the preacher half the picture's width: the follower's box jumped 100-150 px in one picture
+	// eleven times a minute and slid back over the next quarter second, while the looks had him standing still. Each
+	// slip went to the camera as a step of the person, and it made short false moves.)
+	{
+		follower_rig f;
+		auto x = [](double) { return 900.0f; };
+		auto hidden = [](double) { return false; };
+		// from 3 s, once a second: 130 px to the left in one picture, back over 0.25 s
+		f.slip = [](double t) {
+			if (t < 3.0)
+				return 0.0f;
+			const double p = fmod(t - 3.0, 1.0);
+			return p < 0.25 ? (float)(-130.0 * (1.0 - p / 0.25)) : 0.0f;
+		};
+		f.run_until(13.0, x, hidden);
+		int n = 0, off = 0;
+		float worst = 0.0f;
+		for (const auto &m : f.meas)
+			if (m.t >= 3.0 && m.precise) {
+				n++;
+				const float e = fabsf(m.x - 900.0f);
+				off += e > 64.0f;
+				worst = std::max(worst, e);
+			}
+		check(n >= 150 && off == 0, "the camera is not given the slips (none 0.1 body heights off him)",
+		      num((float)n) + " measurements, " + num((float)off) + " off, worst " + num(worst) + " px");
+		check(f.pt.follow_slips() >= 8, "...each slip is seen as one", num((float)f.pt.follow_slips()));
+		check(f.pt.following() && f.pt.follow_starts() <= 3, "...and the follower goes on (not started again)",
+		      num((float)f.pt.follow_starts()) + " starts");
+	}
+
+	printf("== Following someone who sets off walking fast: no result is taken for a slip\n");
+	{
+		follower_rig f;
+		// standing at x 500 until 3 s, then up to 1.5 body heights a second (960 px/s) over 0.4 s, to x 1700
+		auto x = [](double t) {
+			const double v = 960.0, a = 0.4;
+			if (t < 3.0)
+				return 500.0f;
+			const double u = t - 3.0;
+			const double d = u < a ? v * (u - a / M_PI * sin(M_PI * u / a)) * 0.5 : v * (a * 0.5 + (u - a));
+			return (float)std::min(1700.0, 500.0 + d);
+		};
+		auto hidden = [](double) { return false; };
+		f.run_until(6.0, x, hidden);
+		int n = 0, off = 0;
+		for (const auto &m : f.meas)
+			if (m.t >= 2.0 && m.precise) {
+				n++;
+				off += fabsf(m.x - x(m.t)) > 20.0f;
+			}
+		check(f.pt.follow_slips() == 0 && n >= 100 && off == 0,
+		      "every follower result is used, each within 20 px of him",
+		      num((float)f.pt.follow_slips()) + " slips, " + num((float)n) + " measurements, " +
+			      num((float)off) + " off");
 	}
 
 	printf("== LOCKED person out of sight; somebody in similar clothes or a screen showing him: never taken\n");

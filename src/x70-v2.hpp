@@ -53,6 +53,10 @@ struct x70v2_state
 	std::atomic<bool> solving{false}, solved{false};
 	bool solving_auto = false;
 	x70::calib_result result;
+	// the answer to the last Calibrate press (the button's measurement, not the automatic tries), for the dock
+	int button_answers = 0;
+	bool button_ok = false;
+	std::string button_message;
 	std::string session_dir; // where the session log goes (set by the filter)
 
 	// what happened on the last tick (flight recorder, session log, the filter's status line)

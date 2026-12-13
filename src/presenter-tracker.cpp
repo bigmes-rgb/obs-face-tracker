@@ -24,15 +24,21 @@ static const float FOL_JUMP = 0.35f;  // body heights: a follower result this fa
 // A smaller jump in one picture is a slip: the follower's box slid onto a waving arm and back. On the 13 Dec sermon,
 // a close shot (the preacher half the picture's width), the box jumped 100-150 pixels (0.15-0.25 body heights) in a
 // single picture eleven times a minute and slid back over the next quarter second, while the looks had him standing;
-// a person moves 0.03 body heights a picture at walking speed. A result FOL_SLIP body heights (plus FOL_SLIP_V per
-// second since the last one used) from the prediction starts a slip; results are left out until one is within FOL_BACK
-// of it again, and a slip longer than FOL_SLIP_MAX s is the follower lost: it is started again at the next look.
+// a person moves 0.03 body heights a picture at walking speed. A slip starts when the box jumps FOL_SLIP body heights
+// (plus FOL_SLIP_V per second between the two pictures) from where it was in the picture before, the camera's turn
+// taken out, and lands that far from the prediction too; results are then left out until one is within FOL_BACK of the
+// prediction again, and a slip longer than FOL_SLIP_MAX s is the follower lost: it is started again at the next look.
+// Only a jump in the follower's own boxes, while the camera stands still (turned less than FOL_STILL body heights between
+// the two pictures), starts one: when the prediction is what is wrong (the head's reports stopped while the camera
+// turned, and on their return the turn landed in a picture or two), the follower is still believed, as before. On the
+// sermon 41 of 44 slips came with the camera still.
 // Replayed on that sermon (tools/rec_replay.cpp): the largest step handed to the camera 269 -> 79 px, steps over 40 px
 // 32 -> 15 a minute, the 99th percentile distance from the body the looks saw 139 -> 96 px.
 static const float FOL_SLIP = 0.09f;
 static const float FOL_SLIP_V = 0.5f;
 static const float FOL_BACK = 0.07f;
 static const double FOL_SLIP_MAX = 0.4;
+static const float FOL_STILL = 0.02f;
 static const double FOL_HIST = 2.0; // s of follower boxes kept, to compare with the older pictures of looks
 static const float FORGET = 1.5f;   // s. Other people are forgotten this long after they were last seen
 // Clothing colours, 0 = nothing in common, 1 = identical. Measured on stage footage: the same person scores 0.68 or
@@ -96,6 +102,7 @@ void presenter_tracker::reset()
 	look_found = false;
 	fol_bad = fol_stop = false;
 	fol_slip = false;
+	fol_last_t = 0.0;
 	req_x = req_y = 0.0f;
 	t_look = 0.0;
 	misses = 0;
@@ -1006,6 +1013,7 @@ void presenter_tracker::follow_started()
 	fol_bad = false;
 	fol_stop = false;
 	fol_slip = false;
+	fol_last_t = 0.0;
 	n_follow_starts++;
 }
 
@@ -1038,6 +1046,18 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 		fol_bad = true; // a jump the person cannot have made: the next look puts it right
 		return false;
 	}
+	// how far the box jumped since the follower's previous picture, the camera's turn between the two taken out
+	float step = 0.0f, step_dt = 0.0f;
+	bool still = false; // the camera stood still between the two pictures
+	if (fol_last_t > 0.0 && t > fol_last_t) {
+		float ldx, ldy;
+		camera_moved(fol_last_t, t, ldx, ldy);
+		step = fabsf(fcx - (fol_last_x + ldx));
+		step_dt = (float)std::min(0.5, t - fol_last_t);
+		still = fabsf(ldx) < FOL_STILL * pr->h;
+	}
+	fol_last_x = fcx;
+	fol_last_t = t;
 	if (fol_slip) {
 		// left out until it is back on the person; one that stays away is started again on the next look (which
 		// places the person meanwhile: the track has no newer result than that picture)
@@ -1047,7 +1067,8 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 			return false;
 		}
 		fol_slip = false;
-	} else if (off > (FOL_SLIP + FOL_SLIP_V * dt) * pr->h) {
+	} else if (still && step > (FOL_SLIP + FOL_SLIP_V * step_dt) * pr->h &&
+		   off > (FOL_SLIP + FOL_SLIP_V * dt) * pr->h) {
 		fol_slip = true;
 		fol_slip_t = t;
 		n_follow_slips++;
@@ -1094,6 +1115,7 @@ void presenter_tracker::follow_reset()
 		tr.fol = false;
 	fol_bad = false;
 	fol_slip = false;
+	fol_last_t = 0.0;
 }
 
 bool presenter_tracker::following() const

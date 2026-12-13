@@ -184,6 +184,8 @@ private:
 	// until it is back where the person is, and the track goes on from its prediction and the looks meanwhile.
 	bool fol_slip = false;
 	double fol_slip_t = 0.0;
+	float fol_last_x = 0.0f; // the follower's previous box middle (taken or not) and its time (0: none yet)
+	double fol_last_t = 0.0;
 	int n_follow_slips = 0;
 	int n_follow_starts = 0;
 	static bool fol_at(const track_s &tr, double t, float &cx, float &top);

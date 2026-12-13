@@ -111,8 +111,13 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 {
 	if (!geom.valid())
 		return false;
+	// Across a spell without reports the camera's movement is not known: no shift then. The looks and the follower saw
+	// the picture move as it did. (When the reports came back, the whole spell's movement, 640 px, was applied in one
+	// step to where the person was: the next look of him was "a body height away", became a new person, and he was
+	// lost in plain sight.)
 	float p1, t1, p2, t2;
-	if (!hist.at(t_from - geom.video_delay, p1, t1) || !hist.at(t_to - geom.video_delay, p2, t2))
+	if (!hist.known(t_from - geom.video_delay, t_to - geom.video_delay) ||
+	    !hist.at(t_from - geom.video_delay, p1, t1) || !hist.at(t_to - geom.video_delay, p2, t2))
 		return false;
 	// the camera turns right: the picture's content slides left; it tilts up: the content slides down
 	dx = -geom.f_px * std::tan((p2 - p1) * RADF);
@@ -875,6 +880,10 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	const bool pan_hold = pan_reversed || (pan_dir_score <= -1 && now - dir_ev_t[0] < 3.0);
 	in.obeyed = !held && !pan_hold;
 	in.precise = following;
+	{ // where the camera points is not being heard: what the law is told about him is old
+		x70::head_history::sample nr{};
+		in.cam_unknown = !hist.latest(nr) || now - nr.t > x70::head_history::GAP_S;
+	}
 	row.subj_age = in.subj_age;
 	row.pt_ok = pt.predict(now, row.pt_x0, row.pt_y0, row.pt_x1, row.pt_y1);
 	law.set.pan_only = set.pan_only || tilt_reversed;
@@ -913,8 +922,31 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	}
 	// the head has one profile for both axes: the pan limits (tilt asks for small, slow moves only)
 	dev->set_profile(out.law.pan_lim.accel, out.law.pan_lim.decel, out.law.pan_lim.jerk);
-	dev->set_speed_deg((held || pan_hold) ? 0.0f : blind_k * out.law.vpan,
-			   (held || pan_hold || set.pan_only) ? 0.0f : blind_k * out.law.vtilt);
+	float send_p = (held || pan_hold) ? 0.0f : blind_k * out.law.vpan;
+	float send_t = (held || pan_hold || set.pan_only) ? 0.0f : blind_k * out.law.vtilt;
+	// After a turn-round the motor takes up the gears' play before the lens turns. Taken up at the move's own speed,
+	// the gears met at that speed and the picture went from still to 2-2.7 degrees a second in one frame (13 Dec 2026,
+	// a close shot: "it shakes when it first pans"; the same in the simulator). The play is crossed at a speed the
+	// picture can start at without a jolt (PLAY_CREEP_W of its width a second; faster for a big play, which is
+	// crossed in PLAY_MAX_S at most, and for a fast move: PLAY_SHARE of the speed asked for, so a brisk walk is not
+	// kept waiting), and the head's own ramp takes the move on from there. With the X70's 0.1 degrees of play the
+	// picture starts about 40 % slower and the move 0.02-0.04 s later. (A play measured too small lets go early: the gears then meet faster, never
+	// faster than before.)
+	if (lens_init) {
+		auto cap = [&](float send, float back, float motor, float lens) {
+			if (back <= PLAY_MIN || send == 0.0f)
+				return send;
+			const float left = 0.5f * back - (send > 0.0f ? 1.0f : -1.0f) * (motor - lens);
+			if (left <= PLAY_LEFT)
+				return send;
+			const float creep = std::max(std::max(PLAY_CREEP_MIN, PLAY_CREEP_W * geom.width_deg()),
+						     std::max(back / PLAY_MAX_S, PLAY_SHARE * std::fabs(send)));
+			return std::max(-creep, std::min(creep, send));
+		};
+		send_p = cap(send_p, set.back_pan, motor_pan, lens_p);
+		send_t = cap(send_t, set.back_tilt, motor_tilt, lens_t);
+	}
+	dev->set_speed_deg(send_p, send_t);
 
 	out.active = true;
 	out.found = in.found;

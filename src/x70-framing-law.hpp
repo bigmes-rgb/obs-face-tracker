@@ -18,6 +18,12 @@
 
 namespace x70 {
 
+// Turning after someone who walked out of the picture is driving blind: it goes at his own pace (never at the speed
+// the camera was catching up with), and no further than this share of the picture's width.
+static constexpr float PURSUE_W = 0.6f;
+// ... and only for someone who was walking that way: this share of the body height a second, at least
+static constexpr float PURSUE_PACE = 0.1f;
+
 enum class pan_mode { rest = 0, follow, hold, reframe, pursue };
 enum class tilt_mode { rest = 0, reframe, follow, must };
 
@@ -102,6 +108,7 @@ struct law_input
 	float head_y_deg = 0.0f;  // the head-top place's angle from the middle of the picture (from headroom)
 	bool obeyed = true;       // the head does what it is told (not blocked, joystick not in hand, ...)
 	bool precise = true;      // positions come from the per-frame follower (false: detector looks only)
+	bool cam_unknown = false; // the head's reports have stopped: where the camera points is not known
 };
 
 struct law_output
@@ -166,7 +173,7 @@ private:
 	float rev_t = 0.0f;
 	float out_conf = 0.0f;
 	float lead_now = 0.0f;
-	float pursue_left = 0.0f, pursue_v = 0.0f;
+	float pursue_left = 0.0f, pursue_v = 0.0f, pursue_deg = 0.0f;
 	float last_vpan = 0.0f;
 	float tilt_out_t = 0.0f;
 	float tilt_on_t = 0.0f;
@@ -174,6 +181,7 @@ private:
 	bool tilt_f_ok = false;
 	bool was_found = false;
 	float last_err = 0.0f;
+	float last_pace = 0.0f; // his pace (law_input::subj_vpan_pace) at the last step he was found
 	float cmd_prev = 0.0f;  // the pan speed asked for on the last step
 	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
 	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift

@@ -95,11 +95,23 @@ int main(int argc, char **argv)
 		return true;
 	};
 
+	// Where the head's reports had stopped for a spell and came back: the recorded angle stands still and then steps
+	// further in one row than the head can turn (15 degrees a second and more). As in the plugin (camera_shift), the
+	// camera's movement across such a spell is not known.
+	std::vector<double> gaps;
+	for (size_t i = 1; i < cam.size(); i++) {
+		const double dt = cam[i].t - cam[i - 1].t;
+		if (dt > 0.0 && dt < 0.5 && fabs(cam[i].pan - cam[i - 1].pan) > 15.0 * dt + 0.05)
+			gaps.push_back(cam[i].t);
+	}
 	presenter_tracker pt;
 	const float RAD = 3.14159265f / 180.0f;
 	pt.cam_shift = [&](double a, double b, float &dx, float &dy) {
 		const float delay = cam.empty() ? 0.0f : cam.front().delay;
 		float p1, y1, f1, p2, y2, f2;
+		const auto g = std::lower_bound(gaps.begin(), gaps.end(), a - delay - 0.05);
+		if (g != gaps.end() && *g <= b - delay + 0.05)
+			return false;
 		if (!cam_at(a - delay, p1, y1, f1) || !cam_at(b - delay, p2, y2, f2))
 			return false;
 		dx = -f2 * std::tan((p2 - p1) * RAD);

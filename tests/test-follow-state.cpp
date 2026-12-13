@@ -37,6 +37,25 @@ static pt_det person(float x, float y0, float h, int c)
 	return d;
 }
 
+// the same, with the pose model's shoulders and hips (the body core is the box's middle)
+static pt_det person_kp(float x, float y0, float h, int c)
+{
+	pt_det d = person(x, y0, h, c);
+	const float sw = 0.12f * h;
+	const float pts[4][2] = {{x + sw, y0 + 0.2f * h},
+				 {x - sw, y0 + 0.2f * h},
+				 {x + 0.7f * sw, y0 + 0.52f * h},
+				 {x - 0.7f * sw, y0 + 0.52f * h}};
+	const int ks[4] = {5, 6, 11, 12};
+	for (int i = 0; i < 4; i++) {
+		d.kp[ks[i]][0] = pts[i][0];
+		d.kp[ks[i]][1] = pts[i][1];
+		d.kp[ks[i]][2] = 0.9f;
+	}
+	d.has_kp = true;
+	return d;
+}
+
 struct rig
 {
 	presenter_tracker pt;
@@ -128,6 +147,11 @@ struct follower_rig
 	int accepted = 0; // follower results the tracker took
 	std::vector<presenter_tracker::measurement> meas;
 	float (*slip)(double) = nullptr; // optional: how far the follower's box is off the person at time t (px)
+	bool pose = false;               // the looks have shoulders and hips
+	// optional: from stuck_from the follower's box stays at stuck_x (on the stage behind him) until it is started
+	// again, which puts it back on him
+	double stuck_from = 1e18, restarted_t = -1.0;
+	float stuck_x = 0.0f;
 
 	// x and hidden: where he is at time t, and whether he is behind the pulpit
 	void run_until(double t_end, float (*x)(double), bool (*hidden)(double))
@@ -138,7 +162,7 @@ struct follower_rig
 				pic p;
 				p.t = t;
 				if (!hidden(t))
-					p.dets.push_back(person(x(t), y0, h, 3));
+					p.dets.push_back(pose ? person_kp(x(t), y0, h, 3) : person(x(t), y0, h, 3));
 				pending.push_back(p);
 				next_look += 0.25;
 			}
@@ -154,12 +178,16 @@ struct follower_rig
 					memcpy(f_box, b, sizeof b);
 					f_on = true;
 					pt.follow_started();
+					if (t >= stuck_from && restarted_t < 0.0)
+						restarted_t = t;
 				}
 			}
 			if (f_on && pt.following()) {
 				float score = 0.5f;
 				if (!hidden(t)) {
-					const pt_det d = person(x(t) + (slip ? slip(t) : 0.0f), y0, h, 3);
+					const bool stuck = t >= stuck_from && restarted_t < 0.0;
+					const pt_det d =
+						person(stuck ? stuck_x : x(t) + (slip ? slip(t) : 0.0f), y0, h, 3);
 					f_box[0] = d.x0;
 					f_box[1] = d.y0;
 					f_box[2] = d.x1;
@@ -447,6 +475,39 @@ int main()
 		      num((float)f.pt.follow_starts()) + " starts");
 	}
 
+	printf("== Following: the follower stays on the stage behind him while he walks off; started again on him\n");
+	// (13 Dec, found again at the picture's edge: the follower kept to the spot where he had stood while he walked
+	// half a picture away. Started again on him after two looks, its results were judged against that spot and
+	// rejected for 1.2 s, and its body-core offset came from that spot: every place handed on was 380 px off him.
+	// The camera turned 4 degrees toward the empty spot, then swung back.)
+	{
+		follower_rig f;
+		f.pose = true;
+		f.stuck_from = 3.0;
+		f.stuck_x = 300.0f;
+		// standing at x 300 until 3 s, then walking right at 0.6 body heights a second to x 915
+		auto x = [](double t) { return (float)std::min(915.0, 300.0 + 384.0 * std::max(0.0, t - 3.0)); };
+		auto hidden = [](double) { return false; };
+		f.run_until(9.0, x, hidden);
+		const double t_r = f.restarted_t;
+		check(t_r > 3.0 && t_r < 4.2, "the follower is started again on him within 1.2 s",
+		      num((float)(t_r - 3.0)) + " s");
+		int n = 0, off = 0;
+		float worst = 0.0f;
+		for (const auto &m : f.meas)
+			if (m.t >= t_r + 0.5 && m.precise) {
+				n++;
+				const float e = fabsf(m.x - x(m.t));
+				off += e > 64.0f;
+				worst = std::max(worst, e);
+			}
+		check(n >= 100 && off == 0,
+		      "...from half a second after that, every place is on him (within 0.1 body heights)",
+		      num((float)n) + " measurements, " + num((float)off) + " off, worst " + num(worst) + " px");
+		check(f.pt.following() && f.pt.follow_starts() <= 3, "...and the follower goes on",
+		      num((float)f.pt.follow_starts()) + " starts");
+	}
+
 	printf("== Following someone who sets off walking fast: no result is taken for a slip\n");
 	{
 		follower_rig f;
@@ -566,6 +627,72 @@ int main()
 	check(!f.refresh_due(0.5), "...still waiting at 0.5 s");
 	check(f.refresh_due(1.05), "...drawn at 1 s, with the latest state");
 	check(!f.refresh_due(2.5), "nothing new after: not drawn");
+
+	printf("\n== One body, one person: the detector's second box for the same body never becomes somebody ==\n");
+	{
+		// 13 Dec 2026: the detector answered twice for one body (the whole of him, and his upper body inside that
+		// box). The second box became a "person", took every sighting from the presenter, and he was "lost" for 15 s
+		// in plain sight.
+		auto upper = [](float x, float y0, float h) {
+			pt_det d = person(x + 0.06f * h, y0 + 2.0f, 0.62f * h, 3);
+			d.score = 0.5f;
+			return d;
+		};
+		rig r;
+		for (int i = 0; i < 4; i++)
+			r.look({person(600.0f, 100.0f, 800.0f, 3)});
+		r.lock_at(600.0f, 300.0f);
+		r.look({person(600.0f, 100.0f, 800.0f, 3)});
+		check(r.fs.who() == who_locked && r.pt.people() == 1, "LOCKED on the only person");
+		int most = 0;
+		bool lost = false;
+		float x = 600.0f;
+		for (int i = 0; i < 30; i++) {
+			x -= 12.0f; // he walks left
+			std::vector<pt_det> d{person(x, 100.0f, 800.0f, 3)};
+			if (i == 3 || i == 4 || i == 11)
+				d.push_back(upper(x, 100.0f, 800.0f)); // the part-box inside
+			if (i == 7 || i == 15) {
+				// ...or the other way round: the sure box is his upper body, the unsure one all of him
+				d[0].score = 0.5f;
+				pt_det u = upper(x, 100.0f, 800.0f);
+				u.score = 0.85f;
+				d.insert(d.begin(), u);
+			}
+			r.look(d);
+			most = std::max(most, r.pt.people());
+			lost = lost || r.fs.lost() || r.pt.state() != presenter_tracker::st_locked;
+		}
+		check(most == 1, "one person in view all along (boxes inside his box are him)", num((float)most));
+		check(!lost && fabsf(r.followed_x() - x) < 80.0f, "he stays LOCKED and followed while he walks",
+		      num(r.followed_x()) + " (he is at " + num(x) + ")");
+		// a LOCK click on the part-box takes the person, not a patch of them
+		rig c;
+		for (int i = 0; i < 4; i++)
+			c.look({person(600.0f, 100.0f, 800.0f, 3), upper(600.0f, 100.0f, 800.0f)});
+		c.lock_at(648.0f, 230.0f);
+		c.look({person(600.0f, 100.0f, 800.0f, 3), upper(600.0f, 100.0f, 800.0f)});
+		float x0, y0, x1, y1;
+		const bool ok = c.pt.predict(c.t, x0, y0, x1, y1);
+		check(ok && c.pt.people() == 1 && (y1 - y0) > 700.0f, "a LOCK on his chest takes all of him",
+		      ok ? num(y1 - y0) + " px tall" : "nobody");
+		// two people who really stand next to each other, boxes overlapping, are still two
+		rig two;
+		for (int i = 0; i < 5; i++)
+			two.look({person(600.0f, 100.0f, 800.0f, 3), person(800.0f, 120.0f, 780.0f, 5)});
+		check(two.pt.people() == 2, "two people side by side (boxes overlap by a third) are two",
+		      num((float)two.pt.people()));
+		// somebody small behind him, inside his box, is not followed as a person until seen apart from him
+		rig beh;
+		for (int i = 0; i < 5; i++)
+			beh.look({person(600.0f, 100.0f, 800.0f, 3), person(620.0f, 300.0f, 250.0f, 5)});
+		const int inside = beh.pt.people();
+		for (int i = 0; i < 5; i++)
+			beh.look({person(600.0f, 100.0f, 800.0f, 3), person(1100.0f, 300.0f, 250.0f, 5)});
+		check(inside == 1 && beh.pt.people() == 2,
+		      "someone small inside his box: counted once they step out of it",
+		      num((float)inside) + " then " + num((float)beh.pt.people()));
+	}
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

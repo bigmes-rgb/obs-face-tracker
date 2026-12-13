@@ -163,6 +163,12 @@ private:
 	float blind_k = 1.0f;
 	static constexpr double BLIND_AFTER_S = 0.3;
 	static constexpr float BLIND_EASE_S = 0.3f;
+	// taking up the gears' play after a turn-round (tick_drive): the speed the motor crosses it at, as a share of the
+	// picture's width a second (at least so many degrees a second, and fast enough to cross it in PLAY_MAX_S); only
+	// a play worth it, until this little is left
+	static constexpr float PLAY_CREEP_W = 0.05f, PLAY_CREEP_MIN = 0.3f, PLAY_MAX_S = 0.35f;
+	static constexpr float PLAY_MIN = 0.04f, PLAY_LEFT = 0.01f;
+	static constexpr float PLAY_SHARE = 0.45f; // ... and at least this share of the speed asked for
 
 	// decisions, for the log
 	int last_pmode = -1, last_tmode = -1, last_held = -1, last_on_air = -1;

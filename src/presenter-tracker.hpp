@@ -179,6 +179,9 @@ private:
 	// the presenter as found in the last look's picture (to start the follower on)
 	bool look_found = false;
 	float look_box[4] = {0, 0, 0, 0};
+	double look_t = 0.0;       // that picture's time
+	bool look_core_ok = false; // the body core the pose model found in it (picture pixels)
+	float look_core = 0.0f;
 	bool fol_bad = false, fol_stop = false;
 	// The follower slipped off the body for a moment (onto a waving arm): its results are left out from fol_slip_t
 	// until it is back where the person is, and the track goes on from its prediction and the looks meanwhile.

@@ -5,6 +5,7 @@
 #include "x70-brain.hpp"
 #include "presenter-tracker.hpp"
 #include "x70-v2.hpp"
+#include <cstdlib>
 #include <cstring>
 
 #ifndef X70_BUILD
@@ -121,6 +122,17 @@ public:
 		// the filter is switched on or off in OBS ("1" / "0"): held, and "Tracking is off" for every place
 		if (what && strcmp(what, "filter-enabled") == 0) {
 			v2.filter_on = in == "1";
+			return true;
+		}
+		// someone says an axis turns the right way ("0" pan, "1" tilt; "0 quiet" from stored settings)
+		if (what && strcmp(what, "direction-fine") == 0) {
+			v2.direction_fine(atoi(in.c_str()), in.find("quiet") == std::string::npos);
+			return true;
+		}
+		// the answer to the last Calibrate press: "<count>\t<1 worked, 0 not>\t<why, in plain words>"
+		if (what && strcmp(what, "calibration-answer") == 0) {
+			out = std::to_string(v2.button_answers) + "\t" + (v2.button_ok ? "1" : "0") + "\t" +
+			      v2.button_message;
 			return true;
 		}
 		return false;

@@ -687,6 +687,83 @@ int main(int argc, char **argv)
 		x70::feel_predictive(pred);
 		footage(shots, c, "Predictive feel (planner)", false, pred);
 	}
+	// Lost at the edge of the picture while followed: the camera goes on after him, driving blind. 13 Dec 2026, a
+	// picture 9 degrees wide: he walked at 1.6 degrees a second and stopped at the edge; the camera went on for 2 s
+	// at the 4.6 it had been catching up at, 10 degrees, and stood on an empty stage for 13 s.
+	printf("\n== lost at the edge while followed: the camera goes on at his pace, and not far\n");
+	{
+		const float W = 9.0f;
+		struct run_s
+		{
+			float deg = 0.0f, vmax = 0.0f, v_end = 0.0f;
+			bool pursued = false;
+		};
+		// he is 4.3 degrees right of the framing point (near the edge) and walks right at `pace`; the camera comes
+		// after him as the law asks; after 0.6 s he is lost (v_loss: what the law asked for at that moment)
+		float v_loss = 0.0f, err_loss = 0.0f;
+		auto run = [&](float pace, bool cam_unknown_at_loss, bool cam_unknown_later) {
+			x70::framing_law law;
+			law.set = normal_settings();
+			x70::law_input in;
+			in.width_deg = W;
+			in.height_deg = W * 9.0f / 16.0f;
+			in.body_deg = 4.6f;
+			float cam = 0.0f, subj = 4.3f, v = 0.0f;
+			const float dt = 1.0f / 60.0f;
+			const double t_loss = 0.6;
+			run_s r;
+			for (int i = 0; i < 60 * 8; i++) {
+				const double t = i * dt;
+				const bool found = t < t_loss;
+				if (found)
+					subj += pace * dt;
+				in.t = t;
+				in.found = found;
+				in.subj_pan = subj;
+				in.subj_vpan = in.subj_vpan_quick = in.subj_vpan_pace = found ? pace : 0.0f;
+				in.cam_pan = cam;
+				in.cam_vpan = v;
+				in.cam_unknown = !found && (t < t_loss + 0.3 ? cam_unknown_at_loss : cam_unknown_later);
+				const x70::law_output o = law.step(in, dt);
+				// (the head, simply: it comes to the asked speed at 12 degrees a second, each second)
+				v += std::max(-12.0f * dt, std::min(12.0f * dt, o.vpan - v));
+				cam += v * dt;
+				if (found) {
+					v_loss = o.vpan;
+					err_loss = subj - cam;
+				} else {
+					r.deg += std::fabs(v) * dt;
+					r.vmax = std::max(r.vmax, std::fabs(o.vpan));
+					r.pursued = r.pursued || o.pmode == x70::pan_mode::pursue;
+				}
+				r.v_end = v;
+			}
+			return r;
+		};
+		const run_s a = run(1.6f, false, false);
+		printf("  (at the loss: %.1f degrees off, the camera asked to catch up at %.1f deg/s, he walked at 1.6)\n",
+		       err_loss, v_loss);
+		check(v_loss > 2.5f && err_loss > 0.25f * W,
+		      "the camera was catching up, faster than he walked (deg/s)", v_loss, "> 2.5");
+		check(a.pursued, "he walked that way and was lost at the edge: the camera goes after him", a.pursued,
+		      "yes");
+		check(a.vmax <= 1.6f * 1.05f, "...at his pace, not at the catch-up speed (deg/s)", a.vmax, "<= 1.68");
+		check(a.deg <= 0.85f * W, "...for 0.6 of the picture, and the braking (deg)", a.deg, "<= 7.65");
+		check(std::fabs(a.v_end) < 0.05f, "...then it stands (deg/s)", std::fabs(a.v_end), "< 0.05");
+		const run_s b = run(6.0f, false, false);
+		check(b.pursued && b.deg <= 0.85f * W, "a fast walker: still inside one picture width (deg)", b.deg,
+		      "<= 7.65");
+		const run_s c = run(0.0f, false, false);
+		check(!c.pursued && c.vmax < 0.01f,
+		      "he was standing (the camera was only reframing): no going on (deg/s)", c.vmax, "0");
+		const run_s d = run(1.6f, true, true);
+		check(!d.pursued && d.vmax < 0.01f, "'lost' because the head's reports stopped: no going on (deg/s)",
+		      d.vmax, "0");
+		const run_s e = run(1.6f, false, true);
+		check(e.deg < a.deg - 0.5f, "the reports stop while it goes after him: it stops (deg)", e.deg,
+		      "< without");
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

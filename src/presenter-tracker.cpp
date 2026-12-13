@@ -18,11 +18,30 @@ static const float MEAS = 0.03f; // detector box noise, body heights
 // Noise of the shoulder/hip middle from the pose model, body heights. Measured on service footage: 0.007 against
 // 0.010 for the box centre; 0.03 gave the best balance of steadiness and response (tools/core_compare.py).
 static const float CORE_MEAS = 0.03f;
-static const float CORE_KEEP = 0.6f;  // s. The core stands for the body this long after it was last measured
-static const float FOL_MEAS = 0.015f; // follower box noise, body heights (0.3-0.4 % of the width on service footage)
-static const float FOL_JUMP = 0.35f;  // body heights: a follower result this far from the prediction is a jump
-static const double FOL_HIST = 2.0;   // s of follower boxes kept, to compare with the older pictures of looks
-static const float FORGET = 1.5f;     // s. Other people are forgotten this long after they were last seen
+static const float CORE_KEEP = 0.6f;   // s. The core stands for the body this long after it was last measured
+static const float FOL_MEAS = 0.015f;  // follower box noise, body heights (0.3-0.4 % of the width on service footage)
+static const float FOL_JUMP = 0.35f;   // body heights: a follower result this far from the prediction is a jump
+static const float FOL_FIRST_V = 1.5f; // ... plus this many body heights a second for a follower just started
+// A smaller jump in one picture is a slip: the follower's box slid onto a waving arm and back. On the 13 Dec sermon,
+// a close shot (the preacher half the picture's width), the box jumped 100-150 pixels (0.15-0.25 body heights) in a
+// single picture eleven times a minute and slid back over the next quarter second, while the looks had him standing;
+// a person moves 0.03 body heights a picture at walking speed. A slip starts when the box jumps FOL_SLIP body heights
+// (plus FOL_SLIP_V per second between the two pictures) from where it was in the picture before, the camera's turn
+// taken out, and lands that far from the prediction too; results are then left out until one is within FOL_BACK of the
+// prediction again, and a slip longer than FOL_SLIP_MAX s is the follower lost: it is started again at the next look.
+// Only a jump in the follower's own boxes, while the camera stands still (turned less than FOL_STILL body heights between
+// the two pictures), starts one: when the prediction is what is wrong (the head's reports stopped while the camera
+// turned, and on their return the turn landed in a picture or two), the follower is still believed, as before. On the
+// sermon 41 of 44 slips came with the camera still.
+// Replayed on that sermon (tools/rec_replay.cpp): the largest step handed to the camera 269 -> 79 px, steps over 40 px
+// 32 -> 15 a minute, the 99th percentile distance from the body the looks saw 139 -> 96 px.
+static const float FOL_SLIP = 0.09f;
+static const float FOL_SLIP_V = 0.5f;
+static const float FOL_BACK = 0.07f;
+static const double FOL_SLIP_MAX = 0.4;
+static const float FOL_STILL = 0.02f;
+static const double FOL_HIST = 2.0; // s of follower boxes kept, to compare with the older pictures of looks
+static const float FORGET = 1.5f;   // s. Other people are forgotten this long after they were last seen
 // Clothing colours, 0 = nothing in common, 1 = identical. Measured on stage footage: the same person scores 0.68 or
 // more against their running average, other people 0.4 or less.
 static const float SIM_SAME = 0.6f;     // this similar: the same person (used to take a lost presenter back)
@@ -38,6 +57,8 @@ static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
 static const float NEAR_LOST = 0.75f;
 static const float SIM_STRONG = 0.66f; // under the same person's 0.68: back elsewhere in other light, still him
 static const int RETAKE_LOOKS = 2;
+// One body: this much of the smaller of two boxes of one look lies inside the other (see step 4 of update()).
+static const float SAME_BODY = 0.8f;
 
 void presenter_tracker::take_measurements(std::vector<measurement> &out)
 {
@@ -82,7 +103,11 @@ void presenter_tracker::reset()
 	lost_reported = false;
 	have_request = false;
 	look_found = false;
+	look_t = 0.0;
+	look_core_ok = false;
 	fol_bad = fol_stop = false;
+	fol_slip = false;
+	fol_last_t = 0.0;
 	req_x = req_y = 0.0f;
 	t_look = 0.0;
 	misses = 0;
@@ -408,6 +433,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			look_box[1] = d.y0;
 			look_box[2] = d.x1;
 			look_box[3] = d.y1;
+			look_t = t;
+			look_core_ok = false;
 		}
 		tr.w += 0.3f * ((d.x1 - d.x0) - tr.w);
 		tr.h += 0.3f * ((d.y1 - d.y0) - tr.h);
@@ -446,6 +473,10 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						cx = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
 					}
 					if (cx > d.x0 && cx < d.x1) {
+						if (tr.id == presenter_id) {
+							look_core = cx;
+							look_core_ok = true;
+						}
 						if (by_follower) {
 							if (have_f) {
 								const float o = cx - fcx;
@@ -659,6 +690,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			look_box[1] = d.y0;
 			look_box[2] = d.x1;
 			look_box[3] = d.y1;
+			look_t = t;
+			look_core_ok = false;
 		}
 	}
 
@@ -717,9 +750,34 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			if (tracks[i].id != presenter_id && tracks[i].t_seen >= t)
 				tracks[i].with_pr = presenter_id;
 
-	// 4. detections nobody claimed are new people
+	// 4. detections nobody claimed are new people. One body, one person: a box that lies inside a bigger box of the
+	// same look is a part of that body (the detector's second answer for his upper body, a hand, a head), and a box
+	// around the box somebody was just found by is that same body drawn wider. Neither starts a person. (A second
+	// "person" born on the presenter took every sighting away from him: he was "lost" for 15 s in plain sight of the
+	// detector, the camera turned on by itself, and in manual mode the twin, "seen together with him", could never
+	// be taken back as him. A LOCK click landed on such a part-box and followed a patch of his jacket.)
 	for (size_t di = 0; di < dets.size(); di++) {
 		if (!det_used[di] && dets[di].score >= conf_new) {
+			bool same_body = false;
+			for (size_t dj = 0; dj < dets.size() && !same_body; dj++) {
+				if (dj == di || dets[dj].score < conf_keep)
+					continue;
+				const pt_det &a = dets[di], &o = dets[dj];
+				const float ix = std::min(a.x1, o.x1) - std::max(a.x0, o.x0);
+				const float iy = std::min(a.y1, o.y1) - std::max(a.y0, o.y0);
+				if (ix <= 0.0f || iy <= 0.0f)
+					continue;
+				const float aa = (a.x1 - a.x0) * (a.y1 - a.y0), ao = (o.x1 - o.x0) * (o.y1 - o.y0);
+				if (aa <= 1.0f || ao <= 1.0f)
+					continue;
+				if (aa < ao) // inside a bigger box
+					same_body = ix * iy >= SAME_BODY * aa;
+				else // around a box that was somebody's sighting in this look, of a size that can be all of them
+					same_body = det_used[dj] && ix * iy >= SAME_BODY * ao &&
+						    (o.y1 - o.y0) >= 0.45f * (a.y1 - a.y0);
+			}
+			if (same_body)
+				continue;
 			const track_s *q = presenter();
 			const bool like = q && q->n_sig > 0 && dets[di].has_sig &&
 					  track_similarity(*q, dets[di]) >= SIM_STRONG;
@@ -981,17 +1039,38 @@ void presenter_tracker::follow_started()
 	if (!pr)
 		return;
 	// The follower starts on the look's box, so its box is that box: no offset to begin with. The body core sits
-	// where the track has it relative to that box.
+	// where that look's pose has it in the box, or else where the track has it.
+	const float lcx = (look_box[0] + look_box[2]) * 0.5f;
+	if (pr->fol && look_t > 0.0) {
+		// Started again because the follower went wrong (it stayed on the stage behind him, or jumped): the track
+		// goes on from the look it is started on, not from where the follower had it. (13 Dec: found again at
+		// the picture's edge, the follower kept to the spot where he had stood while he walked half a picture
+		// away. Started again on him, its results were judged against that spot and rejected as jumps for 1.2 s,
+		// and the body core's offset was taken from that spot: every place handed on was 380 px off him. The
+		// camera turned 4 degrees toward the empty spot and swung back.)
+		ax_init(pr->cx, lcx, MEAS * pr->h);
+		ax_init(pr->top, look_box[1], MEAS * pr->h);
+		if (look_core_ok) {
+			ax_init(pr->core, look_core, CORE_MEAS * pr->h);
+			pr->has_core = true;
+			pr->t_core = look_t;
+		} else if (pr->has_core && fabsf(pr->core.p - lcx) > 0.25f * (look_box[2] - look_box[0])) {
+			pr->has_core = false; // where the follower had it, not in this box
+		}
+		pr->t_state = look_t;
+	}
 	pr->fol = true;
 	pr->fh.clear();
 	pr->t_fol = pr->t_state;
 	pr->off_cx = pr->off_top = 0.0f;
 	pr->off_ok = true;
-	pr->core_off_ok = pr->has_core;
-	pr->off_core = pr->has_core ? pr->core.p - (look_box[0] + look_box[2]) * 0.5f : 0.0f;
+	pr->core_off_ok = look_core_ok || pr->has_core;
+	pr->off_core = look_core_ok ? look_core - lcx : (pr->has_core ? pr->core.p - lcx : 0.0f);
 	pr->disagree = 0;
 	fol_bad = false;
 	fol_stop = false;
+	fol_slip = false;
+	fol_last_t = 0.0;
 	n_follow_starts++;
 }
 
@@ -1019,8 +1098,39 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	axis_s cx = pr->cx;
 	cx.p += sdx;
 	ax_predict(cx, dt, ACC * pr->h);
-	if (fabsf(zc - cx.p) > FOL_JUMP * pr->h) {
+	const float off = fabsf(zc - cx.p);
+	// (the first results of a follower just started: the track stands where a look saw him, a few tenths of a second
+	// earlier, with no speed yet; he may have walked on since)
+	if (off > (FOL_JUMP + (pr->fh.empty() ? FOL_FIRST_V * dt : 0.0f)) * pr->h) {
 		fol_bad = true; // a jump the person cannot have made: the next look puts it right
+		return false;
+	}
+	// how far the box jumped since the follower's previous picture, the camera's turn between the two taken out
+	float step = 0.0f, step_dt = 0.0f;
+	bool still = false; // the camera stood still between the two pictures
+	if (fol_last_t > 0.0 && t > fol_last_t) {
+		float ldx, ldy;
+		camera_moved(fol_last_t, t, ldx, ldy);
+		step = fabsf(fcx - (fol_last_x + ldx));
+		step_dt = (float)std::min(0.5, t - fol_last_t);
+		still = fabsf(ldx) < FOL_STILL * pr->h;
+	}
+	fol_last_x = fcx;
+	fol_last_t = t;
+	if (fol_slip) {
+		// left out until it is back on the person; one that stays away is started again on the next look (which
+		// places the person meanwhile: the track has no newer result than that picture)
+		if (off > FOL_BACK * pr->h) {
+			if (t - fol_slip_t > FOL_SLIP_MAX)
+				fol_bad = true;
+			return false;
+		}
+		fol_slip = false;
+	} else if (still && step > (FOL_SLIP + FOL_SLIP_V * step_dt) * pr->h &&
+		   off > (FOL_SLIP + FOL_SLIP_V * dt) * pr->h) {
+		fol_slip = true;
+		fol_slip_t = t;
+		n_follow_slips++;
 		return false;
 	}
 	pr->cx = cx;
@@ -1063,6 +1173,8 @@ void presenter_tracker::follow_reset()
 	for (auto &tr : tracks)
 		tr.fol = false;
 	fol_bad = false;
+	fol_slip = false;
+	fol_last_t = 0.0;
 }
 
 bool presenter_tracker::following() const

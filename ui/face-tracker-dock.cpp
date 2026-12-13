@@ -493,7 +493,13 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		head->link->cmd(axis ? "/set?invt=1" : "/set?invp=1");
 		blog(LOG_INFO, "X70 dock: %s flipped on the head (the tracker saw it turned the wrong way)",
 		     axis ? "tilt" : "pan");
+		x70Press(axis ? "tilt_flipped" : "pan_flipped"); // a "fine" said earlier no longer holds
 		return true;
+	};
+	headStrip->fine = [this](int axis) {
+		blog(LOG_INFO, "X70 dock: %s is fine (the tracker's reversed warning was wrong)",
+		     axis ? "tilt" : "pan");
+		x70Press(axis ? "tilt_fine" : "pan_fine");
 	};
 
 	init_target_selector(targetSelector);
@@ -792,10 +798,16 @@ void FTDock::updateStatus()
 	const std::string head_address = ha ? ha : "";
 	long long reversed = 0;
 	calldata_get_int(&cd, "reversed", &reversed);
+	// the answer to Calibrate or Record goes under those buttons, where the press was made
+	long long for_tools = 0;
+	calldata_get_int(&cd, "notice_tools", &for_tools);
 	calldata_free(&cd);
 
-	statusCard->show_status(h, detail, cal, level, progress, countdown, notice, notice_level);
+	const bool tools_answer = for_tools != 0 && !notice.isEmpty();
+	statusCard->show_status(h, detail, cal, level, progress, countdown, tools_answer ? QString() : notice,
+				tools_answer ? 0 : notice_level);
 	statusCard->show();
+	tools->set_answer(tools_answer ? notice : QString(), notice_level);
 
 	// the buttons say what they are doing
 	const bool calibrating = id == 5; // x70::st_calibrating

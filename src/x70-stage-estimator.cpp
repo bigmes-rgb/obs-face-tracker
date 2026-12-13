@@ -129,6 +129,16 @@ bool head_history::at(double t, float &pan, float &tilt) const
 	return true;
 }
 
+bool head_history::known(double t_from, double t_to) const
+{
+	if (buf.empty() || t_from < buf.front().t - 0.5 || t_to > buf.back().t + GAP_S)
+		return false;
+	for (size_t i = 1; i < buf.size(); i++)
+		if (buf[i].t - buf[i - 1].t > GAP_S && buf[i - 1].t < t_to && buf[i].t > t_from)
+			return false;
+	return true;
+}
+
 // Least-squares slope of the angles over time (degrees per second); false with fewer than min_n points.
 template<class V> static bool lsq_slope(const V &pts, size_t min_n, float &slope)
 {

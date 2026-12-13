@@ -66,6 +66,8 @@ int main(int argc, char **argv)
 		const char *updating;
 		const char *bottom, *button;
 		bool news, setup_open, recording;
+		const char *answer = ""; // the answer to Calibrate or Record, under those buttons
+		int answer_level = 0;
 	};
 	const char *upd = "Tracking build 125, the newest  \xc2\xb7  Head and box up to date (50)";
 	std::vector<state> states;
@@ -81,8 +83,8 @@ int main(int argc, char **argv)
 		s.jfw = 49;
 		s.lat = 50;
 		states.push_back({"3-update-ready", s, 0, "",
-				  "Head build 50 is ready  \xc2\xb7  Tracking build 125, the newest", "Update all", true,
-				  false, false});
+				  "Head build 50 is ready  \xc2\xb7  Tracking build 125, the newest", "Update all",
+				  true, false, false});
 		states.push_back({"4-updating", s, 0, "downloading build 50, 62%",
 				  "Head build 50 is ready  \xc2\xb7  Tracking build 125, the newest",
 				  "Updating the head...", true, false, false});
@@ -102,14 +104,24 @@ int main(int argc, char **argv)
 		states.push_back({"8-not-reachable", s, 0, "", "Tracking build 125, the newest", "Check for updates",
 				  false, false, false});
 	}
+	states.push_back(
+		{"9-calibrate-did-not-work", healthy(), 0, "", upd, "Check for updates", false, false, false,
+		 "Calibration did not work: the picture followed the head only loosely (fit 91.4%). Someone may "
+		 "have walked through the picture, or the camera was zoomed during the test. Try again with the "
+		 "stage still. Tracking keeps the calibration it had.",
+		 3});
+	states.push_back({"10-recording-saved", healthy(), 0, "", upd, "Check for updates", false, false, false,
+			  "Recording saved: x70-rec-20261213-135901 (.avi, .csv) in Videos\\X70 tracking recordings",
+			  1});
 	for (auto &st : states) {
 		QWidget dock;
 		// OBS's dark theme, roughly: the dock's background and its buttons
-		dock.setStyleSheet("QWidget#dock{background:#272a33} QPushButton{background:#3c404b;color:#e8ecf1;"
-				   "border:1px solid #4a4f5c;border-radius:4px;padding:4px}"
-				   "QPushButton:disabled{color:#6c7380;background:#2f333c;border-color:#3a3f4a}"
-				   "QComboBox{background:#3c404b;color:#e8ecf1;border:1px solid #4a4f5c;border-radius:4px;"
-				   "padding:3px 6px} QCheckBox{color:#e8ecf1}");
+		dock.setStyleSheet(
+			"QWidget#dock{background:#272a33} QPushButton{background:#3c404b;color:#e8ecf1;"
+			"border:1px solid #4a4f5c;border-radius:4px;padding:4px}"
+			"QPushButton:disabled{color:#6c7380;background:#2f333c;border-color:#3a3f4a}"
+			"QComboBox{background:#3c404b;color:#e8ecf1;border:1px solid #4a4f5c;border-radius:4px;"
+			"padding:3px 6px} QCheckBox{color:#e8ecf1}");
 		dock.setObjectName("dock");
 		auto *lay = new QVBoxLayout(&dock);
 		lay->setContentsMargins(6, 6, 6, 6); // as the dock
@@ -140,6 +152,7 @@ int main(int argc, char **argv)
 		tools->set_recording(st.recording);
 		if (st.recording)
 			tools->rec->setText(QString::fromUtf8("\xe2\x96\xa0 Stop recording 4:12"));
+		tools->set_answer(QString::fromUtf8(st.answer), st.answer_level);
 
 		x70::status xs;
 		xs.id = x70::st_following;

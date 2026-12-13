@@ -83,7 +83,8 @@ void framing_law::reset()
 	tilt_pinned = false;
 	out_conf = 0.0f;
 	lead_now = 0.0f;
-	pursue_left = pursue_v = 0.0f;
+	pursue_left = pursue_v = pursue_deg = 0.0f;
+	last_pace = 0.0f;
 	plan_last_u = 0.0f;
 	cmd_prev = 0.0f;
 	last_vpan = 0.0f;
@@ -129,16 +130,28 @@ law_output framing_law::step(const law_input &in, float dt)
 	if (!in.found) {
 		// Just lost while following him toward the edge of the picture: keep turning his way for a moment, he is most
 		// likely just beyond the edge. Otherwise hold still.
-		if (was_found && pm == pan_mode::follow && set.pursuit > 0.0f && std::fabs(last_err) > 0.25f * W &&
-		    sgn(last_err) == sgn(last_vpan) && std::fabs(last_vpan) > 0.05f * W) {
+		// Nobody steers this move, so it stays inside what was seen: he was walking that way (his pace over the last
+		// second, from his sightings), the camera goes on at that pace and not at the speed it was catching up
+		// with, and for PURSUE_W of the picture's width at most: about where he would be had he stopped just past
+		// the edge. Not when he is "lost" only because the head's reports stopped (the camera's angle is not known,
+		// so neither is his place: that spell is waited out). (At the catch-up speed for 2 s the camera went 10
+		// degrees past a man who had stopped at the edge of a picture 9 degrees wide, and stood on nothing for 13 s.)
+		const float pace = last_pace;
+		if (was_found && pm == pan_mode::follow && set.pursuit > 0.0f && !in.cam_unknown &&
+		    std::fabs(last_err) > 0.25f * W && sgn(last_err) == sgn(last_vpan) &&
+		    std::fabs(last_vpan) > 0.05f * W && sgn(pace) == sgn(last_vpan) &&
+		    std::fabs(pace) > PURSUE_PACE * bh) {
 			pm = pan_mode::pursue;
 			pursue_left = set.pursuit;
-			pursue_v = last_vpan;
+			pursue_v = sgn(last_vpan) * std::min(std::fabs(last_vpan), std::fabs(pace));
+			pursue_deg = PURSUE_W * W;
 		}
 		if (pm == pan_mode::pursue) {
 			pursue_left -= dt;
-			o.vpan = pursue_left > 0.0f ? pursue_v : 0.0f;
-			if (pursue_left <= 0.0f)
+			pursue_deg -= std::fabs(pursue_v) * dt;
+			const bool on = pursue_left > 0.0f && pursue_deg > 0.0f && !in.cam_unknown;
+			o.vpan = on ? pursue_v : 0.0f;
+			if (!on)
 				pm = pan_mode::rest;
 		} else {
 			pm = pan_mode::rest;
@@ -380,6 +393,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	cmd_prev = o.vpan;
 	last_err = e;
 	last_vpan = o.vpan;
+	last_pace = in.subj_vpan_pace;
 	was_found = true;
 	// Predictive feel: the rules above decide when the camera moves (they keep a sway, a box that jumps onto someone
 	// else, and the noise of slow detector looks from starting a move); the planner chooses how: the speed, and where

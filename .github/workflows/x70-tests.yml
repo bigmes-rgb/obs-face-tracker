@@ -149,6 +149,8 @@ jobs:
           ./test-x70-v2 sessions-release-walking release-walking
           # the head's reports stop for 1.5 s while he walks (Wi-Fi): never the wrong way, not held as reversed, not lost
           ./test-x70-v2 sessions-head-reports-stop head-reports-stop
+          # he walks one way, stands, walks back: the gears' play is taken up gently (the picture jolted at each start)
+          ./test-x70-v2 sessions-turn-round turn-round
           python3 tools/score_recording.py sessions/*.csv
       - name: Updating the tracking while it runs ("Update tracking now")
         run: |

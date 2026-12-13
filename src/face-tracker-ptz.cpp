@@ -8,6 +8,7 @@
 #include "texture-object.h"
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <map>
 #include <mutex>
 #include <string>
@@ -366,6 +367,11 @@ static void ftptz_update(void *data, obs_data_t *settings)
 		v.back_pan = (float)obs_data_get_double(settings, "x70_cal_back_pan");
 		v.back_tilt = (float)obs_data_get_double(settings, "x70_cal_back_tilt");
 		s->v2->apply(v, s->known_width, s->known_height);
+		// an axis someone said turns the right way ("Tilt is fine" on the dock), until it is flipped on the head
+		const long long fine = obs_data_get_int(settings, "x70_dir_fine");
+		for (int a = 0; a < 2; a++)
+			if (fine & (1LL << a))
+				s->v2->direction_fine(a, true);
 		// the phone page asks for a calibration by changing this number
 		const long long cal_request = obs_data_get_int(settings, "calibrate_request");
 		if (s->cal_request_seen >= 0 && cal_request != s->cal_request_seen)
@@ -477,14 +483,18 @@ struct x70_ui_state
 	double saved_at = -100.0; // when a calibration was last stored (the core's sign that it measured something)
 
 	bool about_who = false; // the notice answers LOCK or Release (the filter's window shows those in group 1)
+	// the notice answers Calibrate or Record: the dock shows it under those buttons, where the press was made
+	bool about_tools = false;
+	int cal_answers = -1; // the core's count of Calibrate answers when this calibration started (-1: not known)
 
-	void say(const std::string &text, int lvl, double now, double seconds, bool who = false)
+	void say(const std::string &text, int lvl, double now, double seconds, bool who = false, bool tools = false)
 	{
 		std::lock_guard<std::mutex> lk(m);
 		notice = text;
 		level = lvl;
 		until = now + seconds;
 		about_who = who;
+		about_tools = tools;
 	}
 	void clear()
 	{
@@ -498,6 +508,8 @@ struct x70_ui_state
 		cal_asked = now;
 		notice = "Calibrate: starting. The camera turns a few degrees and comes back (about 10 s).";
 		level = 2;
+		about_who = false;
+		about_tools = true;
 		until = now + 4.0;
 	}
 	// for the tick: when Calibrate was asked for (-1: not waiting)
@@ -511,13 +523,15 @@ struct x70_ui_state
 		std::lock_guard<std::mutex> lk(m);
 		cal_asked = -1.0;
 	}
-	bool get(double now, std::string &text, int &lvl, bool include_who = true)
+	bool get(double now, std::string &text, int &lvl, bool include_who = true, bool *tools = nullptr)
 	{
 		std::lock_guard<std::mutex> lk(m);
 		if (notice.empty() || now > until || (about_who && !include_who))
 			return false;
 		text = notice;
 		lvl = level;
+		if (tools)
+			*tools = about_tools;
 		return true;
 	}
 };
@@ -808,7 +822,7 @@ static void x70_request_calibration(struct face_tracker_ptz *s, const char *how)
 		 std::string("Calibrate pressed (") + how + ")" + (why.empty() ? "" : ": " + why));
 	if (!why.empty()) {
 		if (s->ui)
-			s->ui->say(why, why == "Already calibrating." ? 2 : 3, now, 12.0);
+			s->ui->say(why, why == "Already calibrating." ? 2 : 3, now, 12.0, false, true);
 		blog(LOG_WARNING, "X70 calibration: %s", why.c_str());
 		return;
 	}
@@ -842,20 +856,34 @@ static void x70_ui_tick(struct face_tracker_ptz *s, bool saved)
 			ui.say(why.empty()
 				       ? "Calibrate did not start. The OBS log says why (search it for \"X70 calibration\")."
 				       : why,
-			       3, now, 12.0);
+			       3, now, 12.0, false, true);
 		}
 	}
+	int answers = -1;
+	bool answer_ok = false;
+	std::string answer;
+	const bool have_answer = s->v2->calibration_answer(answers, answer_ok, answer);
+	if (ui.last_id != x70::st_calibrating && st.id == x70::st_calibrating)
+		ui.cal_answers = have_answer ? answers : -1;
 	if (ui.last_id == x70::st_calibrating && st.id != x70::st_calibrating) {
 		if (st.id == x70::st_driving || st.id == x70::st_blocked || st.id == x70::st_motors_off ||
 		    st.id == x70::st_preset)
 			ui.say("Calibration stopped: the head was taken over (joystick, blocked, motors off or a preset).",
-			       3, now, 12.0);
+			       3, now, 12.0, false, true);
 		else if (now - ui.saved_at < 1.5)
-			ui.say("Calibration done. " + c, 1, now, 15.0);
-		else
-			ui.say("Calibration finished without a usable measurement (the picture or the head moved). Keep him "
-			       "still in the picture and press again. The OBS log has the details (search \"X70 calibration\").",
-			       3, now, 15.0);
+			ui.say("Calibration done. " + c, 1, now, 15.0, false, true);
+		else if (have_answer && ui.cal_answers >= 0 && answers != ui.cal_answers && !answer_ok &&
+			 !answer.empty()) {
+			// the measurement's own reason (before: only in the OBS log, and the dock said something general)
+			if (answer.size() > 1 && isupper((unsigned char)answer[0]) && islower((unsigned char)answer[1]))
+				answer[0] = (char)tolower((unsigned char)answer[0]);
+			ui.say("Calibration did not work: " + answer + " Tracking keeps the calibration it had.", 3,
+			       now, 20.0, false, true);
+		} else
+			ui.say("Calibration finished without a usable measurement (the picture or the head moved). Keep the "
+			       "picture still (nobody walking through it) and press again. The OBS log has the details (search "
+			       "\"X70 calibration\").",
+			       3, now, 15.0, false, true);
 	}
 	ui.last_id = (int)st.id;
 }
@@ -897,7 +925,8 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 		ph,
 		"void get_x70_status(out string headline, out string detail, out string calibration, "
 		"out int level, out int id, out int progress, out int countdown, out int dir, out string notice, "
-		"out int notice_level, out int recording_left, out string head_address, out int reversed)",
+		"out int notice_level, out int recording_left, out string head_address, out int reversed, "
+		"out int notice_tools)",
 		cb_get_x70_status, s);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
@@ -2832,7 +2861,7 @@ static void x70_record_saved(struct face_tracker_ptz *s, const std::string &base
 		if (ch == '/')
 			ch = '\\';
 #endif
-	s->ui->say("Recording saved: " + name + " (.avi, .csv) in " + where, 1, x70_now(), 30.0);
+	s->ui->say("Recording saved: " + name + " (.avi, .csv) in " + where, 1, x70_now(), 30.0, false, true);
 }
 
 static void x70_record_toggle(struct face_tracker_ptz *s)
@@ -2875,7 +2904,7 @@ static void x70_record_toggle(struct face_tracker_ptz *s)
 	if (s->ui)
 		s->ui->say("Could not start the recording: no folder to write to in Videos, Documents or your user "
 			   "folder.",
-			   3, x70_now(), 15.0);
+			   3, x70_now(), 15.0, false, true);
 }
 
 static inline void send_ptz_cmd_immediate(struct face_tracker_ptz *s)
@@ -3509,13 +3538,16 @@ static void cb_get_x70_status(void *data, calldata_t *cd)
 	std::string said;
 	int lvl = 0;
 	const double now = x70_now();
-	if (s->ui && s->ui->get(now, said, lvl)) {
+	bool tools = false;
+	if (s->ui && s->ui->get(now, said, lvl, true, &tools)) {
 		calldata_set_string(cd, "notice", said.c_str());
 		calldata_set_int(cd, "notice_level", lvl);
 	} else {
 		calldata_set_string(cd, "notice", "");
 		calldata_set_int(cd, "notice_level", 0);
 	}
+	// 1: the notice answers Calibrate or Record (the dock shows it under those buttons, not on its status card)
+	calldata_set_int(cd, "notice_tools", tools ? 1 : 0);
 	const flight_recorder &rec = s->ftm->rec;
 	calldata_set_int(cd, "recording_left", rec.on() ? (long long)std::max(0.0, 300.0 - rec.elapsed(now)) : -1);
 	// For the head's line in the dock and the X70 Head window: where the head's own web interface is (the camera
@@ -3587,6 +3619,26 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "record", &record);
 	if (record)
 		x70_record_toggle(s);
+
+	// the dock's reversed-direction row: "Tilt is fine" (the warning was wrong), or the axis was flipped on the head
+	static const char *fine_keys[2] = {"pan_fine", "tilt_fine"}, *flip_keys[2] = {"pan_flipped", "tilt_flipped"};
+	for (int a = 0; a < 2; a++) {
+		bool fine = false, flipped = false;
+		calldata_get_bool(cd, fine_keys[a], &fine);
+		calldata_get_bool(cd, flip_keys[a], &flipped);
+		if (!fine && !flipped)
+			continue;
+		obs_data_t *set = obs_source_get_settings(s->context);
+		long long bits = obs_data_get_int(set, "x70_dir_fine");
+		bits = fine ? (bits | (1LL << a)) : (bits & ~(1LL << a));
+		obs_data_set_int(set, "x70_dir_fine", bits);
+		obs_data_release(set);
+		if (fine) {
+			s->v2->direction_fine(a, false);
+			x70_note(s, x70::by_person, a ? "tilt-fine" : "pan-fine",
+				 std::string(a ? "Tilt" : "Pan") + " is fine (dock): the reversed warning was wrong");
+		}
+	}
 }
 
 static void emit_state_changed(struct face_tracker_ptz *s)

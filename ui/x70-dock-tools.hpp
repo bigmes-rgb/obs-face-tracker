@@ -91,6 +91,15 @@ public:
 		t->addWidget(rec, 1);
 		t->addWidget(setup, 0);
 		v->addWidget(toolsRow);
+		// the answer to Calibrate or Record, right under them for a few seconds: a quiet line, its colour the
+		// answer's (worked, wait, did not work)
+		answer = new QLabel(this);
+		answer->setWordWrap(true);
+		answer->setTextFormat(Qt::PlainText);
+		answer->setContentsMargins(2, 0, 2, 0);
+		small(answer, 0.88);
+		answer->hide();
+		v->addWidget(answer);
 		QObject::connect(setup, &QPushButton::clicked, [this]() {
 			open_ = !open_;
 			layout_now();
@@ -162,6 +171,23 @@ public:
 		if (updateButton->styleSheet() != st)
 			updateButton->setStyleSheet(st);
 	}
+	// the answer to Calibrate or Record (empty: none); level 1 worked, 2 wait, 3 did not work
+	void set_answer(const QString &text, int level)
+	{
+		if (text.isEmpty()) {
+			if (answer->isVisible() || !answer->text().isEmpty()) {
+				answer->clear();
+				answer->hide();
+			}
+			return;
+		}
+		const QString st = QString("color:%1").arg(level == 1 ? "#8fd19e" : level == 3 ? "#f19a92" : "#e6c27a");
+		if (answer->styleSheet() != st)
+			answer->setStyleSheet(st);
+		if (answer->text() != text)
+			answer->setText(text);
+		answer->setVisible(x70_);
+	}
 	void set_recording(bool on)
 	{
 		const QString st = on ? "QPushButton{background:#7a1f18;color:#ffffff;border:1px solid #ff7a70;"
@@ -180,6 +206,7 @@ public:
 
 private:
 	QWidget *toolsRow, *panel, *footer;
+	QLabel *answer;
 	bool open_ = false, x70_ = false, news_ = false;
 
 	template<class W> static W *small(W *w, double k = 0.92)
@@ -195,6 +222,7 @@ private:
 	{
 		const bool open = setup_open();
 		toolsRow->setVisible(x70_);
+		answer->setVisible(x70_ && !answer->text().isEmpty());
 		setup->setText(QString::fromUtf8(open ? "Setup \xe2\x96\xb4" : "Setup \xe2\x96\xbe")); // up / down
 		panel->setVisible(open);
 		footer->setVisible(x70_ && (news_ || open));

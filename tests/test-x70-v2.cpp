@@ -320,6 +320,15 @@ static int tilt_reversed_test(const std::string &dir)
 	check(vtilt_while_held == 0.0f, "no tilt asked for while it is reversed (deg/s)", vtilt_while_held, "0");
 	check(freed_at > fix_at && freed_at < 26.0, "tilt free again after the fix (s)", freed_at, "20 - 26");
 	check(!v2.pan_reversed, "pan is not called reversed", v2.pan_reversed, "0");
+	// "Tilt is fine" on the dock (13 Dec 2026: a close shot of a gesturing preacher called a right tilt reversed)
+	v2.tilt_reversed = true;
+	v2.law.set.pan_only = true;
+	v2.direction_fine(1, true);
+	check(!v2.tilt_reversed && !v2.law.set.pan_only,
+	      "\"Tilt is fine\": the warning goes and tilt is followed again", v2.tilt_reversed, "0");
+	check(v2.direction_needs(1) == 4 && v2.direction_needs(0) == 2,
+	      "...and calling it reversed again takes four wrong-way stretches", v2.direction_needs(1), "4");
+	check(logged("tilt turns the right way, says the operator"), "the OBS log says who said so", 1, "1");
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }
@@ -582,7 +591,9 @@ static float walk_right(double t, double t0, double t1, float v)
 {
 	const double R = 0.5, a = t0 - 0.5 * R, b = t1 - 0.5 * R;
 	auto ramp_int = [R](double u) {
-		return u <= 0 ? 0.0 : u >= R ? u - 0.5 * R : 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
+		return u <= 0   ? 0.0
+		       : u >= R ? u - 0.5 * R
+				: 0.5 * u - 0.5 * R / 3.14159265 * std::sin(3.14159265 * u / R);
 	};
 	return 0.5f + v * (float)(ramp_int(t - a) - ramp_int(t - b));
 }
@@ -673,12 +684,98 @@ static int head_reports_stop_test(const std::string &dir)
 		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
 		      std::fabs(subj - phys), "< 1.6");
 	}
+	// 13 Dec 2026, 14:28: the reports stopped for 1.0-1.3 s nine times in five minutes. Twice the camera was turning
+	// after him at 3 degrees a second: it rolled on 4-5 degrees, past him (he had stopped), and when the reports came
+	// back it swung back at 8 degrees a second. Pictures from the spell had been placed with the camera's angle drawn
+	// in a straight line across it, wherever it really was.
+	printf("== the reports stop for 1.3 s while the camera follows him; he stops during the spell\n");
+	for (int k = 0; k < 4; k++) {
+		const int cmds_lost = k & 1;
+		const bool brisk = k >=
+				   2; // 3.6 degrees a second, stopping 0.2 s into the spell (the camera is trailing)
+		const float v = brisk ? -3.6f : -2.6f;
+		const double stop = brisk ? 11.4 : 11.6;
+		printf("  -- %s, %s\n", brisk ? "a brisk walk" : "an easy walk",
+		       cmds_lost ? "reports and commands lost" : "reports lost, commands get through");
+		one_person_rig r(dir, 9.0f);
+		r.head.quiet_from = 11.2;
+		r.head.quiet_to = 12.5;
+		r.head.quiet_cmds = cmds_lost != 0;
+		float past = 0.0f, back = 0.0f, prev = 0.0f, vback = 0.0f;
+		float subj = 0.5f, phys = 0.0f;
+		for (double t = 0.0; t < 22.0; t += 0.001) {
+			subj = walk_right(t, 10.0, stop, v); // 4-5 degrees to the left
+			phys = r.head.cam_p;
+			r.step(t, phys, subj, true);
+			if (t > stop) {
+				past = std::max(past, subj - phys);   // turned on to the left of him
+				back += std::max(0.0f, phys - prev);  // turning back to the right
+				vback = std::max(vback, r.head.sp.v); // how fast
+			}
+			prev = phys;
+		}
+		r.finish();
+		check(past < 2.25f, "ran past him (deg; a quarter of the picture: he stays in the shot)", past,
+		      "< 2.25");
+		check(vback < 3.0f, "...and turned back at (deg/s)", vback, "< 3");
+		// (inside the comfort box the camera rests, as it should: the same limit as the first test's)
+		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
+		      std::fabs(subj - phys), "< 1.6");
+		printf("  (turned back %.2f deg in all)\n", back);
+	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }
 #endif
 
 #ifndef X70_VIA_BRAIN
+// He walks one way, stands, and walks back: the motor has to take up the gears' play before the lens turns. Taken up
+// at the move's own speed, the picture went from still to that speed in one frame (13 Dec 2026, a close shot: still
+// for 0.45 s, then 2.2-2.7 degrees a second at once; "it shakes when it first pans"). The play is taken up slowly,
+// and the move starts from there.
+static int turn_round_test(const std::string &dir)
+{
+	printf("== he walks right, stands, walks back left: the picture starts to move gently after the turn-round\n");
+	for (int k = 0; k < 2; k++) {
+		const float hfov = k ? 13.0f : 9.0f;
+		printf("  -- a picture %.0f degrees wide\n", hfov);
+		one_person_rig r(dir, hfov);
+		float subj = 0.5f, prev = 0.0f, v_first[2] = {0.0f, 0.0f}, worst = 0.0f;
+		double moved_t[2] = {-1.0, -1.0};
+		for (double t = 0.0; t < 26.0; t += 0.001) {
+			subj = walk_right(t, 10.0, 12.5, 2.4f) + (walk_right(t, 16.0, 18.5, -2.4f) - 0.5f);
+			const float phys = r.head.cam_p;
+			r.step(t, phys, subj, true);
+			// the lens's speed over the first 30 ms it moves, at the start of each walk (the second after a turn-round)
+			for (int w = 0; w < 2; w++) {
+				const double t0 = w ? 16.0 : 10.0;
+				if (t > t0 && t < t0 + 2.0 && moved_t[w] < 0.0 &&
+				    std::fabs(r.head.cam_p - prev) > 1e-6f)
+					moved_t[w] = t;
+				if (moved_t[w] >= 0.0 && t <= moved_t[w] + 0.03)
+					v_first[w] = std::max(v_first[w], std::fabs(r.head.cam_p - prev) / 0.001f);
+			}
+			if (t > 10.0)
+				worst = std::max(worst, std::fabs(subj - phys));
+			prev = r.head.cam_p;
+		}
+		r.finish();
+		printf("  (first walk: the lens starts at %.2f deg/s)\n", v_first[0]);
+		// (this head's play is 0.30 degrees, three times the X70's; with the X70's the lens starts at 0.95-1.05, from
+		// 1.4-1.7. A slower take-up starts gentler still, but keeps a brisk walk waiting: the camera then ran 1.75
+		// degrees past him in the head-reports-stop session.)
+		check(v_first[1] < 1.5f, "after the turn-round the lens starts at (deg/s; it was 2.1-2.4)", v_first[1],
+		      "< 1.5");
+		check(moved_t[1] > 16.0 && moved_t[1] < 17.0, "...within a second of his first step (s)",
+		      (float)(moved_t[1] - 16.0), "< 1");
+		check(worst < 0.3f * hfov, "he stays in the shot (deg off at worst)", worst, "< 30 % of the width");
+		check(std::fabs(subj - r.head.cam_p) < 0.12f * hfov, "framed at the end (deg off)",
+		      std::fabs(subj - r.head.cam_p), "< 12 % of the width");
+	}
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
 // The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
 // blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
 // 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
@@ -758,6 +855,8 @@ int main(int argc, char **argv)
 		return release_walking_test(dir);
 	if (argc > 2 && strcmp(argv[2], "head-reports-stop") == 0)
 		return head_reports_stop_test(dir);
+	if (argc > 2 && strcmp(argv[2], "turn-round") == 0)
+		return turn_round_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

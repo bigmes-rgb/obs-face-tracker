@@ -53,6 +53,10 @@ struct x70v2_state
 	std::atomic<bool> solving{false}, solved{false};
 	bool solving_auto = false;
 	x70::calib_result result;
+	// the answer to the last Calibrate press (the button's measurement, not the automatic tries), for the dock
+	int button_answers = 0;
+	bool button_ok = false;
+	std::string button_message;
 	std::string session_dir; // where the session log goes (set by the filter)
 
 	// what happened on the last tick (flight recorder, session log, the filter's status line)
@@ -67,6 +71,9 @@ struct x70v2_state
 	} out;
 	std::string status_text() const;      // one line for the filter's window
 	std::string calibration_text() const; // the calibration in use, for the text under the button
+	// someone says this axis (0 pan, 1 tilt) turns the right way: the warning goes, and the check asks for more
+	void direction_fine(int axis, bool said_now);
+	int direction_needs(int axis) const { return dir_need[axis & 1]; } // wrong-way stretches that call it reversed
 	// What the tracking is doing now, in plain English (any thread: the dock asks from the UI thread).
 	void get_status(x70::status &st, std::string &headline, std::string &detail, std::string &calibration) const;
 
@@ -156,6 +163,12 @@ private:
 	float blind_k = 1.0f;
 	static constexpr double BLIND_AFTER_S = 0.3;
 	static constexpr float BLIND_EASE_S = 0.3f;
+	// taking up the gears' play after a turn-round (tick_drive): the speed the motor crosses it at, as a share of the
+	// picture's width a second (at least so many degrees a second, and fast enough to cross it in PLAY_MAX_S); only
+	// a play worth it, until this little is left
+	static constexpr float PLAY_CREEP_W = 0.05f, PLAY_CREEP_MIN = 0.3f, PLAY_MAX_S = 0.35f;
+	static constexpr float PLAY_MIN = 0.04f, PLAY_LEFT = 0.01f;
+	static constexpr float PLAY_SHARE = 0.45f; // ... and at least this share of the speed asked for
 
 	// decisions, for the log
 	int last_pmode = -1, last_tmode = -1, last_held = -1, last_on_air = -1;
@@ -238,5 +251,8 @@ private:
 	double dir_check_t = 0.0;
 	float dir_last_ratio[2] = {0, 0};  // the last answer of each axis (1 right, -1 reversed, 0 none)
 	double dir_ev_t[2] = {-1e9, -1e9}; // when each axis last gave an answer
+	// wrong-way stretches that make an axis reversed: 2, or 4 once someone said it turns the right way ("Tilt is
+	// fine" on the dock: a close shot can make the picture look as if it slid the wrong way)
+	int dir_need[2] = {2, 2};
 	void check_directions(double now);
 };

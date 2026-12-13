@@ -49,6 +49,10 @@ public:
 	bool empty() const { return buf.empty(); }
 	// Angles at time t (interpolated; extrapolated by at most 0.25 s past the newest sample with its speed).
 	bool at(double t, float &pan, float &tilt) const;
+	// The angle was reported all the way from t_from to t_to: no spell without reports (GAP_S and more between two of
+	// them) in between.
+	bool known(double t_from, double t_to) const;
+	static constexpr double GAP_S = 0.25;
 	bool latest(sample &s) const;
 
 private:

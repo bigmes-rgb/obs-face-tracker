@@ -14,6 +14,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -352,6 +353,29 @@ int main(int argc, char **argv)
 				 base + "/x70/v1/enrol?dev=AUTO-PC'")
 				     .c_str());
 		CHECK(asked == 202 || asked == 429, "a second key under that name was accepted too (%d)", asked);
+
+		// whoever reads asks the same way, and is accepted by hand only
+		const std::string rk2 = "a-readers-own-key-0123456789abcdef";
+		const std::string RH = " -H 'Authorization: Bearer " + rk2 + "' ";
+		auto get = [&](const std::string &h) {
+			return atoi(run("curl -s -o /dev/null -w '%{http_code}' --max-time 5" + h + "'" + base +
+					"/x70/v1/list?dev=OBS-PC'")
+					    .c_str());
+		};
+		std::this_thread::sleep_for(std::chrono::milliseconds(2100)); // (strangers are held to one ask in 2 s)
+		const std::string ans = run("curl -s --max-time 5 -d '' -X POST" + RH + "'" + base +
+					    "/x70/v1/enrol?dev=AUTO-PC&role=read'");
+		const size_t q = ans.find("\"code\": \"");
+		const std::string rc = q == std::string::npos ? "" : ans.substr(q + 9, 6);
+		CHECK(ans.find("\"accepted\": false") != std::string::npos && rc.size() == 6,
+		      "a reader was accepted by itself: %s", ans.c_str());
+		CHECK(get(RH) == 401, "a reader read before it was accepted");
+		CHECK(system((cli + "--accept read.AUTO-PC " + rc + " >/dev/null").c_str()) == 0 && get(RH) == 200,
+		      "an accepted reader cannot read");
+		CHECK(post(rk2, "AUTO-PC") == 401, "a reader's key wrote");
+		CHECK(get(" -H 'Authorization: Bearer " + a2.get().key + "' ") == 401, "a PC's key read");
+		CHECK(system((cli + "--forget read.AUTO-PC >/dev/null").c_str()) == 0 && get(RH) == 401,
+		      "a forgotten reader still reads");
 		s.key = key;
 		s.url = "http://example.org";
 		e.set(s);

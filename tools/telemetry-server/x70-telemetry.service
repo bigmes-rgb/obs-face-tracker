@@ -9,8 +9,7 @@ After=network.target
 [Service]
 DynamicUser=yes
 StateDirectory=x70-telemetry
-LoadCredential=read_key:/etc/x70/read_key
-ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --read-key-file %d/read_key --port 8091 --quota-mb 1500 --auto-accept OBS-PC
+ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --port 8091 --quota-mb 1500 --auto-accept OBS-PC
 Restart=on-failure
 RestartSec=5
 

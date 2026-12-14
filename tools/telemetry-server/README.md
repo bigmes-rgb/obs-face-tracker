@@ -11,14 +11,13 @@ of the way of whatever else the machine does.
 
 ## Install (about five minutes, as root)
 
-Nothing goes into any website's folder.
+Nothing goes into any website's folder, and there is no key to make or keep.
 
 ```sh
 install -d /opt/x70-telemetry
 install -m 644 x70_telemetry.py /opt/x70-telemetry/
-install -d -m 700 /etc/x70
-( umask 077; head -c 32 /dev/urandom | base64 | tr -d '+/=\n' > /etc/x70/read_key )
-install -m 644 x70-telemetry.service /etc/systemd/system/
+sed 's/--auto-accept OBS-PC/--auto-accept <the OBS PC'"'"'s computer name>/' x70-telemetry.service \
+    > /etc/systemd/system/x70-telemetry.service
 systemctl daemon-reload
 systemctl enable --now x70-telemetry
 curl -s http://127.0.0.1:8091/x70/v1/health        # ok
@@ -32,30 +31,25 @@ caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 curl -s https://<your host>/x70/v1/health           # ok
 ```
 
-## Accepting the OBS PC (nobody types a key)
+## Who may write and who may read (nobody types a key)
 
-On the OBS PC: X70 Head window, System, "Logs to your server", and the switch on (the address `https://<your
-host>` is already there when the plugin's release was built with it). The PC makes a key of its own and asks to
-be accepted.
+**The OBS PC.** In OBS: X70 Head window, System, "Logs to your server", the switch on (the address is already
+there when the plugin's release was built with it). The PC makes a key of its own and asks to be accepted. Because
+its computer name is in the service file (`--auto-accept`), the first key that asks under that name is accepted by
+itself. A second key under the same name is not.
 
-The easy way: put the OBS PC's computer name in the service file (`--auto-accept <name>`) before it first asks.
-The first key that asks under that name is accepted by itself, and nothing else is needed. A second key under the
-same name is not.
-
-By hand instead: the PC's card shows a six-character code. Here:
+**Anyone who reads** makes a key too and asks with `&role=read`; a reader is only ever accepted by hand, by the
+six-character code the asker reports:
 
 ```sh
 X="python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry"
 $X --pending                      # who is asking, and their codes
-$X --accept <device> <code>       # the code must be the one the PC shows
-$X --forget <device>              # that PC may no longer write
+$X --accept read.<name> <code>    # a reader; a PC that was not named beforehand: --accept <device> <code>
+$X --forget <name>                # may no longer write (a PC) or read (read.<name>)
 ```
 
-Within half a minute the PC starts sending. The server keeps only the SHA-256 of the PC's key, and a key writes
-under its own device name only. A PC that asks and is not accepted within a day is dropped; eight may wait at most.
-
-`/etc/x70/read_key` is for whoever reads the logs. It cannot write. Keep it out of chats, repositories and
-command lines. To change it, write a new line into the file and `systemctl restart x70-telemetry`.
+The server keeps only the SHA-256 of each key. A PC's key writes under its own name and reads nothing; a reader's
+key writes nothing. Whoever asks and is not accepted within a day is dropped; eight may wait at most.
 
 ## Reading
 
@@ -65,7 +59,9 @@ curl -s -H @hdr "https://<your host>/x70/v1/file?dev=OBS-PC&name=<file>&from=<by
 curl -s -H @hdr "https://<your host>/x70/v1/events?dev=OBS-PC&from=0"
 ```
 
-`hdr` is a file with the one line `Authorization: Bearer <read key>`. An answer carries 8 MiB at most; the
+`hdr` is a file with the one line `Authorization: Bearer <the reader's own key>`. To become a reader: make a key
+of 24 characters or more, `curl -s -d '' -X POST -H @hdr "https://<your host>/x70/v1/enrol?dev=<name>&role=read"`,
+and give the code in the answer to whoever runs the server. An answer carries 8 MiB at most; the
 `X-Size` header is the file's whole size, so ask again from where the last answer ended.
 
 On the machine itself the files are in `/var/lib/x70-telemetry/<device>/`. Each event (a service began or ended, a
@@ -79,7 +75,7 @@ the owner's server only.
 
 ```sh
 systemctl disable --now x70-telemetry
-rm -r /etc/systemd/system/x70-telemetry.service /opt/x70-telemetry /etc/x70 /var/lib/private/x70-telemetry
+rm -r /etc/systemd/system/x70-telemetry.service /opt/x70-telemetry /var/lib/private/x70-telemetry
 ```
 
 and take its site block out of the Caddyfile.

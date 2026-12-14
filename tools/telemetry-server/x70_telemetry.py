@@ -15,17 +15,16 @@ of the way of everything else on the machine: one request at a time, small reque
   GET  /x70/v1/events?dev=<device>&from=<n>               read key    the events file from offset n
   GET  /x70/v1/health                                     no key      "ok"
 
-Writing: each PC makes its own key and asks to be accepted (enrol). Nothing is typed anywhere: the PC shows a short
-code, and whoever runs this machine accepts it:
-      x70_telemetry.py --dir <dir> --pending            who is asking, and their codes
-      x70_telemetry.py --dir <dir> --accept <device> <code>
-      x70_telemetry.py --dir <dir> --forget <device>
-Or name the PC beforehand (--auto-accept <device>): the first key that asks under that name is accepted by itself.
-Only the key's SHA-256 is kept here. (--write-key-file adds one key that may write as any device; not needed.)
-Reading: one key in a file (--read-key-file), 24 characters or more. Keys go as "Authorization: Bearer <key>",
-never on a command line, never in a repository.
+Nobody types a key. Each PC makes its own and asks to be accepted (enrol); whoever wants to read does the same with
+&role=read. The asker shows a short code, and whoever runs this machine accepts it:
+      x70_telemetry.py --dir <dir> --pending                 who is asking, and their codes
+      x70_telemetry.py --dir <dir> --accept <name> <code>    a PC "OBS-PC", a reader "read.<name>"
+      x70_telemetry.py --dir <dir> --forget <name>
+Or name a PC beforehand (--auto-accept <device>): the first key that asks under that name is accepted by itself
+(writing only; a reader is always accepted by hand). Only the SHA-256 of a key is kept here. A PC's key writes
+under its own name and reads nothing; a reader's key writes nothing. Keys go as "Authorization: Bearer <key>".
 
-Run:  x70_telemetry.py --dir /var/lib/x70-telemetry --read-key-file /etc/x70/read_key
+Run:  x70_telemetry.py --dir /var/lib/x70-telemetry --auto-accept <the OBS PC's name>
 """
 
 import argparse
@@ -60,20 +59,37 @@ class Store:
         os.makedirs(self.root, exist_ok=True)
 
     # ---- which PCs may write: <root>/_devices/<device> holds the SHA-256 of the key that PC made for itself
-    def paired(self, dev, key):
-        if not DEV_RE.match(dev or "") or not key:
+    def home(self, who):
+        """Where the accepted key of a PC ("OBS-PC") or of a reader ("read.<name>") is kept; None: not a name."""
+        kind, name = ("_readers", who[5:]) if (who or "").startswith("read.") else ("_devices", who or "")
+        return os.path.join(self.root, kind, name) if DEV_RE.match(name) else None
+
+    def paired(self, who, key):
+        p = self.home(who)
+        if not p or not key:
             return False
         try:
-            with open(os.path.join(self.root, "_devices", dev), "r", encoding="ascii") as f:
+            with open(p, "r", encoding="ascii") as f:
                 want = f.read().strip()
         except (OSError, UnicodeDecodeError):
             return False
         return hmac.compare_digest(want.encode(), hashlib.sha256(key).hexdigest().encode())
 
+    def reader(self, key):
+        """This key belongs to a reader that was accepted."""
+        rd = os.path.join(self.root, "_readers")
+        try:
+            names = os.listdir(rd)
+        except OSError:
+            return False
+        return any(self.paired("read." + n, key) for n in names)
+
     def enrol(self, dev, key):
         """A PC asks to be accepted. Returns (True accepted / False waiting / None not now, its code)."""
         h = hashlib.sha256(key).hexdigest()
         code = h[:6].upper()
+        if not self.home(dev):
+            return None, code
         if self.paired(dev, key):
             return True, code
         pd = os.path.join(self.root, "_pending")
@@ -86,11 +102,10 @@ class Store:
                         return False, code  # still waiting
             except (OSError, UnicodeDecodeError):
                 pass
-            dd = os.path.join(self.root, "_devices")
-            if dev in self.auto_accept and not os.path.exists(os.path.join(dd, dev)):
+            if dev in self.auto_accept and not os.path.exists(self.home(dev)):
                 # the owner named this PC beforehand: the first key that asks under its name is the PC's
-                os.makedirs(dd, exist_ok=True)
-                with open(os.path.join(dd, dev), "w", encoding="ascii") as f:
+                os.makedirs(os.path.dirname(self.home(dev)), exist_ok=True)
+                with open(self.home(dev), "w", encoding="ascii") as f:
                     f.write(h + "\n")
                 return True, code
             now = time.time()
@@ -125,18 +140,18 @@ class Store:
 
     def accept(self, dev, code):
         for n, h, _ in self.pending():
-            if n == dev:
+            if n == dev and self.home(dev):
                 if h[:6].upper() != (code or "").strip().upper():
                     return "the code of %s is not %s" % (dev, code)
-                dd = os.path.join(self.root, "_devices")
+                dd = os.path.dirname(self.home(dev))
                 os.makedirs(dd, exist_ok=True)
-                with open(os.path.join(dd, dev), "w", encoding="ascii") as f:
+                with open(self.home(dev), "w", encoding="ascii") as f:
                     f.write(h + "\n")
-                os.chmod(os.path.join(dd, dev), 0o644)
+                os.chmod(self.home(dev), 0o644)
                 os.chmod(dd, 0o755)
                 os.unlink(os.path.join(self.root, "_pending", dev))
                 return None
-        return "no PC named %s is asking" % dev
+        return "nobody named %s is asking" % dev
 
     def path(self, dev, name):
         if not DEV_RE.match(dev or "") or not NAME_RE.match(name or "") or ".." in name or name.endswith("."):
@@ -281,7 +296,7 @@ def make_handler(store, write_key, read_key_):
                 return self.answer(200, b"ok\n", "text/plain")
             if path not in ("/x70/v1/list", "/x70/v1/file", "/x70/v1/events"):
                 return self.answer(404, {"error": "no such page"})
-            if not self.allowed(read_key_):
+            if not self.allowed(read_key_) and not store.reader(self.bearer()):
                 return self.answer(401, {"error": "key"})
             if path == "/x70/v1/list":
                 files = store.list(q.get("dev"))
@@ -315,7 +330,7 @@ def make_handler(store, write_key, read_key_):
                 key, dev = self.bearer(), q.get("dev") or ""
                 if not DEV_RE.match(dev) or not 24 <= len(key) <= 200:
                     return self.answer(400, {"error": "dev or key"})
-                ok, code = store.enrol(dev, key)
+                ok, code = store.enrol("read." + dev if q.get("role") == "read" else dev, key)
                 return self.answer(429 if ok is None else 200 if ok else 202, {"accepted": bool(ok), "code": code})
             if not self.may_write(q.get("dev")):
                 self.close_connection = True
@@ -346,7 +361,7 @@ def main():
     ap = argparse.ArgumentParser(description="The X70 tracker's log receiver")
     ap.add_argument("--dir", required=True, help="where the files go")
     ap.add_argument("--write-key-file", help="optional: one key that may write as any device")
-    ap.add_argument("--read-key-file")
+    ap.add_argument("--read-key-file", help="optional: one key that may read")
     ap.add_argument("--auto-accept", action="append", default=[], metavar="DEVICE",
                     help="accept the first PC that asks under this name by itself (may be given more than once)")
     ap.add_argument("--pending", action="store_true", help="list the PCs asking to be accepted, then exit")
@@ -371,19 +386,18 @@ def main():
         sys.exit(err) if err else print("accepted %s: it may send its logs now" % a.accept[0])
         return
     if a.forget:
-        if not DEV_RE.match(a.forget):
-            sys.exit("not a device name")
-        for d in ("_devices", "_pending"):
+        if not store.home(a.forget):
+            sys.exit("not a name")
+        for p in (store.home(a.forget), os.path.join(store.root, "_pending", a.forget)):
             try:
-                os.unlink(os.path.join(store.root, d, a.forget))
+                os.unlink(p)
             except OSError:
                 pass
         print("forgot %s (its files stay)" % a.forget)
         return
-    if not a.read_key_file:
-        sys.exit("--read-key-file is needed to run the receiver")
     wk = read_key(a.write_key_file) if a.write_key_file else b""
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(store, wk, read_key(a.read_key_file)))
+    rk = read_key(a.read_key_file) if a.read_key_file else b""
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(store, wk, rk))
     srv.daemon_threads = True
     print("x70 telemetry: listening on 127.0.0.1:%d, files in %s" % (a.port, store.root), flush=True)
     try:

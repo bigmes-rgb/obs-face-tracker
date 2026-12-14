@@ -89,6 +89,16 @@ jobs:
           ./test-x70-link $pp lag-reconnect; rc=$?
           kill $HP $PP || true
           [ $rc -eq 0 ] || exit $rc
+          # held-reply: replies stop for 1.2, 1.2, 2.2 and 0.4 s and then come all at once (a packet from the head lost
+          # and sent again) while the head turns: every report under the time the head measured it, speeds keep
+          # reaching the head, the head's path through the spells known afterwards
+          port=$((5700 + RANDOM % 150)); pp=$((port + 200))
+          python3 tests/pretend-head.py --port $port --log head-held.log & HP=$!
+          python3 tests/lag-proxy.py $pp $port --hold 3,6,9,12.5:1200,1200,2200,400 & PP=$!
+          sleep 0.7
+          ./test-x70-link $pp held-reply; rc=$?
+          kill $HP $PP || true
+          [ $rc -eq 0 ] || exit $rc
           # the last older-law speed the head received was a stop
           grep ' fine ' head-legacy-stop.log | tail -1 | grep -q ' fine 0.00 0.00$' || { echo "the last speed was not a stop"; exit 1; }
           echo "the last older-law speed the head received was a stop"

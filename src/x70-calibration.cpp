@@ -62,6 +62,9 @@ void camera_calibrator::add_picture(double t_arrival, float dx, float dy, float 
 	pics.push_back({t_arrival, dx, dy, conf});
 }
 
+// reports further apart than this do not say how the head moved between them (as x70::head_history's GAP_S)
+static const double REPORT_GAP_S = 0.25;
+
 // angle at time t, linearly interpolated (held at the ends)
 static bool interp(const std::vector<double> &t, const std::vector<float> &v, double at, float &out)
 {
@@ -241,6 +244,18 @@ calib_result camera_calibrator::solve() const
 	for (size_t i = 0; i < pics.size(); i++)
 		if (pt[i] - 0.40 < ht.front() || pt[i] > ht.back())
 			use[i] = 0;
+	// Nor pictures from a spell without reports (Wi-Fi: 37 spells of 1-2.4 s in 20 minutes on 13 Dec 2026): the angle
+	// there would be a straight line from the report before to the one after, whatever the head did. With one such
+	// spell in its 12 s the automatic calibration still found a fit of 99 % and gave the X70's 0.10 degrees of gear
+	// play as 0.00 to 0.19 (at the church: 0.13, 0.05, 0.10, 0.04 in four recordings), the picture up to 5 % too
+	// wide, the delay up to 0.03 s out. A picture is left out when, for any delay tried, its moment lies in the spell.
+	for (size_t k = 1; k < ht.size(); k++) {
+		if (ht[k] - ht[k - 1] <= REPORT_GAP_S)
+			continue;
+		const size_t i0 = (size_t)(std::lower_bound(pt.begin(), pt.end(), ht[k - 1]) - pt.begin());
+		for (size_t i = i0; i < pt.size() && pt[i] - 0.40 < ht[k]; i++)
+			use[i] = 0;
+	}
 	r.low_texture = (float)bad / (float)pics.size();
 	if (r.low_texture > 0.25f) {
 		snprintf(

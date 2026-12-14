@@ -95,6 +95,12 @@ public:
 	// the last one it got, until its deadman)
 	double quiet_from = -1.0, quiet_to = -1.0;
 	bool quiet_cmds = false;
+	// quiet_held: what the link does since the head's replies are filed under the time the head measured them: it
+	// asks five times a second through the spell, and when the replies come (all at once, at the end) the plugin gets
+	// those reports late, each with its true time
+	bool quiet_held = false;
+	std::vector<head_report> held;
+	double next_held = 0;
 	bool quiet(double t) const { return t >= quiet_from && t < quiet_to; }
 	void set_speed_deg(float p, float t) override
 	{
@@ -138,8 +144,22 @@ public:
 		play(motor_t, cam_t, BACK_TILT);
 		if (t >= next_report && quiet(t)) {
 			next_report += 0.025;
+			if (quiet_held && t >= next_held) {
+				next_held = t + 0.2;
+				head_report r;
+				r.t = t - 0.004;
+				r.pan = motor_p;
+				r.tilt = motor_t;
+				r.vpan = sp.v;
+				r.vtilt = st.v;
+				r.st_pan = r.st_tilt = joystick ? 2 : 0;
+				r.flags = 0;
+				held.push_back(r);
+			}
 		} else if (t >= next_report) {
 			next_report += 0.025;
+			pending.insert(pending.end(), held.begin(), held.end());
+			held.clear();
 			head_report r;
 			r.t = t -
 			      0.004; // measured a little before the plugin has it (the link puts it on the plugin's clock)
@@ -650,12 +670,15 @@ static int head_reports_stop_test(const std::string &dir)
 	printf("== the head's reports stop for 1.5 s while he walks: never the wrong way, no run past him\n");
 	const double walk0 = 10.0, walk1 = 14.0, q0 = 11.5, q1 = 13.0;
 	const float hfov = 8.0f;
-	for (int cmds_lost = 0; cmds_lost < 2; cmds_lost++) {
-		printf("  -- %s\n", cmds_lost ? "reports and commands lost" : "reports lost, commands get through");
+	for (int cmds_lost = 0; cmds_lost < 3; cmds_lost++) {
+		printf("  -- %s\n", cmds_lost == 2 ? "reports held up and handed over late, commands get through"
+				    : cmds_lost    ? "reports and commands lost"
+						   : "reports lost, commands get through");
 		one_person_rig r(dir, hfov);
 		r.head.quiet_from = q0;
 		r.head.quiet_to = q1;
-		r.head.quiet_cmds = cmds_lost != 0;
+		r.head.quiet_cmds = cmds_lost == 1;
+		r.head.quiet_held = cmds_lost == 2;
 		// the picture's edge for the detector (the rig sees him while his centre is 130 px inside it)
 		const float edge = std::atan((0.5f * W - 130.0f) / r.F) / RAD;
 		float wrong = 0.0f, past = 0.0f, prev = 0.0f;
@@ -689,18 +712,22 @@ static int head_reports_stop_test(const std::string &dir)
 	// back it swung back at 8 degrees a second. Pictures from the spell had been placed with the camera's angle drawn
 	// in a straight line across it, wherever it really was.
 	printf("== the reports stop for 1.3 s while the camera follows him; he stops during the spell\n");
-	for (int k = 0; k < 4; k++) {
-		const int cmds_lost = k & 1;
-		const bool brisk = k >=
-				   2; // 3.6 degrees a second, stopping 0.2 s into the spell (the camera is trailing)
+	for (int k = 0; k < 6; k++) {
+		const int cmds_lost = k < 4 ? (k & 1) : 0;
+		const bool held = k >= 4;
+		// brisk: 3.6 degrees a second, stopping 0.2 s into the spell (the camera is trailing)
+		const bool brisk = k == 2 || k == 3 || k == 5;
 		const float v = brisk ? -3.6f : -2.6f;
 		const double stop = brisk ? 11.4 : 11.6;
 		printf("  -- %s, %s\n", brisk ? "a brisk walk" : "an easy walk",
-		       cmds_lost ? "reports and commands lost" : "reports lost, commands get through");
+		       held        ? "reports held up and handed over late, commands get through"
+		       : cmds_lost ? "reports and commands lost"
+				   : "reports lost, commands get through");
 		one_person_rig r(dir, 9.0f);
 		r.head.quiet_from = 11.2;
 		r.head.quiet_to = 12.5;
 		r.head.quiet_cmds = cmds_lost != 0;
+		r.head.quiet_held = held;
 		float past = 0.0f, back = 0.0f, prev = 0.0f, vback = 0.0f;
 		float subj = 0.5f, phys = 0.0f;
 		for (double t = 0.0; t < 22.0; t += 0.001) {

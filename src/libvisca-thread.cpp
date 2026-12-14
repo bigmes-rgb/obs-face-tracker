@@ -117,7 +117,7 @@ static void tune_tcp_socket(struct _VISCA_interface *iface)
 // replies: the head's angles were about 150 ms old, the automatic calibration measured a video delay of 0 ms, and the
 // camera overshot. So before each request, whatever is still waiting in the connection is read and thrown away:
 // every answer belongs to the request just sent.
-static std::atomic<long> stale_bytes_dropped{0}, stale_drops{0};
+static std::atomic<long> stale_bytes_dropped{0}, stale_drops{0}, late_reports{0};
 
 static int drain_socket(struct _VISCA_interface *iface)
 {
@@ -162,7 +162,18 @@ struct own_tcp_ctx
 #else
 	int fd;
 #endif
+	uint64_t reply_by_ns; // 0, or: a reply is waited for no longer than until this moment (see V2_REPLY_WAIT_MS)
 };
+
+// How long the "speeds and angle report" exchange waits for the head's reply. The head eases to a stop by itself when
+// no speeds reach it for 0.6 s (its V2_DEADMAN_MS). The wait used to be the socket's 700 ms: one reply held up on the
+// Wi-Fi and the plugin sent nothing for 0.7 s, so the head ran on at its last speed until its own stop timer braked
+// it, and the tracker's easing for a head it cannot see (x70-v2.cpp, BLIND_AFTER_S) never reached the head (13 Dec
+// 2026: 4 degrees travelled in such a spell). With 200 ms the speeds keep reaching the head five times a second
+// while replies are held up, so it does what the tracker asks. A reply that comes later than this is not lost: a
+// later exchange reads it and files it under the time the head measured it (v2_exchange), and with requests under
+// 0.25 s apart the head's path through such a spell is known afterwards without a hole (x70::head_history, GAP_S).
+#define V2_REPLY_WAIT_MS 200
 
 static int own_tcp_write(struct _VISCA_interface *iface, const void *buf, int length)
 {
@@ -176,7 +187,20 @@ static int own_tcp_read(struct _VISCA_interface *iface, void *buf, int length)
 {
 	if (!iface || !iface->ctx)
 		return -1;
-	return (int)recv(((own_tcp_ctx *)iface->ctx)->fd, (char *)buf, length, 0);
+	auto *ctx = (own_tcp_ctx *)iface->ctx;
+	if (ctx->reply_by_ns) {
+		const uint64_t now = os_gettime_ns();
+		const uint64_t left_us = now < ctx->reply_by_ns ? (ctx->reply_by_ns - now) / 1000ULL : 0;
+		fd_set rf;
+		FD_ZERO(&rf);
+		FD_SET(ctx->fd, &rf);
+		struct timeval tv;
+		tv.tv_sec = (long)(left_us / 1000000ULL);
+		tv.tv_usec = (long)(left_us % 1000000ULL);
+		if (select((int)ctx->fd + 1, &rf, NULL, NULL, &tv) <= 0)
+			return -1; // nothing within the wait
+	}
+	return (int)recv(ctx->fd, (char *)buf, length, 0);
 }
 
 static int own_tcp_close(struct _VISCA_interface *iface)
@@ -195,6 +219,12 @@ static int own_tcp_close(struct _VISCA_interface *iface)
 }
 
 static const VISCA_callback_t own_tcp_callback = {own_tcp_write, own_tcp_read, NULL, NULL, own_tcp_close};
+
+static void set_reply_wait(struct _VISCA_interface *iface, int ms)
+{
+	if (iface && iface->ctx && iface->callback == &own_tcp_callback)
+		((own_tcp_ctx *)iface->ctx)->reply_by_ns = ms > 0 ? os_gettime_ns() + (uint64_t)ms * 1000000ULL : 0;
+}
 
 // Opens the connection to address:port (a name such as x70head.local, or numbers), waiting at most timeout_ms for the
 // camera to answer. False with why set when it did not.
@@ -263,6 +293,7 @@ static bool open_tcp_timed(struct _VISCA_interface *iface, const std::string &ad
 	}
 	auto *ctx = new own_tcp_ctx;
 	ctx->fd = fd;
+	ctx->reply_by_ns = 0;
 	iface->callback = &own_tcp_callback;
 	iface->ctx = ctx;
 	iface->address = 0;
@@ -279,6 +310,12 @@ void libvisca_thread::log_stale_drops()
 		     "camera link: %ld late %s (%ld bytes) came after the plugin had stopped waiting; thrown away, so "
 		     "every answer is the one to the request just sent",
 		     n, n == 1 ? "reply" : "replies", bytes);
+	const long late = late_reports.exchange(0);
+	if (late > 0)
+		blog(LOG_INFO,
+		     "camera link: %ld angle %s came late, behind a reply that was held up; kept, under the time the head "
+		     "measured %s",
+		     late, late == 1 ? "report" : "reports", late == 1 ? "it" : "them");
 }
 
 void libvisca_thread::thread_connect()
@@ -449,6 +486,8 @@ extern "C" {
 void _VISCA_init_packet(VISCAPacket_t *packet);
 void _VISCA_append_byte(VISCAPacket_t *packet, unsigned char byte);
 uint32_t _VISCA_send_packet_with_reply(VISCAInterface_t *iface, VISCACamera_t *camera, VISCAPacket_t *packet);
+uint32_t _VISCA_send_packet(VISCAInterface_t *iface, VISCACamera_t *camera, VISCAPacket_t *packet);
+uint32_t _VISCA_get_reply(VISCAInterface_t *iface, VISCACamera_t *camera);
 }
 
 // Pan and tilt speed as exact numbers (hundredths of the speed-table unit, signed): 8x 01 06 7E pppp tttt FF, each
@@ -593,7 +632,11 @@ void libvisca_thread::v2_send_status_if_due()
 	append_nibbles(&packet, st.width10, 3);
 	append_nibbles(&packet, st.delay_ms, 3);
 	append_nibbles(&packet, st.play100, 2);
+	// the same short wait as the exchange: a held-up reply to this must not starve the head of speeds either (a late
+	// one is read, and passed over, by the next exchange)
+	set_reply_wait(iface, V2_REPLY_WAIT_MS);
 	_VISCA_send_packet_with_reply(iface, camera, &packet);
+	set_reply_wait(iface, 0);
 }
 
 // 8x 09 7E 03 pppp tttt FF: the wanted speeds out, and in the same exchange the head's angle report (or, without
@@ -614,57 +657,83 @@ bool libvisca_thread::v2_exchange(bool with_speeds)
 		_VISCA_append_byte(&packet, 0x02);
 	}
 	const double t_tx = (double)os_gettime_ns() * 1e-9;
-	if (_VISCA_send_packet_with_reply(iface, camera, &packet) != VISCA_SUCCESS) {
+	set_reply_wait(iface, V2_REPLY_WAIT_MS);
+	if (_VISCA_send_packet(iface, camera, &packet) != VISCA_SUCCESS) {
+		set_reply_wait(iface, 0);
 		pthread_mutex_lock(&rep_mutex);
 		st_failures++;
 		pthread_mutex_unlock(&rep_mutex);
 		return false;
 	}
-	const double t_rx = (double)os_gettime_ns() * 1e-9;
-	{
-		const float rtt = (float)((t_rx - t_tx) * 1000.0);
+	// VISCA over TCP has no numbers on its replies, and TCP hands them over in order. When one reply is held up on the
+	// Wi-Fi (the head sends it again after a second or more), the plugin has meanwhile stopped waiting and asked
+	// again, and what then arrives first is the old reply, with the angle of a second ago. So each reply is filed
+	// under the time the head measured it (its own clock, below), never under the time it arrived, and reading goes
+	// on until the reply to this request comes or the wait is over. Before, the old reply was taken for the answer
+	// and, being "too old to be right", stamped with the present time: for one report the camera seemed to be where
+	// it had been 1.2 s earlier (13 Dec 2026, 14:28: off by 3.8 degrees, the person placed 3.8 degrees wrong, the
+	// camera sent after them, every tracked box shifted by about 540 px).
+	bool answered = false, fresh = false;
+	for (int k = 0; k < 64 && !fresh; k++) {
+		if (_VISCA_get_reply(iface, camera) != VISCA_SUCCESS)
+			break;
+		answered = true;
+		if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 38)
+			continue; // not a report: the late reply to another message, or an error (not with protocol 2)
+		const double t_rx = (double)os_gettime_ns() * 1e-9;
+		const unsigned char *b = iface->ibuf + 2;
+		head_report r;
+		r.pan = (float)(int32_t)read_nibbles(b, 8) * 0.001f;
+		r.tilt = (float)(int32_t)read_nibbles(b + 8, 8) * 0.001f;
+		r.vpan = (float)(int16_t)read_nibbles(b + 16, 4) * 0.01f;
+		r.vtilt = (float)(int16_t)read_nibbles(b + 20, 4) * 0.01f;
+		r.st_pan = b[24] & 15;
+		r.st_tilt = b[25] & 15;
+		const uint32_t head_ms = read_nibbles(b + 26, 8);
+		r.flags = b[34] & 15;
+		// Clock: the head measured the angle when it answered. Its clock plus the smallest offset seen over the last
+		// 10 s gives that moment in the plugin's clock to about a millisecond (more exact than half the round trip).
+		// A reply that was held up has a larger offset, so it never sets the smallest and is placed where it belongs.
+		const double off = t_rx - head_ms * 0.001;
+		if (!clock_offsets.empty() && std::fabs(off - clock_offsets.back().second) > 5.0)
+			clock_offsets.clear(); // the head restarted (its clock began again)
+		clock_offsets.push_back({t_rx, off});
+		while (!clock_offsets.empty() && t_rx - clock_offsets.front().first > 10.0)
+			clock_offsets.pop_front();
+		double off_min = off;
+		for (const auto &o : clock_offsets)
+			off_min = (std::min)(off_min, o.second);
+		r.t = head_ms * 0.001 + off_min;
+		// measured before this request was sent: the reply to an earlier one
+		fresh = r.t >= t_tx - 0.010;
 		pthread_mutex_lock(&rep_mutex);
-		st_exchanges++;
-		st_rtt_hist[(std::min)(255, (int)(rtt / 2.0f))]++;
-		st_rtt_max = (std::max)(st_rtt_max, rtt);
+		if (fresh) {
+			const float rtt = (float)((t_rx - t_tx) * 1000.0);
+			st_exchanges++;
+			st_rtt_hist[(std::min)(255, (int)(rtt / 2.0f))]++;
+			st_rtt_max = (std::max)(st_rtt_max, rtt);
+		}
+		if (!have_rep || r.t > last_rep.t) { // (the brain's history wants them in order of time too)
+			reports.push_back(r);
+			if (reports.size() > 400)
+				reports.erase(reports.begin());
+			last_rep = r;
+			have_rep = true;
+		}
+		pthread_mutex_unlock(&rep_mutex);
+		if (!fresh)
+			late_reports++;
+		os_atomic_set_long(&head_st, (long)(r.st_pan | r.st_tilt << 4));
+		os_atomic_set_long(&head_st_ms, (long)(os_gettime_ns() / 1000000ULL));
+	}
+	set_reply_wait(iface, 0);
+	if (!answered) {
+		pthread_mutex_lock(&rep_mutex);
+		st_failures++;
 		pthread_mutex_unlock(&rep_mutex);
 	}
-	if (iface->type != VISCA_RESPONSE_COMPLETED || iface->bytes < 38)
-		return true; // answered, but not a report (should not happen with protocol 2)
-	const unsigned char *b = iface->ibuf + 2;
-	head_report r;
-	r.pan = (float)(int32_t)read_nibbles(b, 8) * 0.001f;
-	r.tilt = (float)(int32_t)read_nibbles(b + 8, 8) * 0.001f;
-	r.vpan = (float)(int16_t)read_nibbles(b + 16, 4) * 0.01f;
-	r.vtilt = (float)(int16_t)read_nibbles(b + 20, 4) * 0.01f;
-	r.st_pan = b[24] & 15;
-	r.st_tilt = b[25] & 15;
-	const uint32_t head_ms = read_nibbles(b + 26, 8);
-	r.flags = b[34] & 15;
-	// Clock: the head measured the angle when it answered. Its clock plus the smallest offset seen over the last
-	// 10 s gives that moment in the plugin's clock to about a millisecond (more exact than half the round trip).
-	const double off = t_rx - head_ms * 0.001;
-	if (!clock_offsets.empty() && std::fabs(off - clock_offsets.back().second) > 5.0)
-		clock_offsets.clear(); // the head restarted (its clock began again)
-	clock_offsets.push_back({t_rx, off});
-	while (!clock_offsets.empty() && t_rx - clock_offsets.front().first > 10.0)
-		clock_offsets.pop_front();
-	double off_min = off;
-	for (const auto &o : clock_offsets)
-		off_min = (std::min)(off_min, o.second);
-	r.t = head_ms * 0.001 + off_min;
-	if (r.t > t_rx || r.t < t_tx - 0.5)
-		r.t = 0.5 * (t_tx + t_rx); // the offset is not settled yet
-	pthread_mutex_lock(&rep_mutex);
-	reports.push_back(r);
-	if (reports.size() > 400)
-		reports.erase(reports.begin());
-	last_rep = r;
-	have_rep = true;
-	pthread_mutex_unlock(&rep_mutex);
-	os_atomic_set_long(&head_st, (long)(r.st_pan | r.st_tilt << 4));
-	os_atomic_set_long(&head_st_ms, (long)(os_gettime_ns() / 1000000ULL));
-	return true;
+	// answered at all = the link works, if slowly: no reason to make the connection again
+	return answered;
 }
 
 void libvisca_thread::link_answers()
@@ -683,7 +752,11 @@ void libvisca_thread::link_answers()
 void libvisca_thread::thread_loop()
 {
 	int pan_prev = INT_MIN, tilt_prev = INT_MIN, zoom_prev = INT_MIN;
-	int n_fail = 0;
+	// Unanswered time in a row, in ms: a request given up after the socket's 700 ms counts 700, as does one that
+	// fails at once (the connection is gone); an exchange given up after its shorter wait counts that wait. Past
+	// TH_FAIL * 700 the connection is made again: on the fifth failure, or after about 3 s of unanswered exchanges,
+	// as before the wait was shortened.
+	int fail_ms = 0;
 	uint64_t pantilt_sent_ns = 0;
 	uint64_t connect_ns = 0;
 
@@ -693,10 +766,10 @@ void libvisca_thread::thread_loop()
 		// stayed down after the head was back, until something moved it (6 Dec 2026: until LOCK was pressed).
 		const bool retry = os_atomic_load_long(&link_state) == 0 &&
 				   os_gettime_ns() - connect_ns > 2000000000ULL;
-		if (data_changed || n_fail > TH_FAIL || retry) {
+		if (data_changed || fail_ms > TH_FAIL * 700 || retry) {
 			thread_connect();
 			connect_ns = os_gettime_ns();
-			n_fail = 0;
+			fail_ms = 0;
 			pan_prev = INT_MIN;
 			tilt_prev = INT_MIN;
 			zoom_prev = INT_MIN;
@@ -720,10 +793,12 @@ void libvisca_thread::thread_loop()
 				ok = v2_send_profile();
 			ok = ok && v2_exchange(true);
 			if (ok) {
-				n_fail = 0;
+				fail_ms = 0;
 				link_answers();
 			} else {
-				n_fail++;
+				fail_ms += os_gettime_ns() - cycle_start < V2_REPLY_WAIT_MS * 500000ULL
+						   ? 700
+						   : V2_REPLY_WAIT_MS;
 			}
 			if (os_atomic_set_bool(&preset_changed, false)) {
 				VISCA_memory_recall(iface, camera, preset_rsvd);
@@ -763,20 +838,20 @@ void libvisca_thread::thread_loop()
 				pan_prev = pan;
 				tilt_prev = tilt;
 				ptz_changed = true;
-				n_fail = 0;
+				fail_ms = 0;
 				link_answers();
 			} else {
-				n_fail++;
+				fail_ms += 700;
 			}
 		}
 		if (zoom != zoom_prev) {
 			if (send_zoom(iface, camera, zoom)) {
 				zoom_prev = zoom;
 				ptz_changed = true;
-				n_fail = 0;
+				fail_ms = 0;
 				link_answers();
 			} else {
-				n_fail++;
+				fail_ms += 700;
 			}
 		}
 
@@ -802,11 +877,13 @@ void libvisca_thread::thread_loop()
 			head_ask_ns = os_gettime_ns();
 			// a head that stops answering is noticed (and the link made again) also while nothing moves
 			if (v2_exchange(false)) {
-				n_fail = 0;
+				fail_ms = 0;
 				link_answers();
 				v2_send_status_if_due();
 			} else {
-				n_fail++;
+				fail_ms += os_gettime_ns() - head_ask_ns < V2_REPLY_WAIT_MS * 500000ULL
+						   ? 700
+						   : V2_REPLY_WAIT_MS;
 			}
 			ptz_changed = true; // come round again soon for the next report
 		} else if (fine_ok && os_atomic_load_long(&proto) < 2 && os_gettime_ns() - head_ask_ns > 250000000ULL) {

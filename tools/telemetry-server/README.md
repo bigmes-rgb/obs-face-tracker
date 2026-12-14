@@ -26,7 +26,8 @@ systemctl enable --now x70-telemetry
 curl -s http://127.0.0.1:8091/x70/v1/health        # ok
 ```
 
-Then add the lines of `Caddyfile.snippet` to the site's block in `/etc/caddy/Caddyfile`, and:
+Then add the site block of `Caddyfile.snippet` to `/etc/caddy/Caddyfile` under a host name of its own (so no
+other site's block is touched), and:
 
 ```sh
 caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
@@ -67,4 +68,4 @@ systemctl disable --now x70-telemetry
 rm -r /etc/systemd/system/x70-telemetry.service /opt/x70-telemetry /etc/x70 /var/lib/private/x70-telemetry
 ```
 
-and take the `handle /x70/*` lines out of the Caddyfile.
+and take its site block out of the Caddyfile.

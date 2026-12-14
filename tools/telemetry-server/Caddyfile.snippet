@@ -1,8 +1,17 @@
-# Inside the site block of the host the plugin will send to (HTTPS on 443 as usual). Only /x70/* goes to the
-# receiver; nothing else of the site changes. Check before reloading:  caddy validate --config /etc/caddy/Caddyfile
-	handle /x70/* {
-		request_body {
-			max_size 2MB
-		}
-		reverse_proxy 127.0.0.1:8091
+# A site block of its own in /etc/caddy/Caddyfile, so no other site's block is touched. Give it a host name that
+# points at this machine (a DNS record, e.g. logs.<your domain>); Caddy gets its certificate by itself.
+# Check before reloading:  caddy validate --config /etc/caddy/Caddyfile
+logs.example.org {
+	request_body {
+		max_size 2MB
 	}
+	reverse_proxy 127.0.0.1:8091
+}
+
+# Or, inside an existing site's block (only /x70/* goes to the receiver):
+#	handle /x70/* {
+#		request_body {
+#			max_size 2MB
+#		}
+#		reverse_proxy 127.0.0.1:8091
+#	}

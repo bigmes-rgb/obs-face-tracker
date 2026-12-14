@@ -9,6 +9,7 @@
 #include "x70-head-view.hpp"
 
 #include <QApplication>
+#include <QScrollArea>
 #include <QElapsedTimer>
 #include <QListWidget>
 #include <QPixmap>
@@ -62,6 +63,30 @@ int main(int argc, char **argv)
 	// the shake test: "shake-run" shows it running, "shake-done" what it found
 	static std::string shake_mode;
 	shake_mode = argc > 3 ? argv[3] : "";
+	// the logs to the owner's server: "uplink-on" shows it sending, "uplink-bad" a server that is away
+	hk.uplink = []() {
+		x70uplink::view v;
+		v.line = "Off. The logs stay on this PC.";
+		v.device = "OBS-PC";
+		if (shake_mode == "uplink-wait") {
+			v.on = true;
+			v.url = "https://logs.example.org";
+			v.level = 2;
+			v.line = "Waiting for logs.example.org to accept this PC. Its code: 4F2A9C.";
+		}
+		if (shake_mode == "uplink-on" || shake_mode == "uplink-bad") {
+			v.on = true;
+			v.url = "https://logs.example.org";
+			v.level = shake_mode == "uplink-on" ? 1 : 2;
+			v.line =
+				shake_mode == "uplink-on"
+					? "Sending to logs.example.org: 3.2 MB to go (slowly while OBS is live)."
+					: "logs.example.org is not answering (for 4 min). The logs wait on this PC and go "
+					  "when it is back.";
+		}
+		return v;
+	};
+	hk.uplink_save = [](bool, const std::string &, const std::string &) {};
 	hk.shake = [](int &progress, bool &busy) {
 		progress = 0;
 		busy = false;
@@ -127,6 +152,21 @@ int main(int argc, char **argv)
 			press(w, "Run it again");
 			shot("shake-ask");
 		}
+	} else if (mode.startsWith("uplink")) { // the logs to the owner's server, on the System page
+		x70_head_window_open(nullptr, hk, x70head::pg_motors);
+		wait_ms(600);
+		for (QPushButton *b : w->findChildren<QPushButton *>())
+			if (b->text().contains("The server's address")) {
+				if (mode == "uplink-form")
+					b->click();
+				wait_ms(200);
+				for (QWidget *q = b->parentWidget(); q; q = q->parentWidget())
+					if (auto *sa = qobject_cast<QScrollArea *>(q)) {
+						sa->ensureWidgetVisible(b, 0, mode == "uplink-form" ? 260 : 120);
+						break;
+					}
+			}
+		shot(mode.toUtf8().constData());
 	} else if (mode == "update") { // the update of the head and the joystick box, step by step
 		x70_head_window_open(nullptr, hk, x70head::pg_software);
 		wait_ms(300);

@@ -181,7 +181,7 @@ jobs:
       - name: Build plugin
         run: |
 
-          cmake -S . -B build ${{ steps.obsdeps.outputs.PLUGIN_CMAKE_OPTIONS_PS }} -D X70_BUILD=${{ github.run_number }}
+          cmake -S . -B build ${{ steps.obsdeps.outputs.PLUGIN_CMAKE_OPTIONS_PS }} -D X70_BUILD=${{ github.run_number }} -D "X70_UPLINK_URL=${{ vars.X70_UPLINK_URL }}"
           cmake --build build --config RelWithDebInfo -j 4
           cmake --install build --config RelWithDebInfo --prefix "$(Resolve-Path -Path .)/release"
 

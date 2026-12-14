@@ -586,6 +586,14 @@ private:
 	QProgressBar *shake_bar;
 	bool shake_busy = false;
 	std::string shake_seen = "\x01"; // the words the card shows now
+	Card *up_card;
+	SwitchRow *up_switch;
+	QPushButton *up_toggle, *up_save;
+	QWidget *up_body;
+	QLineEdit *up_url, *up_dev;
+	QLabel *up_hint;
+	x70uplink::view up_now;
+	bool up_filled = false;
 	ChoiceCard *feels[3];
 	Card *feel_card;
 	QPushButton *fine_toggle;
@@ -656,6 +664,7 @@ private:
 	void refresh_setup();
 	void refresh_tracking_cal();
 	void refresh_shake();
+	void refresh_uplink();
 	void refresh_calibration();
 	void refresh_software();
 	void refresh_system();
@@ -2784,6 +2793,70 @@ QWidget *HeadWindow::build_system()
 		v->addWidget(shake_card);
 	}
 
+	// the logs, sent to the owner's own server as they grow (the plugin does it; the head has no part in it)
+	{
+		up_card = new Card("Logs to your server", w);
+		up_switch = new SwitchRow("Send the logs as they are written", up_card);
+		up_card->body->addWidget(up_switch);
+		QVBoxLayout *uv;
+		up_toggle = fold(up_card, up_card->body, "The server's address", up_body, uv);
+		auto *g = new QGridLayout();
+		g->setHorizontalSpacing(12);
+		g->setVerticalSpacing(8);
+		auto field = [&](int r, const QString &name, QLineEdit *&e, int max) {
+			g->addWidget(label(name, up_body, nullptr, false), r, 0);
+			e = new QLineEdit(up_body);
+			e->setMaxLength(max);
+			g->addWidget(e, r, 1);
+		};
+		field(0, "Address", up_url, 200);
+		field(1, "This PC's name there", up_dev, 32);
+		up_url->setPlaceholderText("https://your-server.example");
+		g->setColumnStretch(1, 1);
+		uv->addLayout(g);
+		up_hint = label("", up_body, "dim");
+		uv->addWidget(up_hint);
+		up_save = button("Save and connect", up_body, "primary");
+		uv->addWidget(up_save, 0, Qt::AlignLeft);
+		auto *what =
+			label("The session log, the shake test's files, OBS's own log and the head's report go to "
+			      "your own server, slowly while OBS is live. They stay on this PC too. No password to "
+			      "type: this PC makes its own key, and the server accepts the PC once, by the code shown "
+			      "here.",
+			      up_card, "dim");
+		up_card->body->addWidget(what);
+		auto check = [this]() {
+			const QString u = up_url->text().trimmed();
+			const bool u_ok = u.startsWith("https://") && u.size() > 11 && !u.contains(' ');
+			up_save->setEnabled(u_ok && !up_dev->text().trimmed().isEmpty() && hooks.uplink_save);
+			up_hint->setText(!u_ok && !u.isEmpty() ? "The address starts with https://" : "");
+			up_hint->setVisible(!up_hint->text().isEmpty());
+		};
+		for (QLineEdit *e : {up_url, up_dev})
+			QObject::connect(e, &QLineEdit::textChanged, check);
+		check();
+		QObject::connect(up_save, &QPushButton::clicked, [this]() {
+			hooks.uplink_save(true, up_url->text().trimmed().toStdString(),
+					  up_dev->text().trimmed().toStdString());
+			up_filled = false;
+			set_fold(up_toggle, up_body, false);
+			toast("Saved: asking your server");
+		});
+		up_switch->clicked = [this]() {
+			if (!hooks.uplink_save)
+				return;
+			if (!up_now.on && up_now.url.empty()) {
+				set_fold(up_toggle, up_body, true);
+				up_url->setFocus();
+				toast("Enter the server's address first");
+				return;
+			}
+			hooks.uplink_save(!up_now.on, up_now.url, up_now.device);
+			toast(up_now.on ? "The logs stay on this PC" : "Sending the logs to your server");
+		};
+		v->addWidget(up_card);
+	}
+
 	// the Wi-Fi details and the device password, folded away: rarely changed, and a typo takes the head off the network
 	QVBoxLayout *wv;
 	wifi_toggle = fold(w, v, "Change the Wi-Fi or the device password", wifi_body, wv);
@@ -3064,8 +3137,29 @@ void HeadWindow::tick()
 		refresh_software(); // the tracking line changes without the head
 	if (page == np_setup)
 		refresh_tracking_cal();
-	if (page == np_system)
+	if (page == np_system) {
 		refresh_shake();
+		refresh_uplink();
+	}
+}
+
+// The logs to the owner's server: the plugin's own doing, asked every tick while System shows.
+void HeadWindow::refresh_uplink()
+{
+	if (!hooks.uplink) {
+		up_card->hide();
+		return;
+	}
+	up_now = hooks.uplink();
+	up_switch->set(up_now.on, qs(up_now.line));
+	static const char *const word[] = {"", "working", "waiting", "not working"};
+	up_card->set_note(up_now.on ? word[up_now.level & 3] : "", up_now.level);
+	if (!up_body->isVisible() || !up_filled) { // not while someone types
+		up_filled = true;
+		up_url->setText(qs(up_now.url));
+		up_dev->setText(qs(up_now.device));
+	}
+	up_card->show();
 }
 
 // The head has not answered yet (just opened, switched off, or at another address): a page that says so, and what

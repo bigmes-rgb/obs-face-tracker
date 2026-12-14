@@ -43,7 +43,7 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-calibration.cpp src/x70-calibration.cpp src/x70-global-motion.cpp -o test-x70-calibration
           ./test-x70-calibration
-      - name: The shake test (a pretend head and picture: names the switch that matters, says when none does, leaves the head as found)
+      - name: The shake test against a pretend head and picture (names the switch that matters, says when none does, leaves the head as found)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-x70-shake.cpp src/x70-shake-test.cpp -o test-x70-shake
           ./test-x70-shake shake-test.csv

@@ -425,6 +425,8 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	connect(statusTimer, &QTimer::timeout, this, [this]() {
 		updateFollow();
 		updateStatus();
+		if (ftWidget)
+			ftWidget->watch(); // a preview that stands still goes in OBS's log, with the reason
 	});
 	statusTimer->start(250);
 

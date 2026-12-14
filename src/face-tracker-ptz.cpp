@@ -3055,6 +3055,31 @@ static void ftptz_tick(void *data, float second)
 			s->ftm->presenter.set_cam_shift(nullptr);
 		}
 		x70v2_set_ignore(s);
+		if (std::fabs(s->v2->out.cam_vpan) > 0.02f || std::fabs(s->v2->out.cam_vtilt) > 0.02f)
+			s->head_moved_ns = os_gettime_ns();
+	}
+	// The camera's own pictures. When none came for half a second or more, everything that shows the camera stood
+	// still for that long (OBS's preview, the dock's, the stream) and the tracking saw nothing: it goes in OBS's log
+	// and in the session's events once the pictures are back. A gap of 30 s or more is the source or the filter
+	// switched off, not a fault; and a filter that is switched off gets no pictures at all.
+	if (!obs_source_enabled(s->context)) {
+		s->last_frame_ns = 0;
+		s->frame_gap_ns = 0;
+	} else if (const uint64_t last = s->last_frame_ns) {
+		const uint64_t now_ns = os_gettime_ns();
+		const uint64_t gap = now_ns > last ? now_ns - last : 0;
+		if (gap > 500000000ULL) {
+			s->frame_gap_ns = gap;
+		} else if (s->frame_gap_ns) {
+			if (s->frame_gap_ns < 30000000000ULL) {
+				char b[120];
+				snprintf(b, sizeof b, "the camera sent no picture for %.1f s",
+					 (double)s->frame_gap_ns * 1e-9);
+				blog(LOG_WARNING, "%s (every view of it stood still for that long)", b);
+				x70_note(s, x70::by_obs, "camera", b);
+			}
+			s->frame_gap_ns = 0;
+		}
 	}
 	if (was_rendered) {
 		if (!s->is_paused)
@@ -3143,6 +3168,7 @@ static struct obs_source_frame *ftptz_filter_video(void *data, struct obs_source
 	s->known_width = frame->width;
 	s->known_height = frame->height;
 	s->rendered = true;
+	s->last_frame_ns = os_gettime_ns();
 
 	// Analyzing every video frame is the main CPU cost of this filter and a pan/tilt head cannot use
 	// position updates that fast. Skip all per-frame work (scaling, copying, tracking) until the next
@@ -3154,6 +3180,12 @@ static struct obs_source_frame *ftptz_filter_video(void *data, struct obs_source
 		interval = 33333333ULL;
 	// a camera calibration measures the picture on every frame it can (up to 30 a second)
 	if (s->v2 && s->v2->out.calibrating && (!interval || interval > 33333333ULL))
+		interval = 33333333ULL;
+	// While the head turns and for 2 s after, whoever turns it (tracking, the joystick, a preset): the picture's own
+	// movement is measured on every frame, so the session log (gm_dx, gm_dy, gm_t) shows how each start and each
+	// stop looked in the picture: a shake, a step back, or nothing.
+	if (s->head_moved_ns && (int64_t)(s->last_frame_ns - s->head_moved_ns) < 2000000000LL &&
+	    (!interval || interval > 33333333ULL))
 		interval = 33333333ULL;
 	if (interval) {
 		uint64_t now = os_gettime_ns();

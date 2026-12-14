@@ -53,6 +53,17 @@ int main(int argc, char **argv)
 	check(!x70head::parse_status("{\"a\":1}", direct), "something else is not taken for the status");
 	check(direct.jw == (direct.gp > 0 ? 9.0 : 0.0) && direct.jws == 2, "the joystick's picture width parses",
 	      num(direct.jw));
+	// the motor test switches (head build 53): an older head has none, and the shake test says so
+	check(direct.mt[0] == -1 && direct.mt[1] == -1, "an older head reports no motor test switches",
+	      num(direct.mt[0]));
+	{
+		status newer;
+		std::string with = body;
+		with.insert(with.find('{') + 1, "\"mt\":[0,1],\"mtm\":\"Stop the head first, then switch.\",");
+		check(x70head::parse_status(with, newer) && newer.mt[0] == 0 && newer.mt[1] == 1 &&
+			      newer.mtm == "Stop the head first, then switch.",
+		      "a newer head's motor test switches and its answer parse", newer.mtm);
+	}
 
 	auto l = x70head::get(addr);
 	check(x70head::get(addr) == l, "one link per head address");

@@ -105,6 +105,8 @@ set(PLUGIN_SOURCES
 	src/ptz-backend.cpp
 	src/obsptz-backend.cpp
 	src/dummy-backend.cpp
+	src/x70-head-link.cpp
+	src/x70-shake-test.cpp
 )
 
 if (WITH_PTZ_TCP)
@@ -116,7 +118,6 @@ if (WITH_DOCK)
 		ui/face-tracker-dock.cpp
 		ui/face-tracker-widget.cpp
 		ui/x70-head-window.cpp
-		src/x70-head-link.cpp
 		src/x70-head-find.cpp
 		src/x70-head-view.cpp
 	)
@@ -131,15 +132,16 @@ endif()
 
 add_library(${PROJECT_NAME} MODULE ${PLUGIN_SOURCES})
 
+# the X70 Head window and the shake test talk to the head's web interface (x70-head-link.cpp)
+if (OS_WINDOWS)
+	set(plugin_additional_libs ${plugin_additional_libs} ws2_32)
+endif()
+
 if (WITH_DOCK)
 	set(QT_NO_CREATE_VERSIONLESS_TARGETS OFF)
 	find_package(Qt${QT_VERSION} COMPONENTS Widgets Core Gui)
 	set(plugin_additional_incs ${plugin_additional_incs} src)
 	set(plugin_additional_libs ${plugin_additional_libs} Qt::Gui Qt::Widgets)
-	# the X70 Head window talks to the head's web interface (x70-head-link.cpp)
-	if (OS_WINDOWS)
-		set(plugin_additional_libs ${plugin_additional_libs} ws2_32)
-	endif()
 	# Only for Wayland with Qt before 6.9, where it comes with Qt Gui
 	if (OS_LINUX AND Qt${QT_VERSION}Core_VERSION VERSION_LESS 6.9)
 		find_package(Qt6 QUIET COMPONENTS GuiPrivate)

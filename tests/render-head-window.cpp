@@ -49,16 +49,41 @@ int main(int argc, char **argv)
 	hk.live = []() { return false; };
 	hk.open_tracking_settings = []() {};
 	// every place a link can lead to (the four pages, and the sections inside them)
-	static const char *names[] = {"control",     "control-presets", "setup-feel", "setup",
-				      "setup-fine",  "updates",         "system-wifi", "system-report",
-				      "system-motors"};
+	static const char *names[] = {"control", "control-presets", "setup-feel",    "setup",        "setup-fine",
+				      "updates", "system-wifi",     "system-report", "system-motors"};
 	hk.calibration = [](int &progress, bool &busy) {
 		progress = -1;
 		busy = false;
-		return std::string("Picture 62.0\xc2\xb0 wide \xc2\xb7 video delay 180 ms \xc2\xb7 gear play 0.30\xc2\xb0 "
-				   "(measured by the button)");
+		return std::string(
+			"Picture 62.0\xc2\xb0 wide \xc2\xb7 video delay 180 ms \xc2\xb7 gear play 0.30\xc2\xb0 "
+			"(measured by the button)");
 	};
 	hk.calibrate = []() {};
+	// the shake test: "shake-run" shows it running, "shake-done" what it found
+	static std::string shake_mode;
+	shake_mode = argc > 3 ? argv[3] : "";
+	hk.shake = [](int &progress, bool &busy) {
+		progress = 0;
+		busy = false;
+		if (shake_mode == "shake-run") {
+			progress = 43;
+			busy = true;
+			return std::string("Part 2 of 4 (hold at full current): start and stop 8 of 10.");
+		}
+		if (shake_mode == "shake-done")
+			return std::string(
+				"Holding at full current makes the jolt at a start clearly smaller.\n"
+				"\tNormal\tHold at full current\tStrong drive\n"
+				"Jolt at a start\t1.21\xc2\xb0/s\t0.41\xc2\xb0/s \xe2\x96\xbc\t1.20\xc2\xb0/s\n"
+				"Swing after a stop\t4.0 px\t4.2 px\t6.9 px \xe2\x96\xb2\n"
+				"Waver at steady speed\t10 %\t9 %\t9 %\n"
+				"\xe2\x96\xbc clearly smaller than normal, \xe2\x96\xb2 clearly larger; no mark: no clear "
+				"difference. With the head at rest the swing reads 1.0 px.\n"
+				"32 starts and stops measured. The head's test switches are back to normal. Every "
+				"measurement is in shake-20261215-193000.csv.");
+		return std::string();
+	};
+	hk.shake_run = [](bool) {};
 	hk.finding = []() { return std::string(); };
 	hk.find_head = []() {};
 	if (argc > 4) { // a size: "860x560"
@@ -95,6 +120,13 @@ int main(int argc, char **argv)
 		shot("wizard-c");
 		press(w, "Next");
 		shot("wizard-d");
+	} else if (mode == "shake-run" || mode == "shake-done") { // the shake test on the System page
+		x70_head_window_open(nullptr, hk, x70head::pg_motors);
+		shot(mode == "shake-run" ? "shake-run" : "shake-done");
+		if (mode == "shake-done") {
+			press(w, "Run it again");
+			shot("shake-ask");
+		}
 	} else if (mode == "update") { // the update of the head and the joystick box, step by step
 		x70_head_window_open(nullptr, hk, x70head::pg_software);
 		wait_ms(300);

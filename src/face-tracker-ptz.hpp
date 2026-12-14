@@ -7,6 +7,7 @@
 namespace x70brain {
 class v2_handle;
 }
+struct x70_shake_state; // the shake test asked for from the X70 Head window (face-tracker-ptz.cpp)
 struct x70_ui_state;    // what the dock shows for a moment after Calibrate or Record was pressed (face-tracker-ptz.cpp)
 struct x70_follow_host; // who is followed, and the answer to LOCK and Release (follow-state.hpp, face-tracker-ptz.cpp)
 struct x70_wide_host;   // the wide shot while the person is out of sight (wide-fallback.hpp, face-tracker-ptz.cpp)
@@ -38,6 +39,7 @@ struct face_tracker_ptz
 	class frame_worker *fw; // scales the frames off OBS's video thread (created with the first frame)
 	x70brain::v2_handle *v2; // X70 head protocol 2: stage estimator, operator law, calibration (in the tracking core)
 	struct x70_ui_state *ui;        // the buttons' answers for the dock and the filter's window
+	struct x70_shake_state *shake;  // the shake test (x70-shake-test.hpp)
 	struct x70_tel_host *tel;       // telemetry: what a person or OBS did, for the tracking's event log
 	struct x70_follow_host *follow; // who is followed; LOCK and Release and their answers
 	struct x70_wide_host *wide;     // the wide scene while the person is out of sight

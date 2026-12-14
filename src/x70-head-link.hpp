@@ -72,6 +72,10 @@ struct status
 	double jw = 0; // picture width the sticks work in, degrees (0: not sent, older head or gears not known)
 	int jws = 0;   // ... from: 2 OBS now, 1 the last one OBS sent, 0 assumed (9 degrees)
 	int mv = 0;    // the motors were off for a while: if the camera moved, presets and limits are off (/set?mvok=1)
+	// the motor test switches (build 53; not stored on the head): hold at full current, strong drive (-1: an older
+	// head, it has none), and the head's answer when it did not take one ("Stop the head first, then switch.")
+	int mt[2] = {-1, -1};
+	std::string mtm;
 
 	// derived, the same as the head's page
 	bool gears_known() const { return gp > 0 && gt > 0; }

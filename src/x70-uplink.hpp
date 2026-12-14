@@ -28,7 +28,7 @@ struct settings
 {
 	bool on = false;
 	std::string url;    // "https://logs.example.org" (what comes before /x70/v1)
-	std::string key;    // the server's write key
+	std::string key;    // this PC's own key (made by itself; the server accepts the PC, see step())
 	std::string device; // this PC's name on the server ("OBS-PC")
 };
 
@@ -51,7 +51,8 @@ public:
 	// state_dir: where the settings, the key's header file and the piece being sent are kept (this PC only)
 	engine(const std::string &state_dir, transport t);
 
-	void set(const settings &s); // saved at once; an empty key keeps the one stored
+	// Saved at once. An empty key keeps the one stored (for another address a new one is made).
+	void set(const settings &s);
 	settings get() const;
 
 	// Files in dir whose names end in one of the endings (".csv", ".txt") and that changed in the last days are
@@ -102,8 +103,10 @@ private:
 	int fails = 0;
 	double allowance = 0.0; // bytes it may send now
 	// for status()
-	std::atomic<int> state{0}; // 0 off, 1 fine, 2 no answer, 3 key refused, 4 bad address, 5 server says no
+	// 0 off, 1 fine, 2 no answer, 3 key refused, 4 bad address, 5 server says no, 6 waiting to be accepted
+	std::atomic<int> state{0};
 	int64_t todo = -1;
+	std::string pair_code; // what the server calls this PC's key while it waits to be accepted
 	int n_files = 0;
 	double now_s = 0.0;
 };

@@ -5,7 +5,9 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <cctype>
 #include <fstream>
+#include <random>
 #include <sstream>
 
 namespace x70uplink {
@@ -48,7 +50,7 @@ std::string clean_device(const std::string &name)
 {
 	std::string d;
 	for (const char c : name)
-		if ((isalnum((unsigned char)c) || c == '-' || c == '_') && d.size() < 32)
+		if ((isalnum((unsigned char)c) || ((c == '-' || c == '_') && !d.empty())) && d.size() < 32)
 			d += c;
 	return d.empty() ? "pc" : d;
 }
@@ -103,6 +105,34 @@ static int64_t answer_size(const std::string &reply)
 	return (int64_t)strtoll(reply.c_str() + j, nullptr, 10);
 }
 
+// A key of this PC's own, made once: the server keeps only its SHA-256 once the PC is accepted there.
+static std::string new_key()
+{
+	std::random_device rd;
+	std::string k;
+	char b[12];
+	for (int i = 0; i < 8; i++) {
+		snprintf(b, sizeof b, "%08x", (unsigned)rd());
+		k += b;
+	}
+	return k;
+}
+
+// The text of "name": "text" in a small JSON answer ("" if it is not there).
+static std::string answer_text(const std::string &reply, const std::string &name)
+{
+	size_t p = reply.find("\"" + name + "\"");
+	if (p == std::string::npos || (p = reply.find(':', p)) == std::string::npos ||
+	    (p = reply.find('"', p)) == std::string::npos)
+		return "";
+	const size_t e = reply.find('"', p + 1);
+	std::string t = e == std::string::npos ? "" : reply.substr(p + 1, e - p - 1);
+	for (const char c : t)
+		if (!isalnum((unsigned char)c))
+			return "";
+	return t.substr(0, 12);
+}
+
 engine::engine(const std::string &state_dir, transport t) : dir(state_dir), post(std::move(t))
 {
 	std::error_code ec;
@@ -145,17 +175,20 @@ void engine::save() const
 void engine::set(const settings &s)
 {
 	std::lock_guard<std::mutex> lk(m);
-	const std::string key = s.key.empty() ? cfg.key : s.key;
-	const bool other_place = s.url != cfg.url || clean_device(s.device) != cfg.device;
-	cfg = s;
-	cfg.key = key;
-	cfg.device = clean_device(s.device);
-	while (!cfg.url.empty() && cfg.url.back() == '/')
-		cfg.url.pop_back();
-	for (std::string *p : {&cfg.url, &cfg.key})
+	settings n = s;
+	n.device = clean_device(s.device);
+	while (!n.url.empty() && n.url.back() == '/')
+		n.url.pop_back();
+	for (std::string *p : {&n.url, &n.key})
 		p->erase(std::remove_if(p->begin(), p->end(),
 					[](char c) { return c == '\n' || c == '\r' || c == ' '; }),
 			 p->end());
+	const bool other_server = n.url != cfg.url;
+	const bool other_place = other_server || n.device != cfg.device;
+	if (n.key.empty() && !other_server)
+		n.key = cfg.key; // (another server never sees this one's key: a new one is made for it)
+	cfg = n;
+	pair_code.clear();
 	save();
 	if (other_place)
 		for (auto &f : files) { // another server: ask it what it has
@@ -304,10 +337,18 @@ double engine::step(double now)
 		last_step = -1.0;
 		return STEP_S;
 	}
-	if (!url_ok(c.url) || c.key.empty()) {
+	if (!url_ok(c.url)) {
 		std::lock_guard<std::mutex> lk(m);
 		state = 4;
 		return STEP_S;
+	}
+	if (c.key.empty()) { // no key yet: this PC makes its own, and asks the server to accept it
+		std::lock_guard<std::mutex> lk(m);
+		if (cfg.key.empty()) {
+			cfg.key = new_key();
+			save();
+		}
+		c = cfg;
 	}
 	if (now >= next_scan) {
 		scan();
@@ -385,6 +426,20 @@ double engine::step(double now)
 		else
 			left += std::max<int64_t>(0, f.second.size - f.second.sent);
 	}
+	// the server does not know this key: ask it to accept this PC (someone accepts it there, by its code)
+	std::string asked_code;
+	int asked = -1;
+	if (!ok && state == 3) {
+		std::string reply;
+		{
+			std::ofstream out(to_path(dir + "/uplink-piece.bin"), std::ios::binary | std::ios::trunc);
+		}
+		asked = post(c.url + "/x70/v1/enrol?dev=" + url_encode(c.device), dir + "/uplink-auth.txt",
+			     dir + "/uplink-piece.bin", reply);
+		asked_code = answer_text(reply, "code");
+		if (asked == 0 || asked >= 500)
+			state = 2;
+	}
 	std::lock_guard<std::mutex> lk(m);
 	n_files = count;
 	if (ok) {
@@ -392,6 +447,12 @@ double engine::step(double now)
 		fails = 0;
 		failing_since = -1.0;
 		last_ok = now;
+		return pace;
+	}
+	if ((asked == 200 || asked == 202 || asked == 429) && !asked_code.empty()) {
+		pair_code = asked_code;
+		state = 6;
+		wait_until = now + (asked == 200 ? 0.0 : 30.0);
 		return pace;
 	}
 	// not taken: wait longer each time, up to a minute, so a server that is away costs nothing
@@ -424,10 +485,13 @@ std::string engine::status(int &level) const
 		return cfg.on ? "Starting." : "Off. The logs stay on this PC.";
 	case 4:
 		level = 2;
-		return cfg.key.empty() ? "The server's key is missing." : "The address must start with https://";
+		return cfg.url.empty() ? "The server's address is missing." : "The address must start with https://";
 	case 3:
 		level = 3;
-		return "The server refused the key. Check it against the one on the server.";
+		return "The server does not accept this PC, and gives no code to accept it by. Is it the log receiver?";
+	case 6:
+		level = 2;
+		return "Waiting for " + host + " to accept this PC. Its code: " + pair_code + ".";
 	case 2:
 		level = 2;
 		snprintf(b, sizeof b,

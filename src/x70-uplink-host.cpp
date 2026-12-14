@@ -18,6 +18,11 @@
 #include <unistd.h>
 #endif
 
+// The owner's server, when the build was given one (CMake X70_UPLINK_URL): then switching it on is all there is to do.
+#ifndef X70_UPLINK_URL
+#define X70_UPLINK_URL ""
+#endif
+
 namespace x70uplink {
 namespace {
 
@@ -188,19 +193,17 @@ view host_view()
 	v.on = s.on;
 	v.url = s.url;
 	v.device = s.device;
-	v.has_key = !s.key.empty();
 	v.line = h->e->status(v.level);
 	return v;
 }
 
-void host_save(bool on, const std::string &url, const std::string &key, const std::string &device)
+void host_save(bool on, const std::string &url, const std::string &device)
 {
 	if (!h)
 		return;
 	settings s;
 	s.on = on;
 	s.url = url;
-	s.key = key;
 	s.device = device;
 	h->e->set(s);
 	blog(LOG_INFO, "[x70-uplink] %s", on ? "on" : "off");
@@ -258,8 +261,11 @@ void x70_uplink_start(void)
 	h->dir = dir;
 	h->e = new engine(dir, curl_post);
 	settings s = h->e->get();
-	if (s.device.empty()) { // never set: this PC's own name
-		s.device = pc_name();
+	if (s.device.empty() || s.url.empty()) { // never set: this PC's own name, and the address this build came with
+		if (s.device.empty())
+			s.device = pc_name();
+		if (s.url.empty())
+			s.url = X70_UPLINK_URL;
 		s.key.clear();
 		h->e->set(s);
 	}

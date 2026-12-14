@@ -281,21 +281,57 @@ int main(int argc, char **argv)
 		      "the session log differs after catching up");
 	}
 
-	printf("A wrong key\n");
+	printf("A new PC: nobody types a key; the server accepts the PC by its code\n");
 	{
 		engine e(root + "/state2", curl_post);
 		e.watch(root + "/pc/obs-logs", {".txt"}, "second ");
 		settings s;
 		s.on = true;
 		s.url = base;
-		s.key = "not-the-key-0123456789abcdefgh";
-		s.device = "OBS-PC";
+		s.device = "NEW-PC";
 		e.set(s);
-		rounds(e, now, 3);
+		for (int i = 0; i < 3; i++, now += 2.0)
+			e.step(now);
 		int lvl = 0;
-		CHECK(e.status(lvl).rfind("The server refused the key.", 0) == 0 && lvl == 3, "status: %s",
-		      e.status(lvl).c_str());
-		CHECK(!fs::exists(got + "second 2026-12-13 12-00-00.txt"), "a file arrived with a wrong key");
+		const std::string st = e.status(lvl);
+		const size_t cp = st.find("Its code: ");
+		const std::string pc = cp == std::string::npos ? "" : st.substr(cp + 10, 6);
+		CHECK(st.rfind("Waiting for ", 0) == 0 && pc.size() == 6 && lvl == 2, "status: %s", st.c_str());
+		const std::string key = e.get().key;
+		CHECK(key.size() >= 48 &&
+			      slurp(root + "/state2/uplink-auth.txt") == "Authorization: Bearer " + key + "\n",
+		      "the PC made no key of its own");
+		CHECK(!fs::exists(root + "/srv/NEW-PC"), "a file arrived before the PC was accepted");
+		const std::string cli = "python3 '" + std::string(argv[1]) + "' --dir '" + root + "/srv' ";
+		const std::string asking = run(cli + "--pending");
+		CHECK(asking.find("NEW-PC") != std::string::npos && asking.find("code " + pc) != std::string::npos,
+		      "--pending: %s", asking.c_str());
+		CHECK(system((cli + "--accept NEW-PC 000000 2>/dev/null").c_str()) != 0, "accepted with a wrong code");
+		for (int i = 0; i < 20; i++, now += 2.0)
+			e.step(now);
+		CHECK(!fs::exists(root + "/srv/NEW-PC"), "a file arrived after a refused accept");
+		CHECK(system((cli + "--accept NEW-PC " + pc + " >/dev/null").c_str()) == 0,
+		      "the right code was not taken");
+		for (int i = 0; i < 40 && e.behind() != 0; i++, now += 2.0)
+			e.step(now);
+		CHECK(slurp(root + "/srv/NEW-PC/second 2026-12-13 12-00-00.txt") == slurp(c) && !slurp(c).empty(),
+		      "after it was accepted the file did not arrive whole");
+		CHECK(e.status(lvl).rfind("Up to date", 0) == 0 && lvl == 1, "status: %s", e.status(lvl).c_str());
+		CHECK(slurp(root + "/srv/_devices/NEW-PC").find(key) == std::string::npos,
+		      "the server keeps the key itself");
+		auto post = [&](const std::string &k, const std::string &dev) {
+			return atoi(
+				run("curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Authorization: Bearer " +
+				    k + "' --data-binary x '" + base + "/x70/v1/append?dev=" + dev +
+				    "&name=x.txt&off=0'")
+					.c_str());
+		};
+		CHECK(post("another-pcs-key-0123456789abcdef", "NEW-PC") == 401, "another key wrote as this PC");
+		CHECK(post(key, "OTHER-PC") == 401, "this PC's key wrote as another PC");
+		CHECK(post(key, "_devices") == 401, "a device name that is one of the receiver's own folders");
+		CHECK(system((cli + "--forget NEW-PC >/dev/null").c_str()) == 0 && post(key, "NEW-PC") == 401,
+		      "a forgotten PC still writes");
+		s.key = key;
 		s.url = "http://example.org";
 		e.set(s);
 		const int before = requests;

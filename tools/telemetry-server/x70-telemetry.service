@@ -8,9 +8,8 @@ After=network.target
 [Service]
 DynamicUser=yes
 StateDirectory=x70-telemetry
-LoadCredential=write_key:/etc/x70/write_key
 LoadCredential=read_key:/etc/x70/read_key
-ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --write-key-file %d/write_key --read-key-file %d/read_key --port 8091 --quota-mb 1500
+ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --read-key-file %d/read_key --port 8091 --quota-mb 1500
 Restart=on-failure
 RestartSec=5
 

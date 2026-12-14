@@ -27,11 +27,9 @@ struct x70_head_hooks
 	// the shake test (System): its words ("" never run), and while it runs, busy and its percent
 	std::function<std::string(int &progress, bool &busy)> shake;
 	std::function<void(bool run)> shake_run; // run it now, or stop it
-	// sending the logs to the owner's own server (System): how it is set and what it is doing; and saving it (an
-	// empty key keeps the one stored)
+	// sending the logs to the owner's own server (System): how it is set and what it is doing; and saving it
 	std::function<x70uplink::view()> uplink;
-	std::function<void(bool on, const std::string &url, const std::string &key, const std::string &device)>
-		uplink_save;
+	std::function<void(bool on, const std::string &url, const std::string &device)> uplink_save;
 	std::function<std::string()> finding;     // what OBS's search for the head is doing ("" nothing)
 	std::function<void()> find_head;          // look for the head on the network now
 	std::function<void(int)> preset_recalled; // preset n (0-5) was recalled: tracking pauses there while it runs

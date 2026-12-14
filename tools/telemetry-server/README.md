@@ -17,9 +17,7 @@ Nothing goes into any website's folder.
 install -d /opt/x70-telemetry
 install -m 644 x70_telemetry.py /opt/x70-telemetry/
 install -d -m 700 /etc/x70
-( umask 077
-  head -c 32 /dev/urandom | base64 | tr -d '+/=\n' > /etc/x70/write_key
-  head -c 32 /dev/urandom | base64 | tr -d '+/=\n' > /etc/x70/read_key )
+( umask 077; head -c 32 /dev/urandom | base64 | tr -d '+/=\n' > /etc/x70/read_key )
 install -m 644 x70-telemetry.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now x70-telemetry
@@ -34,14 +32,23 @@ caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 curl -s https://<your host>/x70/v1/health           # ok
 ```
 
-## The two keys
+## Accepting the OBS PC (nobody types a key)
 
-- `/etc/x70/write_key` is typed once into the X70 Head window on the OBS PC, with `https://<your host>` as the
-  address. It can only add to the logs. It is stored on that PC only.
-- `/etc/x70/read_key` is for whoever reads the logs. It cannot write.
+On the OBS PC: X70 Head window, System, "Logs to your server", the address `https://<your host>`, and the switch
+on. The PC makes a key of its own and asks to be accepted; its card shows a six-character code. Here:
 
-Keep both out of chats, repositories and command lines. To change one, write a new line into its file and
-`systemctl restart x70-telemetry`.
+```sh
+X="python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry"
+$X --pending                      # who is asking, and their codes
+$X --accept <device> <code>       # the code must be the one the PC shows
+$X --forget <device>              # that PC may no longer write
+```
+
+Within half a minute the PC starts sending. The server keeps only the SHA-256 of the PC's key, and a key writes
+under its own device name only. A PC that asks and is not accepted within a day is dropped; eight may wait at most.
+
+`/etc/x70/read_key` is for whoever reads the logs. It cannot write. Keep it out of chats, repositories and
+command lines. To change it, write a new line into the file and `systemctl restart x70-telemetry`.
 
 ## Reading
 

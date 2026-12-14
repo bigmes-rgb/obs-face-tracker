@@ -68,8 +68,14 @@ int main(int argc, char **argv)
 		x70uplink::view v;
 		v.line = "Off. The logs stay on this PC.";
 		v.device = "OBS-PC";
+		if (shake_mode == "uplink-wait") {
+			v.on = true;
+			v.url = "https://logs.example.org";
+			v.level = 2;
+			v.line = "Waiting for logs.example.org to accept this PC. Its code: 4F2A9C.";
+		}
 		if (shake_mode == "uplink-on" || shake_mode == "uplink-bad") {
-			v.on = v.has_key = true;
+			v.on = true;
 			v.url = "https://logs.example.org";
 			v.level = shake_mode == "uplink-on" ? 1 : 2;
 			v.line =
@@ -80,7 +86,7 @@ int main(int argc, char **argv)
 		}
 		return v;
 	};
-	hk.uplink_save = [](bool, const std::string &, const std::string &, const std::string &) {};
+	hk.uplink_save = [](bool, const std::string &, const std::string &) {};
 	hk.shake = [](int &progress, bool &busy) {
 		progress = 0;
 		busy = false;
@@ -150,7 +156,7 @@ int main(int argc, char **argv)
 		x70_head_window_open(nullptr, hk, x70head::pg_motors);
 		wait_ms(600);
 		for (QPushButton *b : w->findChildren<QPushButton *>())
-			if (b->text().contains("The server's address and key")) {
+			if (b->text().contains("The server's address")) {
 				if (mode == "uplink-form")
 					b->click();
 				wait_ms(200);

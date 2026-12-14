@@ -590,7 +590,7 @@ private:
 	SwitchRow *up_switch;
 	QPushButton *up_toggle, *up_save;
 	QWidget *up_body;
-	QLineEdit *up_url, *up_key, *up_dev;
+	QLineEdit *up_url, *up_dev;
 	QLabel *up_hint;
 	x70uplink::view up_now;
 	bool up_filled = false;
@@ -2799,68 +2799,59 @@ QWidget *HeadWindow::build_system()
 		up_switch = new SwitchRow("Send the logs as they are written", up_card);
 		up_card->body->addWidget(up_switch);
 		QVBoxLayout *uv;
-		up_toggle = fold(up_card, up_card->body, "The server's address and key", up_body, uv);
+		up_toggle = fold(up_card, up_card->body, "The server's address", up_body, uv);
 		auto *g = new QGridLayout();
 		g->setHorizontalSpacing(12);
 		g->setVerticalSpacing(8);
-		auto field = [&](int r, const QString &name, QLineEdit *&e, bool pass, int max) {
+		auto field = [&](int r, const QString &name, QLineEdit *&e, int max) {
 			g->addWidget(label(name, up_body, nullptr, false), r, 0);
 			e = new QLineEdit(up_body);
-			if (pass)
-				e->setEchoMode(QLineEdit::Password);
 			e->setMaxLength(max);
 			g->addWidget(e, r, 1);
 		};
-		field(0, "Address", up_url, false, 200);
-		field(1, "Key", up_key, true, 200);
-		field(2, "This PC's name there", up_dev, false, 32);
+		field(0, "Address", up_url, 200);
+		field(1, "This PC's name there", up_dev, 32);
 		up_url->setPlaceholderText("https://your-server.example");
 		g->setColumnStretch(1, 1);
 		uv->addLayout(g);
 		up_hint = label("", up_body, "dim");
 		uv->addWidget(up_hint);
-		up_save = button("Save and send", up_body, "primary");
+		up_save = button("Save and connect", up_body, "primary");
 		uv->addWidget(up_save, 0, Qt::AlignLeft);
 		auto *what =
 			label("The session log, the shake test's files, OBS's own log and the head's report go to "
-			      "your own server, slowly while OBS is live. They stay on this PC too. The key is kept "
-			      "on this PC only.",
+			      "your own server, slowly while OBS is live. They stay on this PC too. No password to "
+			      "type: this PC makes its own key, and the server accepts the PC once, by the code shown "
+			      "here.",
 			      up_card, "dim");
 		up_card->body->addWidget(what);
 		auto check = [this]() {
-			const QString u = up_url->text().trimmed(), k = up_key->text().trimmed();
+			const QString u = up_url->text().trimmed();
 			const bool u_ok = u.startsWith("https://") && u.size() > 11 && !u.contains(' ');
-			const bool k_ok = k.isEmpty() ? up_now.has_key : k.size() >= 24;
-			const bool d_ok = !up_dev->text().trimmed().isEmpty();
-			up_save->setEnabled(u_ok && k_ok && d_ok && hooks.uplink_save);
-			up_hint->setText(!u_ok && !u.isEmpty() ? "The address starts with https://"
-					 : !k_ok && !k.isEmpty()
-						 ? "The key is at least 24 characters, as on the server."
-						 : "");
+			up_save->setEnabled(u_ok && !up_dev->text().trimmed().isEmpty() && hooks.uplink_save);
+			up_hint->setText(!u_ok && !u.isEmpty() ? "The address starts with https://" : "");
 			up_hint->setVisible(!up_hint->text().isEmpty());
 		};
-		for (QLineEdit *e : {up_url, up_key, up_dev})
+		for (QLineEdit *e : {up_url, up_dev})
 			QObject::connect(e, &QLineEdit::textChanged, check);
 		check();
 		QObject::connect(up_save, &QPushButton::clicked, [this]() {
 			hooks.uplink_save(true, up_url->text().trimmed().toStdString(),
-					  up_key->text().trimmed().toStdString(),
 					  up_dev->text().trimmed().toStdString());
-			up_key->clear();
 			up_filled = false;
 			set_fold(up_toggle, up_body, false);
-			toast("Saved: the logs go to your server from now on");
+			toast("Saved: asking your server");
 		});
 		up_switch->clicked = [this]() {
 			if (!hooks.uplink_save)
 				return;
-			if (!up_now.on && (up_now.url.empty() || !up_now.has_key)) {
+			if (!up_now.on && up_now.url.empty()) {
 				set_fold(up_toggle, up_body, true);
 				up_url->setFocus();
-				toast("Enter the server's address and key first");
+				toast("Enter the server's address first");
 				return;
 			}
-			hooks.uplink_save(!up_now.on, up_now.url, "", up_now.device);
+			hooks.uplink_save(!up_now.on, up_now.url, up_now.device);
 			toast(up_now.on ? "The logs stay on this PC" : "Sending the logs to your server");
 		};
 		v->addWidget(up_card);
@@ -3167,8 +3158,6 @@ void HeadWindow::refresh_uplink()
 		up_filled = true;
 		up_url->setText(qs(up_now.url));
 		up_dev->setText(qs(up_now.device));
-		up_key->setPlaceholderText(up_now.has_key ? "saved; leave empty to keep it"
-							  : "the write key from the server");
 	}
 	up_card->show();
 }

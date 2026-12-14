@@ -21,6 +21,8 @@ const char *obs_module_name(void)
 }
 
 int x70_plugin_build(void);
+void x70_uplink_start(void);
+void x70_uplink_shutdown(void);
 
 bool obs_module_load(void)
 {
@@ -60,6 +62,8 @@ bool obs_module_load(void)
 		ft_docks_init();
 #endif // WITH_DOCK
 
+	x70_uplink_start();
+
 	blog(LOG_INFO, "plugin loaded (plugin version %s, API version %d.%d.%d)", PLUGIN_VERSION, LIBOBS_API_MAJOR_VER,
 	     LIBOBS_API_MINOR_VER, LIBOBS_API_PATCH_VER);
 	return true;
@@ -73,6 +77,7 @@ void x70_head_links_shutdown(void);
 
 void obs_module_unload()
 {
+	x70_uplink_shutdown();
 	x70_update_shutdown();
 #ifdef WITH_DOCK
 	ft_docks_release();

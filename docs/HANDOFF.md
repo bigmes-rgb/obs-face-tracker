@@ -200,6 +200,7 @@ Every behaviour change so far that worked was first checked offline against real
 | `framing_sim.py` | Early closed-loop simulator of the framing law (older law version) |
 | `replay.py` | Reads a flight recording (.avi, .csv, .det.csv); summary and overlay video |
 | `x70_report.py` | Summarises `X70-STATS` minute lines from an OBS log |
+| `telemetry-server/` | The log receiver for the owner's own server (one Python file, a systemd unit, the Caddy lines, a README). The plugin's log uplink (`src/x70-uplink.cpp`, `src/x70-uplink-host.cpp`; X70 Head window, System, "Logs to your server") sends the session log and its events, the shake test's files, OBS's log and the head's report there as they grow: append at the offset the server reports, so nothing is lost or doubled when the server or OBS was away; 40 KiB/s at most while OBS is live. Off until an address and a write key are typed in; the key stays on the PC. Test: `tests/test-x70-uplink.cpp` runs the sender against the real receiver with curl |
 
 Two further harnesses were built during this work but are not in a repository:
 

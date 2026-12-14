@@ -107,6 +107,8 @@ set(PLUGIN_SOURCES
 	src/dummy-backend.cpp
 	src/x70-head-link.cpp
 	src/x70-shake-test.cpp
+	src/x70-uplink.cpp
+	src/x70-uplink-host.cpp
 )
 
 if (WITH_PTZ_TCP)

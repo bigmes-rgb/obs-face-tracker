@@ -33,6 +33,7 @@
 #include "x70-update.hpp"
 #include "x70-shake-test.hpp"
 #include "x70-head-link.hpp"
+#include "x70-uplink-host.hpp"
 #include <ctime>
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -274,6 +275,12 @@ static void ftptz_update(void *data, obs_data_t *settings)
 	// telemetry: what was changed (in this window or by the phone page) since the last time
 	x70_settings_note(s, settings, true);
 	x70_wide_settings(s, settings);
+	{ // the log uplink keeps a copy of the head's own report when a service begins and ends
+		const char *type = obs_data_get_string(settings, "ptz-type");
+		const char *addr = obs_data_get_string(settings, "ptz.visca-over-tcp.address");
+		if (type && strcmp(type, "visca-over-tcp") == 0 && addr && *addr)
+			x70uplink::host_head(addr);
+	}
 	s->ftm->update(settings);
 	s->ftm->scale = roundf(s->ftm->scale);
 	s->track_z = obs_data_get_double(settings, "track_z");
@@ -930,6 +937,9 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->shake = new x70_shake_state;
 	s->tel = new x70_tel_host;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
+	// the log uplink (off until set up in the X70 Head window) carries these to the owner's server as they grow
+	x70uplink::host_watch(x70_recordings_dir(), {".csv"});
+	x70uplink::host_watch(s->v2->session_dir, {".csv"});
 
 	obs_source_update(context, settings);
 
@@ -3084,6 +3094,8 @@ static void x70_shake_tick(struct face_tracker_ptz *s, double now, bool picture)
 			w += ch == '\n' ? std::string(" / ") : ch == '\t' ? std::string(" | ") : std::string(1, ch);
 		x70_note(s, x70::by_plugin, "shake-test", w);
 		blog(LOG_INFO, "X70 shake test: %s", w.c_str());
+		x70uplink::host_event("shake-test", w);
+		x70uplink::host_head_report("shake test finished");
 	}
 	k->was_active = k->test.active();
 }

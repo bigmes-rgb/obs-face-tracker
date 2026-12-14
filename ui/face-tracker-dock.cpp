@@ -226,6 +226,10 @@ static x70_head_hooks window_hooks()
 		calldata_set_bool(&cd, run ? "shake_test" : "shake_stop", true);
 		proc_handler_call(ph, "set_state", &cd);
 	};
+	h.uplink = []() { return x70uplink::host_view(); };
+	h.uplink_save = [](bool on, const std::string &url, const std::string &key, const std::string &device) {
+		x70uplink::host_save(on, url, key, device);
+	};
 	h.preset_recalled = [](int n) {
 		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
 		preset_recalled(f, n);

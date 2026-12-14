@@ -1,0 +1,8 @@
+# Inside the site block of the host the plugin will send to (HTTPS on 443 as usual). Only /x70/* goes to the
+# receiver; nothing else of the site changes. Check before reloading:  caddy validate --config /etc/caddy/Caddyfile
+	handle /x70/* {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy 127.0.0.1:8091
+	}

@@ -143,7 +143,7 @@ class Head:
             self.jfw, self.box_t = self.fw, None
         deg = lambda g, v: v / g * 360 if g > 0 else 0
         why = [1 if abs(getattr(self, "vn", [0, 0])[i]) > 1e-3 else 0 for i in range(2)]
-        return {
+        st = {
             "on": self.on, "trk": self.trk, "src": 1 if now - self.stick_t < 0.5 else (2 if self.goal else 0),
             "pd": deg(self.gp, self.pt), "td": deg(self.gt, self.tt), "pt": round(self.pt, 3), "tt": round(self.tt, 3),
             "gp": self.gp, "gt": self.gt, "pl": int(self.lm[0] and self.lm[1]), "tl": int(self.lm[2] and self.lm[3]),
@@ -159,6 +159,10 @@ class Head:
             "jw": 9.0 if self.gp > 0 else 0, "jws": 2,  # the picture width the sticks work in, from OBS now
             "mv": getattr(self, "mv", 0),  # the motors were off for a while (cleared by /set?mvok=1)
         }
+        if self.fw >= 53:  # the motor test switches (hold at full current, strong drive), not stored
+            st["mt"] = getattr(self, "mt", [0, 0])
+            st["mtm"] = getattr(self, "mtm", "")
+        return st
 
 
 H = None
@@ -230,6 +234,13 @@ class Handler(BaseHTTPRequestHandler):
                     H.autoupd ^= 1
                 if "mvok" in q:
                     H.mv = 0
+                if "mth" in q or "mts" in q:
+                    mt = list(getattr(H, "mt", [0, 0]))
+                    if "mth" in q:
+                        mt[0] = 1 if int(q["mth"]) else 0
+                    if "mts" in q:
+                        mt[1] = 1 if int(q["mts"]) else 0
+                    H.mt = mt
                 H.ev("settings changed: %s" % u.query)
             elif p == "/j":
                 H.stick = [float(q.get("x", 0)), float(q.get("y", 0))]

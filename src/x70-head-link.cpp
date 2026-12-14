@@ -424,6 +424,8 @@ bool parse_status(const std::string &json, status &st)
 	n("jw", st.jw);
 	n("jws", st.jws);
 	n("mv", st.mv);
+	a("mt", st.mt, 2);
+	s("mtm", st.mtm);
 	return true;
 }
 

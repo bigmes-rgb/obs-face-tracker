@@ -196,6 +196,36 @@ static x70_head_hooks window_hooks()
 		calldata_set_bool(&cd, "calibrate", true);
 		proc_handler_call(ph, "set_state", &cd);
 	};
+	h.shake = [](int &progress, bool &busy) {
+		progress = 0;
+		busy = false;
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		std::string words;
+		if (!ph)
+			return words;
+		calldata_t cd;
+		calldata_init(&cd);
+		if (proc_handler_call(ph, "get_x70_status", &cd)) {
+			const char *c = calldata_string(&cd, "shake");
+			words = c ? c : "";
+			busy = calldata_bool(&cd, "shake_busy");
+			progress = (int)calldata_int(&cd, "shake_progress");
+		}
+		calldata_free(&cd);
+		return words;
+	};
+	h.shake_run = [](bool run) {
+		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
+		proc_handler_t *ph = f ? obs_source_get_proc_handler(f) : nullptr;
+		if (!ph)
+			return;
+		calldata_t cd;
+		uint8_t stack[128];
+		calldata_init_fixed(&cd, stack, sizeof(stack));
+		calldata_set_bool(&cd, run ? "shake_test" : "shake_stop", true);
+		proc_handler_call(ph, "set_state", &cd);
+	};
 	h.preset_recalled = [](int n) {
 		OBSSourceAutoRelease f = obs_weak_source_get_source(window_filter);
 		preset_recalled(f, n);

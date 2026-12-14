@@ -31,6 +31,9 @@
 #include "follow-state.hpp"
 #include "wide-fallback.hpp"
 #include "x70-update.hpp"
+#include "x70-shake-test.hpp"
+#include "x70-head-link.hpp"
+#include <ctime>
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
 #endif
@@ -541,6 +544,16 @@ static double x70_now()
 	return (double)os_gettime_ns() * 1e-9;
 }
 
+// ---- The shake test (x70-shake-test.hpp). The X70 Head window asks for it (UI thread); it runs on the tick.
+struct x70_shake_state
+{
+	x70::shake_test test;
+	std::shared_ptr<x70head::link> link; // the head's own web interface: its stick and its two test switches
+	std::atomic<int> want{0};            // 1 start, 2 stop: set by the window, taken at the next tick
+	std::atomic<bool> on_air{false};     // OBS is streaming or recording (kept on the UI thread)
+	bool was_active = false;
+};
+
 // ---- Who is followed, and the answer to LOCK and Release (follow-state.hpp). A press comes on OBS's UI thread (the
 // dock, the filter's window), the hotkey thread or the video thread (the phone page's setting); the looks are seen on
 // the video thread. The dock and the filter's window read packed (UI thread).
@@ -707,6 +720,10 @@ static void x70_frontend_event(enum obs_frontend_event ev, void *data)
 	auto *s = (struct face_tracker_ptz *)data;
 	if (!s || !s->v2 || !s->tel)
 		return;
+	if (s->shake) // going live stops the shake test (it turns the camera by itself)
+		s->shake->on_air = obs_frontend_streaming_active() || obs_frontend_recording_active() ||
+				   ev == OBS_FRONTEND_EVENT_STREAMING_STARTING ||
+				   ev == OBS_FRONTEND_EVENT_RECORDING_STARTING;
 	switch (ev) {
 	case OBS_FRONTEND_EVENT_RECORDING_STARTED: {
 		std::string path;
@@ -910,6 +927,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->wide = new x70_wide_host;
 	s->v2 = new x70brain::v2_handle(s->ftm->presenter);
 	s->ui = new x70_ui_state;
+	s->shake = new x70_shake_state;
 	s->tel = new x70_tel_host;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 
@@ -926,7 +944,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 		"void get_x70_status(out string headline, out string detail, out string calibration, "
 		"out int level, out int id, out int progress, out int countdown, out int dir, out string notice, "
 		"out int notice_level, out int recording_left, out string head_address, out int reversed, "
-		"out int notice_tools)",
+		"out int notice_tools, out string shake, out bool shake_busy, out int shake_progress)",
 		cb_get_x70_status, s);
 
 	signal_handler_t *sh = obs_source_get_signal_handler(context);
@@ -970,6 +988,13 @@ static void ftptz_destroy(void *data)
 	s->v2 = nullptr;
 	delete s->ui;
 	s->ui = nullptr;
+	if (s->shake && s->shake->link && s->shake->test.active()) {
+		// the filter goes while the shake test runs: the head is left as it was found
+		s->shake->link->stick(0.0f, 0.0f);
+		s->shake->link->cmd("/set?mth=0&mts=0");
+	}
+	delete s->shake;
+	s->shake = nullptr;
 	delete s->tel;
 	s->tel = nullptr;
 	delete s->follow;
@@ -2975,6 +3000,92 @@ static void x70v2_frame(struct face_tracker_ptz *s, const frame_worker::result &
 {
 	if (s->v2)
 		s->v2->frame(fr.t, fr.gm_ok, fr.dx, fr.dy, fr.conf);
+	// the shake test watches the same background shift, in pixels of a 1920 wide picture
+	if (s->shake && s->shake->test.active())
+		s->shake->test.picture(fr.t, fr.gm_ok, fr.dx * 1920.0f / (float)std::max<uint32_t>(1, s->known_width),
+				       fr.conf);
+}
+
+// The shake test's part of the tick: what it needs to know from the head and the camera, and what it asks for (the
+// head's on-screen stick, and one of the head's two test switches). Tracking holds while it runs.
+static void x70_shake_tick(struct face_tracker_ptz *s, double now, bool picture)
+{
+	x70_shake_state *k = s->shake;
+	if (!k)
+		return;
+	const int want = k->want.exchange(0);
+	if (want == 1 && !k->test.active()) {
+		std::string addr;
+		obs_data_t *set = obs_source_get_settings(s->context);
+		const char *type = obs_data_get_string(set, "ptz-type");
+		if (type && strcmp(type, "visca-over-tcp") == 0)
+			addr = obs_data_get_string(set, "ptz.visca-over-tcp.address");
+		obs_data_release(set);
+		k->link = x70head::get(addr);
+	}
+	if (!k->test.active() && want != 1)
+		return;
+	x70::shake_test::input in;
+	in.now = now;
+	in.picture = picture;
+	if (k->link) {
+		k->link->watch(1);
+		const x70head::status hs = k->link->get();
+		in.head_online = hs.valid && hs.online;
+		in.has_switches = hs.mt[0] >= 0;
+		in.hold_full = hs.mt[0] > 0;
+		in.strong = hs.mt[1] > 0;
+		in.head_note = hs.mtm;
+		in.motors_on = hs.on != 0;
+		// the joystick box's stick, the page's stick up or down, or (before it starts) any stick at all
+		in.other_stick = std::fabs(hs.sk[1]) > 0.05 || std::fabs(hs.sk[2]) > 0.05 ||
+				 std::fabs(hs.sk[3]) > 0.05 || (!k->test.active() && std::fabs(hs.sk[0]) > 0.05);
+		const double top = hs.dps(0, hs.max);
+		if (!std::isnan(top) && hs.jw > 0 && hs.jsc > 0)
+			in.full_dps = std::min(top, hs.jsc * 2.0 * hs.jw);
+		in.ramp_s = hs.ramp;
+	}
+	ptz_backend *dev = s->ftm->dev;
+	in.cam_known = dev && dev->link_up() && dev->protocol() >= 2;
+	in.cam_vpan = s->v2->out.cam_vpan;
+	in.on_air = k->on_air.load();
+	if (s->v2->calibrated() && s->v2->geom.width > 0.0f) {
+		in.delay_s = s->v2->geom.video_delay;
+		in.px_per_deg = 1920.0f / s->v2->geom.width / s->v2->geom.deg_per_px();
+	}
+	if (want == 1 && !k->test.active()) {
+		const std::string dir = x70_recordings_dir();
+		os_mkdirs(dir.c_str());
+		char name[48] = "shake.csv";
+		const time_t t = time(nullptr);
+		if (const struct tm *tm = localtime(&t))
+			strftime(name, sizeof name, "shake-%Y%m%d-%H%M%S.csv", tm);
+		std::string why;
+		const bool ok = k->test.start(in, dir + "/" + name, why);
+		x70_note(s, x70::by_person, "shake-test",
+			 ok ? "Shake test started (X70 Head window)" : "Shake test did not start: " + why);
+		blog(LOG_INFO, "X70 shake test: %s", ok ? "started" : why.c_str());
+	} else if (want == 2) {
+		k->test.cancel("Stop was pressed.");
+	}
+	if (k->test.active() && k->link) {
+		x70::shake_test::output out;
+		k->test.tick(in, out);
+		k->link->stick(out.stick, 0.0f);
+		if (!out.cmd.empty())
+			k->link->cmd(out.cmd);
+		s->head_moved_ns = os_gettime_ns(); // the picture's movement is measured on every frame
+	}
+	if (k->was_active && !k->test.active()) {
+		if (k->link)
+			k->link->stick(0.0f, 0.0f);
+		std::string w; // on one line for the logs (the window shows its table)
+		for (const char ch : k->test.words())
+			w += ch == '\n' ? std::string(" / ") : ch == '\t' ? std::string(" | ") : std::string(1, ch);
+		x70_note(s, x70::by_plugin, "shake-test", w);
+		blog(LOG_INFO, "X70 shake test: %s", w.c_str());
+	}
+	k->was_active = k->test.active();
 }
 
 static void ftptz_tick(void *data, float second)
@@ -3040,12 +3151,15 @@ static void ftptz_tick(void *data, float second)
 		// no pictures, and the law kept driving on his last estimate for a moment. Held from this tick on.
 		const bool filter_on = obs_source_enabled(s->context);
 		s->v2->set_filter_on(filter_on);
+		// the shake test turns the camera by itself: tracking holds meanwhile
+		const bool shaking = s->shake && s->shake->test.active();
 		v2_drove = s->v2->tick((double)os_gettime_ns() * 1e-9, second, s->ftm->dev, s->ftm->presenter,
-				       s->ftm->head_off_top, s->ftm->presenter.following(), s->is_paused || !filter_on,
-				       extra, save);
+				       s->ftm->head_off_top, s->ftm->presenter.following(),
+				       s->is_paused || !filter_on || shaking, extra, save);
 		if (save)
 			x70v2_store_calibration(s);
 		x70_ui_tick(s, save);
+		x70_shake_tick(s, (double)os_gettime_ns() * 1e-9, filter_on && s->fw && s->known_width != 0);
 		if (v2_drove && s->v2->calibrated()) {
 			x70brain::v2_handle *v = s->v2;
 			s->ftm->presenter.set_cam_shift([v](double a, double b, float &dx, float &dy) {
@@ -3580,6 +3694,10 @@ static void cb_get_x70_status(void *data, calldata_t *cd)
 	}
 	// 1: the notice answers Calibrate or Record (the dock shows it under those buttons, not on its status card)
 	calldata_set_int(cd, "notice_tools", tools ? 1 : 0);
+	// the shake test (X70 Head window, System): what it is doing or what it found
+	calldata_set_string(cd, "shake", s->shake ? s->shake->test.words().c_str() : "");
+	calldata_set_bool(cd, "shake_busy", s->shake && s->shake->test.active());
+	calldata_set_int(cd, "shake_progress", s->shake ? s->shake->test.progress() : 0);
 	const flight_recorder &rec = s->ftm->rec;
 	calldata_set_int(cd, "recording_left", rec.on() ? (long long)std::max(0.0, 300.0 - rec.elapsed(now)) : -1);
 	// For the head's line in the dock and the X70 Head window: where the head's own web interface is (the camera
@@ -3651,6 +3769,15 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "record", &record);
 	if (record)
 		x70_record_toggle(s);
+
+	// the X70 Head window's shake test: Run and Stop (taken at the next tick)
+	bool shake = false, shake_stop = false;
+	calldata_get_bool(cd, "shake_test", &shake);
+	calldata_get_bool(cd, "shake_stop", &shake_stop);
+	if (s->shake && (shake || shake_stop)) {
+		s->shake->on_air = obs_frontend_streaming_active() || obs_frontend_recording_active();
+		s->shake->want = shake_stop ? 2 : 1;
+	}
 
 	// the dock's reversed-direction row: "Tilt is fine" (the warning was wrong), or the axis was flipped on the head
 	static const char *fine_keys[2] = {"pan_fine", "tilt_fine"}, *flip_keys[2] = {"pan_flipped", "tilt_flipped"};

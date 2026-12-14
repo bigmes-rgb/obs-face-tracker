@@ -578,6 +578,14 @@ private:
 	QLabel *cal_line;
 	QPushButton *cal_go;
 	QProgressBar *cal_bar;
+	Card *shake_card;
+	QLabel *shake_head, *shake_line;
+	QWidget *shake_table;
+	QGridLayout *shake_grid;
+	QPushButton *shake_go;
+	QProgressBar *shake_bar;
+	bool shake_busy = false;
+	std::string shake_seen = "\x01"; // the words the card shows now
 	ChoiceCard *feels[3];
 	Card *feel_card;
 	QPushButton *fine_toggle;
@@ -647,6 +655,7 @@ private:
 	void refresh_movement();
 	void refresh_setup();
 	void refresh_tracking_cal();
+	void refresh_shake();
 	void refresh_calibration();
 	void refresh_software();
 	void refresh_system();
@@ -1720,6 +1729,76 @@ void HeadWindow::refresh_tracking_cal()
 	cal_card->show();
 }
 
+// The shake test (it runs in the tracker, not on the head: asked every tick while System shows).
+void HeadWindow::refresh_shake()
+{
+	if (!hooks.shake) {
+		shake_card->hide();
+		return;
+	}
+	int pr = 0;
+	bool busy = false;
+	const std::string line = hooks.shake(pr, busy);
+	shake_busy = busy;
+	const bool old_head = s.valid && s.mt[0] < 0;
+	if (line != shake_seen || (line.empty() && old_head != shake_line->text().contains("53"))) {
+		shake_seen = line;
+		// What it found comes as a headline, a table (cells parted by tabs) and notes; anything else is one line.
+		QString head, notes;
+		std::vector<QStringList> rows;
+		for (const QString &l : qs(line).split('\n')) {
+			if (l.contains('\t'))
+				rows.push_back(l.split('\t'));
+			else if (rows.empty() && head.isEmpty() && line.find('\t') != std::string::npos)
+				head = l;
+			else
+				notes += (notes.isEmpty() ? "" : "\n") + l;
+		}
+		if (line.empty())
+			notes = old_head
+					? "Finds out which motor setting shakes least when the camera starts and stops. "
+					  "The head needs build 53 or newer for it: update the head first (Updates)."
+					: "Finds out by itself whether one of the head's two motor test settings makes the "
+					  "shake at a start and a stop smaller. The camera turns left and right for about "
+					  "five minutes while OBS measures the picture, then the head is put back as it "
+					  "was. For a quiet moment, not a service.";
+		while (QLayoutItem *it = shake_grid->takeAt(0)) {
+			delete it->widget();
+			delete it;
+		}
+		for (int r = 0; r < (int)rows.size(); r++)
+			for (int col = 0; col < rows[r].size(); col++) {
+				QString cell = rows[r][col];
+				const bool less = cell.endsWith(QString::fromUtf8("\xe2\x96\xbc")),
+					   more = cell.endsWith(QString::fromUtf8("\xe2\x96\xb2"));
+				auto *l = label(cell, shake_table,
+						r == 0 || (col == 0 && !less && !more) ? "dim" : nullptr, false);
+				if (less || more)
+					l->setStyleSheet(QString("color:%1;font-weight:600").arg(less ? OK : BAD));
+				shake_grid->addWidget(l, r, col, col ? Qt::AlignRight : Qt::AlignLeft);
+			}
+		shake_grid->setColumnStretch(0, 1);
+		shake_head->setText(head);
+		shake_head->setStyleSheet(QString("color:%1")
+						  .arg(head.startsWith("This run cannot") ? AC
+						       : head.startsWith("Neither")       ? TX
+											  : OK));
+		shake_head->setVisible(!head.isEmpty());
+		shake_table->setVisible(!rows.empty());
+		shake_line->setText(notes);
+		shake_line->setProperty("dim", rows.empty() ? QVariant() : QVariant("1"));
+		shake_line->style()->unpolish(shake_line);
+		shake_line->style()->polish(shake_line);
+	}
+	shake_bar->setVisible(busy);
+	shake_bar->setValue(std::max(0, pr));
+	shake_go->setEnabled(hooks.shake_run && (busy || (s.online && !old_head)));
+	shake_go->setText(busy ? "Stop the test" : (line.empty() ? "Run the shake test" : "Run it again"));
+	set_prop(shake_go, "kind", busy ? QVariant("danger") : QVariant());
+	shake_card->set_note(busy ? QString("running: %1%").arg(std::max(0, pr)) : QString(), 2);
+	shake_card->show();
+}
+
 void HeadWindow::refresh_setup()
 {
 	const auto st = h::steps(s);
@@ -2664,6 +2743,47 @@ QWidget *HeadWindow::build_system()
 	}
 	v->addLayout(grid);
 
+	// the shake test: OBS turns the camera, tries the head's two motor test settings and measures the picture
+	{
+		shake_card = new Card("Shake test", w);
+		shake_head = label("", shake_card, "h2");
+		shake_card->body->addWidget(shake_head);
+		shake_table = new QWidget(shake_card);
+		shake_grid = new QGridLayout(shake_table);
+		shake_grid->setContentsMargins(0, 4, 0, 4);
+		shake_grid->setHorizontalSpacing(28);
+		shake_grid->setVerticalSpacing(8);
+		shake_card->body->addWidget(shake_table);
+		shake_line = label("", shake_card);
+		shake_card->body->addWidget(shake_line);
+		shake_bar = new QProgressBar(shake_card);
+		shake_bar->setRange(0, 100);
+		shake_bar->setTextVisible(false);
+		shake_bar->hide();
+		shake_card->body->addWidget(shake_bar);
+		shake_go = button("Run the shake test", shake_card);
+		shake_card->body->addWidget(shake_go, 0, Qt::AlignLeft);
+		QObject::connect(shake_go, &QPushButton::clicked, [this]() {
+			if (!hooks.shake_run)
+				return;
+			if (shake_busy) {
+				hooks.shake_run(false);
+				toast("Stopping the shake test");
+				return;
+			}
+			sheet->ask(
+				"Run the shake test?",
+				"The camera turns left and right by itself for about five minutes, within about 10\xc2\xb0 "
+				"of where it points now, and tracking holds meanwhile. Point it at a part of the stage "
+				"that stands still, with nobody walking through. Not during a service.",
+				{{"Run it", "primary", [this](const QString &) {
+					  hooks.shake_run(true);
+					  toast("Shake test: the camera turns by itself");
+				  }}});
+		});
+		v->addWidget(shake_card);
+	}
+
 	// the Wi-Fi details and the device password, folded away: rarely changed, and a typo takes the head off the network
 	QVBoxLayout *wv;
 	wifi_toggle = fold(w, v, "Change the Wi-Fi or the device password", wifi_body, wv);
@@ -2944,6 +3064,8 @@ void HeadWindow::tick()
 		refresh_software(); // the tracking line changes without the head
 	if (page == np_setup)
 		refresh_tracking_cal();
+	if (page == np_system)
+		refresh_shake();
 }
 
 // The head has not answered yet (just opened, switched off, or at another address): a page that says so, and what

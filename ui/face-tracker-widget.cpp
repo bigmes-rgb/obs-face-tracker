@@ -9,6 +9,8 @@
 #include <QAction>
 #include <QWindow>
 #include <QMouseEvent>
+#include <QPlatformSurfaceEvent>
+#include <QScreen>
 #include <cmath>
 #include "plugin-macros.generated.h"
 #include "face-tracker-widget.hpp"
@@ -47,8 +49,11 @@ static void draw(void *param, uint32_t cx, uint32_t cy)
 {
 	auto *data = (struct face_tracker_dock_s *)param;
 
-	if (pthread_mutex_trylock(&data->mutex))
+	os_atomic_inc_long(&data->draw_calls);
+	if (pthread_mutex_trylock(&data->mutex)) {
+		os_atomic_inc_long(&data->draw_busy);
 		return;
+	}
 
 	gs_blend_state_push();
 	gs_reset_blend_state();
@@ -56,8 +61,10 @@ static void draw(void *param, uint32_t cx, uint32_t cy)
 	if (data->src_monitor) {
 		int w_src = obs_source_get_width(data->src_monitor);
 		int h_src = obs_source_get_height(data->src_monitor);
-		if (w_src <= 0 || h_src <= 0)
+		if (w_src <= 0 || h_src <= 0) {
+			os_atomic_inc_long(&data->draw_nosize);
 			goto err;
+		}
 		int w, h;
 		if (w_src * cy > h_src * cx) {
 			w = cx;
@@ -78,6 +85,9 @@ static void draw(void *param, uint32_t cx, uint32_t cy)
 
 		gs_viewport_pop();
 		gs_projection_pop();
+		os_atomic_inc_long(&data->draw_done);
+	} else {
+		os_atomic_inc_long(&data->draw_nosize);
 	}
 err:
 
@@ -98,21 +108,120 @@ FTWidget::FTWidget(struct face_tracker_dock_s *data_, QWidget *parent) : QWidget
 
 	setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(this, &QWidget::customContextMenuRequested, this, &FTWidget::openMenu);
+
+	// The same care OBS takes of its own preview (OBSQTDisplay). Qt can rebuild this widget's window (the dock is
+	// pulled out of OBS's window or put back, the layout is restored at start-up): a display left on the old window
+	// shows its last picture for ever. So the display goes when its window goes and comes back when the new one is
+	// shown; and its size follows a move to a screen with another scaling.
+	if (QWindow *w = windowHandle()) {
+		connect(w, &QWindow::visibleChanged, this, [this](bool visible) {
+			if (!visible)
+				return;
+			CreateDisplay();
+			resizeDisplay();
+		});
+		connect(w, &QWindow::screenChanged, this, [this](QScreen *) {
+			CreateDisplay();
+			resizeDisplay();
+		});
+		surfaceFilter = new OBSEventFilter([this](QObject *, QEvent *e) {
+			if (!data)
+				return false;
+			if (e->type() == QEvent::PlatformSurface) {
+				if (static_cast<QPlatformSurfaceEvent *>(e)->surfaceEventType() ==
+				    QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
+					DestroyDisplay("its window is being rebuilt");
+			} else if (e->type() == QEvent::Expose) {
+				CreateDisplay();
+				resizeDisplay();
+			}
+			return false;
+		});
+		w->installEventFilter(surfaceFilter);
+	}
 }
 
 FTWidget::~FTWidget()
 {
-	face_tracker_dock_release(data);
+	// first: nothing of the window's last events may come back here once the dock's data is let go
+	if (surfaceFilter) {
+		if (QWindow *w = windowHandle())
+			w->removeEventFilter(surfaceFilter);
+		delete surfaceFilter;
+		surfaceFilter = nullptr;
+	}
+	struct face_tracker_dock_s *d = data;
+	data = nullptr;
+	face_tracker_dock_release(d);
+}
+
+void FTWidget::DestroyDisplay(const char *why)
+{
+	if (!data || !data->disp)
+		return;
+	blog(LOG_INFO, "dock preview: display closed (%s)", why);
+	obs_display_destroy(data->disp);
+	data->disp = NULL;
+}
+
+void FTWidget::resizeDisplay()
+{
+	if (!data || !data->disp)
+		return;
+	QSize size = GetPixelSize(this);
+	obs_display_resize(data->disp, size.width(), size.height());
+}
+
+void FTWidget::watch()
+{
+	if (!data)
+		return;
+	const uint64_t now = os_gettime_ns();
+	// This runs on OBS's window thread, four times a second: a long wait between two calls means OBS's window was
+	// busy, and then every dock stood still, not only this picture.
+	if (watch_ns && now - watch_ns > 1500000000ULL)
+		blog(LOG_WARNING, "dock: OBS's window did not respond for %.1f s (its docks and buttons stood still)",
+		     (double)(now - watch_ns) * 1e-9);
+	watch_ns = now;
+
+	const long done = os_atomic_load_long(&data->draw_done);
+	const long calls = os_atomic_load_long(&data->draw_calls);
+	const long busy = os_atomic_load_long(&data->draw_busy);
+	const long nosize = os_atomic_load_long(&data->draw_nosize);
+	QWindow *w = windowHandle();
+	const bool expected = data->disp && isVisible() && w && w->isExposed();
+	if (!expected || done != seen_done) {
+		if (still_logged)
+			blog(LOG_INFO, "dock preview: drawn again after %.1f s", (double)(now - still_since_ns) * 1e-9);
+		still_since_ns = 0;
+		still_logged = false;
+	} else if (!still_since_ns) {
+		still_since_ns = now;
+		still_calls = calls;
+		still_busy = busy;
+		still_nosize = nosize;
+	} else if (!still_logged && now - still_since_ns > 1000000000ULL) {
+		still_logged = true;
+		const long c = calls - still_calls, b = busy - still_busy, z = nosize - still_nosize;
+		blog(LOG_WARNING,
+		     "dock preview: not drawn for %.1f s: %s (asked %ld times, dock busy %ld, no picture %ld)",
+		     (double)(now - still_since_ns) * 1e-9,
+		     c == 0  ? "OBS did not draw this window (graphics card busy, or OBS holds the window back)"
+		     : z > b ? "the source gave no picture"
+			     : "the dock was busy",
+		     c, b, z);
+	}
+	seen_done = done;
 }
 
 void FTWidget::CreateDisplay()
 {
 	if (!data)
 		return;
-	if (data->disp || !windowHandle()->isExposed())
+	if (data->disp || !windowHandle() || !windowHandle()->isExposed())
 		return;
 
-	blog(LOG_INFO, "FTWidget::CreateDisplay %p", this);
+	blog(LOG_INFO, "dock preview: display opened");
 
 	QSize size = GetPixelSize(this);
 	gs_init_data info = {};
@@ -141,9 +250,7 @@ void FTWidget::resizeEvent(QResizeEvent *event)
 {
 	QWidget::resizeEvent(event);
 	CreateDisplay();
-
-	QSize size = GetPixelSize(this);
-	obs_display_resize(data->disp, size.width(), size.height());
+	resizeDisplay();
 }
 
 void FTWidget::paintEvent(QPaintEvent *)
@@ -163,13 +270,12 @@ void FTWidget::closeEvent(QCloseEvent *)
 
 void FTWidget::setShown(bool shown)
 {
-	if (shown && !data->disp) {
+	if (!data)
+		return;
+	if (shown && !data->disp)
 		CreateDisplay();
-	}
-	if (!shown && data->disp) {
-		obs_display_destroy(data->disp);
-		data->disp = NULL;
-	}
+	if (!shown)
+		DestroyDisplay("the dock was closed");
 }
 
 // A point on the widget to the picture's pixels, through the same fit as draw() (the picture letterboxed in the

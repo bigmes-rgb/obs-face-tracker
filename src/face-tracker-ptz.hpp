@@ -19,6 +19,9 @@ struct face_tracker_ptz
 	bool rendered;
 	uint64_t track_interval_ns; // minimum time between frames handed to the detector/trackers; 0 = every frame
 	uint64_t last_stage_ns;
+	uint64_t last_frame_ns; // the camera's newest picture came in then (filter_video); 0 = none yet
+	uint64_t frame_gap_ns;  // the camera's pictures have been missing for this long (0 = they are coming)
+	uint64_t head_moved_ns; // the head was last seen turning then, whoever turned it (tracking, joystick, a preset)
 	uint32_t diag_width, diag_height;
 	float diag_scale;
 	bool is_active;

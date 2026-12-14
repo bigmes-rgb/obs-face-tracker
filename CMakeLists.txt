@@ -60,10 +60,14 @@ else()
 	add_library(dlib ALIAS dlib::dlib)
 endif()
 
-# The build number (the release is "x70-<build>"); the tracking core reports it, and "Update tracking now" compares it.
-# The owner's log server ("https://..."), offered in the X70 Head window so only the switch is needed; empty: typed there.
+# The owner's log receiver (tools/telemetry-server), offered in the X70 Head window so that switching "Logs to your
+# server" on is all there is to do. It takes nothing from a PC it has not accepted. Another server: -D X70_UPLINK_URL=...
 set(X70_UPLINK_URL "" CACHE STRING "Address of the owner's log receiver")
+if(NOT X70_UPLINK_URL)
+	set(X70_UPLINK_URL "https://x70.167-172-198-91.sslip.io")
+endif()
 set_source_files_properties(src/x70-uplink-host.cpp PROPERTIES COMPILE_DEFINITIONS "X70_UPLINK_URL=\"${X70_UPLINK_URL}\"")
+# The build number (the release is "x70-<build>"); the tracking core reports it, and "Update tracking now" compares it.
 set(X70_BUILD 0 CACHE STRING "Build number of this X70 build (0 for a local build)")
 # (only on the two files that use it, so a new number does not rebuild everything)
 set_source_files_properties(src/x70-brain-core.cpp src/x70-v2.cpp PROPERTIES COMPILE_DEFINITIONS "X70_BUILD=${X70_BUILD}")

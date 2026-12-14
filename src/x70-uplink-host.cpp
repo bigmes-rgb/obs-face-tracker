@@ -22,6 +22,11 @@
 #ifndef X70_UPLINK_URL
 #define X70_UPLINK_URL ""
 #endif
+// (the build must hand the address over whole: "https://..." or nothing)
+static_assert(sizeof(X70_UPLINK_URL) == 1 ||
+		      (sizeof(X70_UPLINK_URL) > 12 && X70_UPLINK_URL[0] == 'h' && X70_UPLINK_URL[4] == 's' &&
+		       X70_UPLINK_URL[5] == ':' && X70_UPLINK_URL[6] == '/' && X70_UPLINK_URL[7] == '/'),
+	      "X70_UPLINK_URL must be an https:// address");
 
 namespace x70uplink {
 namespace {

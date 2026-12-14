@@ -64,6 +64,9 @@ struct truth_s
 	int motion = 0;
 	float known_delay = -1.0f; // the delay the automatic calibration already knows (s; < 0 none)
 	float head_late = 0.0f;    // s: the head's angles stamped this late (a camera link out of step, 29 Nov)
+	// A Wi-Fi spell: no report from the head between these times (13 Dec 2026: 37 such spells of 1-2.4 s in 20
+	// minutes); with gap_every, a report every so often through it (the link's late replies, each with its true time)
+	double gap0 = -1.0, gap1 = -1.0, gap_every = 0.0;
 };
 
 // Wanted head speeds (degrees / s) of the ordinary movements.
@@ -144,7 +147,11 @@ static x70::calib_result run_calibration(const truth_s &tr, float &gm_ratio)
 			cam_t = head_t - 0.5f * tr.back_tilt;
 		else if (head_t - cam_t < -0.5f * tr.back_tilt)
 			cam_t = head_t + 0.5f * tr.back_tilt;
-		if (t >= next_report) {
+		if (t >= next_report && t >= tr.gap0 && t < tr.gap1) {
+			next_report += tr.gap_every > 0.0 ? tr.gap_every : 0.025;
+			if (tr.gap_every > 0.0)
+				cal.add_head(t + (ud(rng) - 0.5) * 0.002, head_p, head_t);
+		} else if (t >= next_report) {
 			next_report += 0.025;
 			cal.add_head(t + tr.head_late + (ud(rng) - 0.5) * 0.002, head_p,
 				     head_t); // the head reports its motor angle
@@ -365,6 +372,52 @@ int main()
 		const auto r = run_calibration(tr, ratio);
 		printf(" plain wall: %s\n", r.message.c_str());
 		check(!r.ok, "a plain wall is refused", r.ok, "0");
+	}
+	// A spell without reports from the head inside the 12 s (Wi-Fi). The angle across it used to be a straight line
+	// between the reports on either side: the fit was still accepted, and the X70's 0.10 degrees of gear play came
+	// out as anything from 0.00 to 0.19 (the church, 13 Dec 2026: 0.13, 0.05, 0.10, 0.04 in four recordings). With
+	// "reports through it": the link's late replies, five a second, each with the time the head measured it.
+	printf("\n== Automatic calibration with 1.3 s without reports from the head (joystick, the X70's 0.10 deg play)\n");
+	{
+		const double gaps[][2] = {{3.2, 4.5}, {4.6, 5.9}, {6.6, 7.9}, {7.6, 8.9}, {0.6, 1.9}, {9.0, 10.3}};
+		float play_lo = 9.0f, play_hi = 0.0f, f_worst = 0.0f, d_worst = 0.0f;
+		int accepted = 0, measured = 0, n = 0;
+		for (int through = 0; through < 2; through++)
+			for (const auto &g : gaps) {
+				truth_s tr;
+				tr.motion = 1;
+				tr.hfov = 9.0f;
+				tr.delay = 0.175f;
+				tr.back_pan = 0.10f;
+				tr.gap0 = g[0];
+				tr.gap1 = g[1];
+				tr.gap_every = through ? 0.2 : 0.0;
+				float ratio = 0;
+				const auto r = run_calibration(tr, ratio);
+				const float f_true = 960.0f / std::tan(0.5f * tr.hfov * 3.14159265f / 180.0f);
+				printf(" no reports %.1f-%.1f s%s: picture %.3f of true, delay %.3f s%s, pan play %.2f deg%s\n",
+				       g[0], g[1], through ? " (reports through it, late)" : "", r.f_px / f_true,
+				       r.delay, r.delay_measured ? "" : " (not measurable)", r.backlash_pan,
+				       r.backlash_pan_measured ? "" : " (not measurable)");
+				n++;
+				accepted += r.ok && r.r2 >= 0.99f;
+				f_worst = std::max(f_worst, std::fabs(r.f_px / f_true - 1.0f));
+				if (r.delay_measured)
+					d_worst = std::max(d_worst, std::fabs(r.delay - tr.delay));
+				if (r.backlash_pan_measured) {
+					measured++;
+					play_lo = std::min(play_lo, r.backlash_pan);
+					play_hi = std::max(play_hi, r.backlash_pan);
+				}
+			}
+		check(accepted == n, "every window still gives an answer", accepted, "all 12");
+		check(f_worst < 0.02f, "picture width / true, worst (it was up to 5 % out)", 1.0f + f_worst,
+		      "1 +/- 0.02");
+		check(d_worst < 0.012f, "video delay where measured, worst (s off; it was up to 0.03)", d_worst,
+		      "< 0.012");
+		check(measured >= 10 && play_lo >= 0.07f && play_hi <= 0.13f,
+		      "pan play where measured: lowest (deg; true 0.10, it was 0.00-0.19)", play_lo, "0.07 - 0.13");
+		check(play_hi <= 0.13f, "...highest", play_hi, "<= 0.13");
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

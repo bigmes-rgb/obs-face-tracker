@@ -194,7 +194,7 @@ int main(int argc, char **argv)
 	const char *mode =
 		argc > 2
 			? argv[2]
-			: "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost / lag-reconnect / legacy-stop
+			: "v2"; // v2 / legacy / blocked / late / outage / refuse / slow-connect / proto-lost / lag-reconnect / legacy-stop / held-reply
 	if (strcmp(mode, "slow-connect") == 0)
 		return slow_connect_test(port);
 	obs_data_t *d = obs_data_create();
@@ -331,6 +331,67 @@ int main(int argc, char **argv)
 		      "old connection answering again: link up again, without a new connection (s after drive start)",
 		      t_back, "< 12 (the head refuses new connections until 32 s)");
 		check(link->protocol() == 2, "still protocol 2", link->protocol(), "2");
+		link->release();
+		os_sleep_ms(200);
+		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+		return failures;
+	}
+	if (strcmp(mode, "held-reply") == 0) {
+		// Replies stop for 1.2 s, 1.2 s, 2.2 s and 0.4 s and then come all at once, in order (tests/lag-proxy.py
+		// --hold: one packet from the head lost on the Wi-Fi and sent again), while the head turns at a steady
+		// 4 deg/s. 13 Dec 2026: the first reply after such a spell, 1.2 s old, was taken for the answer to the
+		// request then waiting and stamped with the present time (the camera seemed 3.8 degrees from where it
+		// was), and the plugin sent no speeds for 0.7 s at a time, so the head's own stop timer (0.6 s) braked it.
+		std::vector<ptz_backend::head_report> all;
+		const double t0 = now_s();
+		while (now_s() - t0 < 14.5) {
+			link->set_speed_deg(4.0f, 0.0f);
+			std::vector<ptz_backend::head_report> r;
+			link->take_reports(r);
+			all.insert(all.end(), r.begin(), r.end());
+			os_sleep_ms(15);
+		}
+		link->set_speed_deg(0, 0);
+		// at a steady speed every report lies on one line, pan = c + 4 t; c from the middle one
+		std::vector<double> cs;
+		size_t first = all.size();
+		for (size_t i = 0; i < all.size(); i++)
+			if (all[i].t - t0 > 1.5) {
+				first = (std::min)(first, i);
+				cs.push_back(all[i].pan - 4.0 * (all[i].t - t0));
+			}
+		std::vector<double> sorted = cs;
+		std::sort(sorted.begin(), sorted.end());
+		const double c = sorted.empty() ? 0.0 : sorted[sorted.size() / 2];
+		double off_line = 0.0, gap = 0.0, slowest = 99.0;
+		bool mono = true;
+		int in_holds = 0;
+		for (size_t i = first; i < all.size(); i++) {
+			off_line = (std::max)(off_line, std::fabs(cs[i - first] - c));
+			slowest = (std::min)(slowest, (double)all[i].vpan);
+			if (i > first) {
+				gap = (std::max)(gap, all[i].t - all[i - 1].t);
+				mono &= all[i].t > all[i - 1].t;
+			}
+		}
+		// requests go out 25 ms apart, and 0.2 s apart while replies are held up: count the reports from those
+		for (size_t i = first; i + 1 < all.size(); i++)
+			if (all[i + 1].t - all[i].t > 0.1)
+				in_holds++;
+		ptz_backend::link_stats ls;
+		link->take_link_stats(ls);
+		check(all.size() > 300, "angle reports received", (double)all.size(), "> 300");
+		check(off_line < 0.15, "every report is where the head was at its time (deg off its path, worst)",
+		      off_line, "< 0.15");
+		check(mono, "report times keep increasing", mono, "1");
+		check(gap < 0.30, "the head's path through the spells is known (s between reports, worst)", gap,
+		      "< 0.30");
+		check(in_holds >= 20, "...from the replies that were held up (reports more than 0.1 s apart)", in_holds,
+		      ">= 20");
+		check(slowest > 3.9, "the head kept getting its speeds: it never braked (deg/s, slowest)", slowest,
+		      "> 3.9");
+		check(ls.reconnects == 0 && link->link_up(), "the connection was kept (reconnects)", ls.reconnects,
+		      "0");
 		link->release();
 		os_sleep_ms(200);
 		printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);

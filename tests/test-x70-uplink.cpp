@@ -347,7 +347,7 @@ int main(int argc, char **argv)
 		      "the PC named beforehand was not accepted by itself: %s", a2.status(lvl).c_str());
 		CHECK(post("a-strangers-key-0123456789abcdef", "AUTO-PC") == 401, "a second key wrote under that name");
 		const int asked =
-			atoi(run("curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Authorization: "
+			atoi(run("curl -s -o /dev/null -w '%{http_code}' --max-time 5 -d '' -X POST -H 'Authorization: "
 				 "Bearer a-strangers-key-0123456789abcdef' '" +
 				 base + "/x70/v1/enrol?dev=AUTO-PC'")
 				     .c_str());

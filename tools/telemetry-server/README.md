@@ -34,8 +34,15 @@ curl -s https://<your host>/x70/v1/health           # ok
 
 ## Accepting the OBS PC (nobody types a key)
 
-On the OBS PC: X70 Head window, System, "Logs to your server", the address `https://<your host>`, and the switch
-on. The PC makes a key of its own and asks to be accepted; its card shows a six-character code. Here:
+On the OBS PC: X70 Head window, System, "Logs to your server", and the switch on (the address `https://<your
+host>` is already there when the plugin's release was built with it). The PC makes a key of its own and asks to
+be accepted.
+
+The easy way: put the OBS PC's computer name in the service file (`--auto-accept <name>`) before it first asks.
+The first key that asks under that name is accepted by itself, and nothing else is needed. A second key under the
+same name is not.
+
+By hand instead: the PC's card shows a six-character code. Here:
 
 ```sh
 X="python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry"

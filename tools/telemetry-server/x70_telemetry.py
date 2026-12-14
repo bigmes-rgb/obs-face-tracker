@@ -20,6 +20,7 @@ code, and whoever runs this machine accepts it:
       x70_telemetry.py --dir <dir> --pending            who is asking, and their codes
       x70_telemetry.py --dir <dir> --accept <device> <code>
       x70_telemetry.py --dir <dir> --forget <device>
+Or name the PC beforehand (--auto-accept <device>): the first key that asks under that name is accepted by itself.
 Only the key's SHA-256 is kept here. (--write-key-file adds one key that may write as any device; not needed.)
 Reading: one key in a file (--read-key-file), 24 characters or more. Keys go as "Authorization: Bearer <key>",
 never on a command line, never in a repository.
@@ -49,7 +50,8 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,119}$")
 
 
 class Store:
-    def __init__(self, root, quota_mb):
+    def __init__(self, root, quota_mb, auto_accept=()):
+        self.auto_accept = set(auto_accept)
         self.root = os.path.abspath(root)
         self.quota = quota_mb << 20
         self.lock = threading.Lock()  # one writer at a time
@@ -84,6 +86,13 @@ class Store:
                         return False, code  # still waiting
             except (OSError, UnicodeDecodeError):
                 pass
+            dd = os.path.join(self.root, "_devices")
+            if dev in self.auto_accept and not os.path.exists(os.path.join(dd, dev)):
+                # the owner named this PC beforehand: the first key that asks under its name is the PC's
+                os.makedirs(dd, exist_ok=True)
+                with open(os.path.join(dd, dev), "w", encoding="ascii") as f:
+                    f.write(h + "\n")
+                return True, code
             now = time.time()
             if now - self.last_enrol < 2.0:  # strangers cannot keep this busy
                 return None, code
@@ -338,13 +347,18 @@ def main():
     ap.add_argument("--dir", required=True, help="where the files go")
     ap.add_argument("--write-key-file", help="optional: one key that may write as any device")
     ap.add_argument("--read-key-file")
+    ap.add_argument("--auto-accept", action="append", default=[], metavar="DEVICE",
+                    help="accept the first PC that asks under this name by itself (may be given more than once)")
     ap.add_argument("--pending", action="store_true", help="list the PCs asking to be accepted, then exit")
     ap.add_argument("--accept", nargs=2, metavar=("DEVICE", "CODE"), help="accept that PC, then exit")
     ap.add_argument("--forget", metavar="DEVICE", help="that PC may no longer write, then exit")
     ap.add_argument("--port", type=int, default=8091)
     ap.add_argument("--quota-mb", type=int, default=3000, help="disk limit; the oldest files go first")
     a = ap.parse_args()
-    store = Store(a.dir, a.quota_mb)
+    for d in a.auto_accept:
+        if not DEV_RE.match(d):
+            sys.exit("--auto-accept %s: not a device name" % d)
+    store = Store(a.dir, a.quota_mb, a.auto_accept)
     if a.pending:
         rows = store.pending()
         for n, h, age in rows:

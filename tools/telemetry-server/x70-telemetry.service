@@ -1,6 +1,7 @@
 # The X70 tracker's log receiver. Copy to /etc/systemd/system/, then: systemctl daemon-reload && systemctl enable --now x70-telemetry
 # It runs as its own throwaway user, sees only its own folder, and is held to a small share of the machine, so it
 # cannot get in the way of anything else that runs here.
+# --auto-accept <name>: the OBS PC's computer name; the first PC that asks under it is accepted by itself.
 [Unit]
 Description=X70 tracker log receiver
 After=network.target
@@ -9,7 +10,7 @@ After=network.target
 DynamicUser=yes
 StateDirectory=x70-telemetry
 LoadCredential=read_key:/etc/x70/read_key
-ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --read-key-file %d/read_key --port 8091 --quota-mb 1500
+ExecStart=/usr/bin/python3 /opt/x70-telemetry/x70_telemetry.py --dir /var/lib/x70-telemetry --read-key-file %d/read_key --port 8091 --quota-mb 1500 --auto-accept OBS-PC
 Restart=on-failure
 RestartSec=5
 

@@ -91,8 +91,9 @@ struct server
 	void start()
 	{
 		const int rc = system(("python3 '" + script + "' --dir '" + dir + "' --write-key-file '" + root +
-				       "/wkey' --read-key-file '" + root + "/rkey' --port " + std::to_string(port) +
-				       " --quota-mb 50 > '" + root + "/server.log' 2>&1 & echo $! > '" + root + "/pid'")
+				       "/wkey' --read-key-file '" + root + "/rkey' --auto-accept AUTO-PC --port " +
+				       std::to_string(port) + " --quota-mb 50 > '" + root +
+				       "/server.log' 2>&1 & echo $! > '" + root + "/pid'")
 					      .c_str());
 		(void)rc;
 		for (int i = 0; i < 50; i++) {
@@ -331,6 +332,26 @@ int main(int argc, char **argv)
 		CHECK(post(key, "_devices") == 401, "a device name that is one of the receiver's own folders");
 		CHECK(system((cli + "--forget NEW-PC >/dev/null").c_str()) == 0 && post(key, "NEW-PC") == 401,
 		      "a forgotten PC still writes");
+
+		// a PC the owner named beforehand: switched on, and its files arrive with nothing else done
+		engine a2(root + "/state3", curl_post);
+		a2.watch(root + "/pc/obs-logs", {".txt"}, "auto ");
+		settings s3;
+		s3.on = true;
+		s3.url = base;
+		s3.device = "AUTO-PC";
+		a2.set(s3);
+		for (int i = 0; i < 10 && a2.behind() != 0; i++, now += 2.0)
+			a2.step(now);
+		CHECK(slurp(root + "/srv/AUTO-PC/auto 2026-12-13 12-00-00.txt") == slurp(c),
+		      "the PC named beforehand was not accepted by itself: %s", a2.status(lvl).c_str());
+		CHECK(post("a-strangers-key-0123456789abcdef", "AUTO-PC") == 401, "a second key wrote under that name");
+		const int asked =
+			atoi(run("curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Authorization: "
+				 "Bearer a-strangers-key-0123456789abcdef' '" +
+				 base + "/x70/v1/enrol?dev=AUTO-PC'")
+				     .c_str());
+		CHECK(asked == 202 || asked == 429, "a second key under that name was accepted too (%d)", asked);
 		s.key = key;
 		s.url = "http://example.org";
 		e.set(s);

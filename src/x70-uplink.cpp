@@ -267,8 +267,12 @@ void engine::scan()
 				if (!isalnum((unsigned char)f.name[0]))
 					f.name[0] = 'x';
 			}
-			const auto sz = it->file_size(ec);
-			f.size = ec ? f.size : (int64_t)sz;
+			// The size from the file itself, not from the folder's list: on Windows the list keeps the size a file
+			// had when it was opened until it is closed, so a log OBS is still writing reads as empty there.
+			std::ifstream in(it->path(), std::ios::binary | std::ios::ate);
+			const std::streamoff sz = in ? (std::streamoff)in.tellg() : (std::streamoff)-1;
+			if (sz >= 0)
+				f.size = (int64_t)sz;
 		}
 	}
 }

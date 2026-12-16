@@ -114,8 +114,11 @@ struct host
 };
 host *h = nullptr;
 
-// The head's own report, kept next to the settings and sent like any other file. Asked for only when a service
-// begins or ends and when a shake test finishes, so the head gets no extra work while it follows.
+const double HEAD_REPORT_EVERY_S = 120.0;
+
+// The head's own report, kept next to the settings and sent like any other file. Asked for when a service begins
+// or ends, when a shake test finishes, and every 2 minutes while OBS is not live; never in between during a service,
+// so the head gets no extra work while it follows.
 void write_head_report(const std::string &addr, const std::string &why)
 {
 	std::string diag, log, err;
@@ -151,9 +154,17 @@ void run()
 		std::swap(why, h->head_report);
 		addr = h->head;
 		lk.unlock();
-		if (!why.empty() && !addr.empty() && h->e->get().on)
-			write_head_report(addr, why);
 		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		// Besides the start and the end of a service: every 2 minutes while OBS is neither streaming nor recording
+		// (setting up, testing), so what the head saw is on the server without anyone copying it. Never while live.
+		static double last_report = -1e9;
+		if (why.empty() && now - last_report >= HEAD_REPORT_EVERY_S && !obs_frontend_streaming_active() &&
+		    !obs_frontend_recording_active())
+			why = "every 2 minutes while OBS is not live";
+		if (!why.empty() && !addr.empty() && h->e->get().on) {
+			write_head_report(addr, why);
+			last_report = now;
+		}
 		const double wait = h->e->step(now);
 		lk.lock();
 		h->cv.wait_for(lk, std::chrono::duration<double>(wait),

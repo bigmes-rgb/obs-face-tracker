@@ -1770,8 +1770,9 @@ void x70v2_state::direction_fine(int axis, bool said_now)
 // SteadyShot's crop. Degrees here are the head's own (its gear numbers turn motor steps into degrees), so a picture
 // measured wider than X70_WIDEST means the head counts more degrees than the camera turns: a pan gear number too low.
 // Tracking still works (it calibrates in the head's degrees), but speeds and limits in degrees are off by as much.
-// (19 Dec 2026: 77-83 degrees measured with pan gear 2.27; the pan and tilt axes also disagreed by 1.6 times.)
-static constexpr float X70_WIDEST = 70.0f; // degrees: 64 and a margin
+// (19 Dec 2026: 77-83 degrees measured with pan gear 2.27; the pan and tilt axes also disagreed by 1.6 times.) Not
+// seen when zoomed in: comparing the pan and tilt answers (f_px_tilt) would catch it at any zoom (not done yet).
+static constexpr float X70_WIDEST = 72.0f; // degrees: 64-66 and a margin for the scatter of answers (5 %)
 
 static float width_deg_of(float f_per_width)
 {

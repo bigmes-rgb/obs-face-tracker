@@ -163,6 +163,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		lead_now = 0.0f;
 		was_found = false;
 		tm = tilt_mode::rest;
+		cut_ago = 9.0f;
 		tilt_out_t = tilt_on_t = 0.0f;
 		tilt_f_ok = false;
 		o.flags |= LF_LOST;
@@ -419,6 +420,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	// ---------------- tilt ----------------
 	if (set.pan_only) {
 		tm = tilt_mode::rest;
+		cut_ago = 9.0f;
 		o.vtilt = 0.0f;
 	} else {
 		const float et =

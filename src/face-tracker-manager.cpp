@@ -648,7 +648,10 @@ void face_tracker_manager::tick(float second)
 			// pose model then "finds" a face on the chest, and the camera used to rest there with the head cut
 			// off. In that case the head is taken to be just above the picture, which sends the camera up
 			// until the top of the body comes clear of the edge.
-			head_off_top = y0 <= (float)detector_crop_t + 12.0f;
+			// (Entered within 12 px of the edge, left only beyond 24 px: on 19 Dec 2026, someone close to the
+			// camera, the box's top sat at 1-13 px and this flickered 24 times a minute, flipping tilt between
+			// "at once" and "slowly" with it.)
+			head_off_top = y0 <= (float)detector_crop_t + (head_off_top ? 24.0f : 12.0f);
 			if (head_off_top) {
 				pose_known = false;
 				top = y0 - head;

@@ -81,6 +81,7 @@ void framing_law::reset()
 	tilt_hold_t = 0.0f;
 	tilt_together_t = 0.0f;
 	tilt_pinned = false;
+	cut_ago = 9.0f;
 	out_conf = 0.0f;
 	lead_now = 0.0f;
 	pursue_left = pursue_v = pursue_deg = 0.0f;
@@ -162,6 +163,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		lead_now = 0.0f;
 		was_found = false;
 		tm = tilt_mode::rest;
+		cut_ago = 9.0f;
 		tilt_out_t = tilt_on_t = 0.0f;
 		tilt_f_ok = false;
 		o.flags |= LF_LOST;
@@ -418,6 +420,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	// ---------------- tilt ----------------
 	if (set.pan_only) {
 		tm = tilt_mode::rest;
+		cut_ago = 9.0f;
 		o.vtilt = 0.0f;
 	} else {
 		const float et =
@@ -439,7 +442,15 @@ law_output framing_law::step(const law_input &in, float dt)
 		const float room = 0.5f * H - in.head_y_deg;
 		const bool must_enter = in.head_cut || et_dec > 0.75f * room ||
 					et_dec < -0.35f * H; // far too low: a zoom
-		const bool must_stay = in.head_cut || et_dec > 0.5f * room || et_dec < -0.25f * H;
+		// The box's top edge flickers on and off the top of the picture from one look to the next (19 Dec 2026, a
+		// person close to the camera: head_cut toggled 24 times a minute, and tilt flipped between "at once" and
+		// "slowly" 66 times in 6.5 min, its speed jumping between 6-10 % and 2.5 % of the height a second each time). Once
+		// moving at once, tilt carries on while the head was cut off within the last CUT_HOLD s and is still above
+		// its place; it leaves when the head is back at its place or has stayed in the picture that long.
+		static constexpr float CUT_HOLD = 0.5f;
+		cut_ago = in.head_cut ? 0.0f : cut_ago + dt;
+		const bool cut_recent = cut_ago < CUT_HOLD && et_dec > 0.0f;
+		const bool must_stay = in.head_cut || cut_recent || et_dec > 0.5f * room || et_dec < -0.25f * H;
 		if (tilt_hold_t > 0.0f)
 			tilt_hold_t = std::max(0.0f, tilt_hold_t - dt);
 		// (held because the head point stayed pinned at the top edge while tilt went up: held until it is

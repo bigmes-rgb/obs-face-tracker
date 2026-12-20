@@ -196,6 +196,7 @@ private:
 	float tilt_hold_t = 0.0f;
 	float tilt_together_t = 0.0f;
 	bool tilt_pinned = false; // tilt held after the head point stayed pinned at the top while tilt moved up
+	float cut_ago = 9.0f;     // s since the body box last touched the top of the picture (head_cut)
 };
 
 } // namespace x70

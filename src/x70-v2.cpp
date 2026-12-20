@@ -1817,8 +1817,9 @@ std::string x70v2_state::calibration_text() const
 		 when, set.f_per_width > 0.0f ? 2.0 * std::atan(0.5 / set.f_per_width) / RADF : 0.0,
 		 1000.0f * set.delay, set.back_pan, set.back_tilt);
 	if (width_deg_of(set.f_per_width) > X70_WIDEST)
-		return std::string(b) + " That is wider than the X70 can see (about 64 degrees): check the head's pan gear "
-					"number.";
+		return std::string(b) +
+		       " That is wider than the X70 can see (about 64 degrees): check the head's pan gear "
+		       "number.";
 	return b;
 }
 

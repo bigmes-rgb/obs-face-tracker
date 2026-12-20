@@ -351,6 +351,7 @@ void x70v2_state::finish_solve(bool &save_calibration)
 			delay_known = delay_known || result.delay_measured;
 			play_known = true;
 			apply(s2, width, height);
+			check_width();
 			est.reset();
 			law.reset();
 			save_calibration = true;
@@ -437,6 +438,7 @@ void x70v2_state::finish_solve(bool &save_calibration)
 		return;
 	s3.cal_source = "automatic";
 	apply(s3, width, height);
+	check_width();
 	if (big_change) {
 		est.reset();
 		law.reset();
@@ -1764,6 +1766,35 @@ void x70v2_state::direction_fine(int axis, bool said_now)
 		    axis ? "tilt" : "pan", was ? " (the reversed warning is cleared and tilt is free)" : "");
 }
 
+// The X70's lens is 29 mm (35 mm equivalent) at its widest: about 64 degrees across a 16:9 picture, less with
+// SteadyShot's crop. Degrees here are the head's own (its gear numbers turn motor steps into degrees), so a picture
+// measured wider than X70_WIDEST means the head counts more degrees than the camera turns: a pan gear number too low.
+// Tracking still works (it calibrates in the head's degrees), but speeds and limits in degrees are off by as much.
+// (19 Dec 2026: 77-83 degrees measured with pan gear 2.27; the pan and tilt axes also disagreed by 1.6 times.)
+static constexpr float X70_WIDEST = 70.0f; // degrees: 64 and a margin
+
+static float width_deg_of(float f_per_width)
+{
+	return f_per_width > 0.0f ? 2.0f * std::atan(0.5f / f_per_width) / RADF : 0.0f;
+}
+
+void x70v2_state::check_width()
+{
+	const float w = width_deg_of(set.f_per_width);
+	if (w <= X70_WIDEST) {
+		too_wide_said = false;
+		return;
+	}
+	if (too_wide_said)
+		return;
+	too_wide_said = true;
+	say(by_plugin, "calibration", LOG_WARNING,
+	    "the picture measured %.0f degrees wide in the head's degrees, wider than the X70 can see (about 64 at its "
+	    "widest). The head counts more degrees than the camera turns: check its pan gear number (Setup tab, "
+	    "Gears: count the teeth of the big gear and of the motor's gear; big / small). Tracking still works.",
+	    w);
+}
+
 std::string x70v2_state::calibration_text() const
 {
 	if (set.cal_source != "automatic")
@@ -1784,6 +1815,9 @@ std::string x70v2_state::calibration_text() const
 		 "gear play pan %.2f / tilt %.2f degrees. It keeps refining this while the camera moves.",
 		 when, set.f_per_width > 0.0f ? 2.0 * std::atan(0.5 / set.f_per_width) / RADF : 0.0,
 		 1000.0f * set.delay, set.back_pan, set.back_tilt);
+	if (width_deg_of(set.f_per_width) > X70_WIDEST)
+		return std::string(b) + " That is wider than the X70 can see (about 64 degrees): check the head's pan gear "
+					"number.";
 	return b;
 }
 

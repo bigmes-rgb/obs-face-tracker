@@ -625,9 +625,53 @@ static void profile_tests()
 	      "<= decel * dt");
 }
 
+// The body box's top edge flickers on and off the top of the picture (19 Dec 2026: someone close to the camera, arms
+// up; head_cut toggled 24 times a minute). Tilt flipped between "at once" (must) and "slowly" (reframe) with every
+// flicker, its speed jumping between 6-10 % and 2.5 % of the height a second. It must stay "at once" through the flicker, and
+// still leave it within about half a second once the head stays in the picture.
+static void tilt_flicker_test()
+{
+	printf("\n== tilt: the body box flickering at the top edge\n");
+	x70::framing_law law;
+	law.set = normal_settings();
+	const float W = HFOV, H = HFOV * 9.0f / 16.0f, dt = 1.0f / 30.0f;
+	x70::law_input in;
+	in.found = true;
+	in.width_deg = W;
+	in.height_deg = H;
+	in.head_y_deg = 0.5f * H - law.set.headroom * H;
+	in.body_deg = 0.9f * H;
+	int changes = 0, must_frames = 0;
+	x70::tilt_mode last = x70::tilt_mode::rest;
+	float t_left = -1.0f;
+	for (int i = 0; i < 90; i++) { // 3 s: the box touches the top on two looks out of three
+		in.t = i * dt;
+		in.head_cut = i % 3 != 0;
+		in.subj_head = in.head_cut ? 0.55f * H : in.head_y_deg + 0.04f * H; // above the picture, or the pose's head
+		const x70::law_output o = law.step(in, dt);
+		if (i > 0 && o.tmode != last)
+			changes++;
+		must_frames += o.tmode == x70::tilt_mode::must;
+		last = o.tmode;
+	}
+	check(changes <= 1, "tilt mode changes while the box flickers at the top (3 s)", changes, "<= 1");
+	check(must_frames >= 88, "tilt moves at once all through the flicker (frames of 90)", must_frames, ">= 88");
+	for (int i = 0; i < 60; i++) { // then the box stays clear of the top: the pose's head, 4 % above its place
+		in.t = 3.0f + i * dt;
+		in.head_cut = false;
+		in.subj_head = in.head_y_deg + 0.04f * H;
+		const x70::law_output o = law.step(in, dt);
+		if (t_left < 0.0f && o.tmode != x70::tilt_mode::must)
+			t_left = (i + 1) * dt;
+	}
+	check(t_left > 0.0f && t_left <= 0.6f, "leaves \"at once\" after the head stays in the picture (s)", t_left,
+	      "0 .. 0.6");
+}
+
 int main(int argc, char **argv)
 {
 	profile_tests();
+	tilt_flicker_test();
 	config c;
 	scenarios(c, "Normal feel, Medium box, video path 100 ms, follower", true);
 	real_test_scenarios(c);

@@ -144,6 +144,8 @@ private:
 	bool stored_delay_warned = false;             // said once that a stored delay was impossible
 	double auto_block_until = 0.0;                // no automatic window over a button calibration or a time off air
 	int auto_tries = 0, auto_rejected = 0, auto_accepted = 0;
+	bool too_wide_said = false; // the "wider than an X70 can see" warning was given for this width
+	void check_width(); // says once when the calibrated picture is wider than the X70's lens can be
 	float notlive_t =
 		0.0f; // s left of suspicion that the picture is not the X70's (blocks the automatic calibration)
 	float notlive_left = 0.0f; // s left of the hold for "not on air"

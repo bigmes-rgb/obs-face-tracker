@@ -369,6 +369,7 @@ struct one_person_rig
 		double arrive;
 		float dx, dy, px;
 		bool person, look;
+		float py = 0.0f; // his box moved down by the camera's tilt (with tilt_k_true)
 	};
 	std::deque<pic> q;
 	double next_frame = 0, next_tick = 0;
@@ -376,14 +377,19 @@ struct one_person_rig
 	bool have = false, locked = false;
 	int fn = 0;
 	float F = F_TRUE; // focal length in pixels (the picture's width in degrees)
+	// > 0: the picture slides up and down too, this many times as far for a degree of tilt as for one of pan (the
+	// head's tilt and pan gear numbers do not agree); 0: no vertical slide (as before)
+	float tilt_k_true = 0.0f;
+	float prev_tilt = 0;
 
-	explicit one_person_rig(const std::string &dir, float hfov = HFOV)
+	// hfov: the picture's true width, degrees; stored_hfov: the calibration's (0: the same)
+	explicit one_person_rig(const std::string &dir, float hfov = HFOV, float stored_hfov = 0.0f)
 	{
 		F = 960.0f / std::tan(0.5f * hfov * RAD);
 		pt.manual = true;
 		v2.session_dir = dir;
 		x70v2_settings set;
-		set.f_per_width = F / W;
+		set.f_per_width = (stored_hfov > 0.0f ? 960.0f / std::tan(0.5f * stored_hfov * RAD) : F) / W;
 		set.delay = DELAY;
 		set.back_pan = BACK_PAN;
 		set.back_tilt = BACK_TILT;
@@ -411,13 +417,18 @@ struct one_person_rig
 				pic pc{t + DELAY, 0.0f, 0.0f, 0.0f, false, false};
 				if (have)
 					pc.dx = -F * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
+				if (have && tilt_k_true > 0.0f)
+					pc.dy = F * tilt_k_true * std::tan((head.cam_t - prev_tilt) * RAD) + 0.3f * nd(rng);
 				pc.px = 0.5f * W + F * std::tan((subj - phys) * RAD);
+				if (tilt_k_true > 0.0f) // (he stands on the stage: the camera tilting up moves him down)
+					pc.py = F * tilt_k_true * std::tan(head.cam_t * RAD);
 				pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
 				pc.look = fn % 4 == 0;
 				fn++;
 				q.push_back(pc);
 			}
 			prev_phys = phys;
+			prev_tilt = head.cam_t;
 			have = pictures;
 		}
 		while (!q.empty() && q.front().arrive <= t) {
@@ -431,8 +442,8 @@ struct one_person_rig
 					memset(&d, 0, sizeof d);
 					d.x0 = pc.px - 120.0f;
 					d.x1 = pc.px + 120.0f;
-					d.y0 = 240.0f;
-					d.y1 = 840.0f;
+					d.y0 = 240.0f + pc.py;
+					d.y1 = 840.0f + pc.py;
 					d.score = 0.9f;
 					dets.push_back(d);
 				}
@@ -445,7 +456,8 @@ struct one_person_rig
 				if (pt.follow_wanted(a, b, c, e))
 					pt.follow_started();
 			} else if (pc.person) {
-				pt.follow_update(pc.arrive, pc.px - 120.0f, 240.0f, pc.px + 120.0f, 840.0f, 0.8f);
+				pt.follow_update(pc.arrive, pc.px - 120.0f, 240.0f + pc.py, pc.px + 120.0f, 840.0f + pc.py,
+						 0.8f);
 			}
 		}
 		if (t >= next_tick) {
@@ -524,6 +536,149 @@ static int pan_reversed_test(const std::string &dir)
 	check(std::fabs(subj - phys) < 2.0f, "then the tracker follows him again (deg off at the end)",
 	      std::fabs(subj - phys), "< 2");
 	check(!r.v2.tilt_reversed, "tilt is not called reversed", r.v2.tilt_reversed, "0");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures;
+}
+
+// The calibration in use was made at another zoom (20 Dec 2026: the worship's, 27.2 degrees, kept for a sermon shot
+// about 16 degrees wide), and a degree of tilt slides the picture 1.77 times as far as a degree of pan (the head's tilt
+// and pan gear numbers do not agree). Every move ran 1.7 times too far and tilt bounced. The picture must tell both
+// within a few moves, by itself: pan from his walks (the tracker's moves), tilt from the operator's joystick tilts.
+static int picture_scale_test(const std::string &dir)
+{
+	printf("== a calibration from another zoom and tilt's scale off: both measured from the picture in a few moves\n");
+	std::remove((dir + "/x70-learned.txt").c_str());
+	const float HF = 16.0f, K = 1.77f;
+	one_person_rig r(dir, HF, 27.2f);
+	r.tilt_k_true = K;
+	const float f_true = r.F / W;
+	// his walks (degrees a second, from - to), and the joystick's tilts while the operator has it
+	struct seg
+	{
+		double t0, t1;
+		float v;
+	};
+	static const seg walks[] = {{6.0, 8.5, 1.2f},   {13.0, 15.5, -1.2f}, {20.0, 22.5, 1.2f},
+				    {27.0, 29.5, -1.2f}, {56.0, 58.5, 1.2f},  {63.0, 65.5, -1.2f}};
+	static const seg tilts[] = {{36.0, 38.0, 0.5f}, {40.0, 42.0, -0.5f}, {44.0, 46.0, 0.5f}, {48.0, 50.0, -0.5f}};
+	double pan_at = -1.0, tilt_at = -1.0;
+	int saved = 0;
+	float subj = 0.0f, off_end = 0.0f;
+	for (double t = 0.0; t < 72.0; t += 0.001) {
+		for (const seg &g : walks)
+			if (t >= g.t0 && t < g.t1)
+				subj += g.v * 0.001f;
+		r.head.joystick = t >= 34.0 && t < 52.0;
+		r.head.joy_p = r.head.joy_t = 0.0f;
+		for (const seg &g : tilts)
+			if (t >= g.t0 && t < g.t1)
+				r.head.joy_t = g.v;
+		r.step(t, r.head.cam_p, subj, true);
+		off_end = std::fabs(subj - r.head.cam_p) / HF;
+		if (pan_at < 0.0 && std::fabs(r.v2.set.f_per_width / f_true - 1.0f) < 0.05f)
+			pan_at = t;
+		bool sure = false;
+		const float k = r.v2.tilt_scale(sure);
+		if (tilt_at < 0.0 && sure && std::fabs(k / K - 1.0f) < 0.08f)
+			tilt_at = t;
+		if (pan_at >= 0.0 && saved == 0 && r.v2.set.cal_source == "automatic")
+			saved = 1;
+	}
+	r.finish();
+	bool sure = false;
+	const float k = r.v2.tilt_scale(sure);
+	printf("  (the picture's width taken at %.1f s: %.1f degrees; tilt's scale %.2f%s at %.1f s)\n", pan_at,
+	       2.0f * std::atan(0.5f / r.v2.set.f_per_width) / RAD, k, sure ? " (confirmed)" : "", tilt_at);
+	check(pan_at > 6.0 && pan_at < 24.0, "the picture's width taken from his first three walks (s)", pan_at,
+	      "6 - 24");
+	check(saved == 1, "...stored as an automatic calibration", saved, "1");
+	check(tilt_at > 36.0 && tilt_at < 44.0, "tilt's scale taken from the joystick's first two tilts (s)", tilt_at,
+	      "36 - 44");
+	check(off_end < 0.15f, "he is still followed at the end (off the middle, share of the width)", off_end,
+	      "< 0.15");
+	// remembered: the next session starts with tilt's scale known
+	{
+		x70v2_state v2b;
+		v2b.session_dir = dir;
+		x70v2_settings set = r.v2.set;
+		set.session_log = false;
+		v2b.apply(set, (uint32_t)W, (uint32_t)H);
+		sim_head h2;
+		presenter_tracker pt2;
+		x70v2_extra ex;
+		bool save = false;
+		h2.step(0.0, 0.001);
+		v2b.tick(0.0, 1.0f / 30.0f, &h2, pt2, false, false, false, ex, save);
+		bool sure2 = false;
+		const float k2 = v2b.tilt_scale(sure2);
+		check(sure2 && std::fabs(k2 / k - 1.0f) < 0.01f, "the next session starts with tilt's scale known", k2,
+		      "as learnt");
+	}
+	// The other order: the operator tilts first, while pan's scale is still the old zoom's. Tilt's scale then comes out
+	// against that (1.77 x 1.7); once his walks show pan's scale, tilt must not be left too strong, and two more
+	// tilts give its own scale.
+	{
+		std::remove((dir + "/x70-learned.txt").c_str());
+		one_person_rig o(dir + "-tilt-first", HF, 27.2f);
+		o.tilt_k_true = K;
+		static const seg walks2[] = {{13.0, 15.5, 1.2f}, {20.0, 22.5, -1.2f}, {27.0, 29.5, 1.2f}};
+		static const seg tilts2[] = {{3.0, 5.0, 0.5f}, {6.0, 8.0, -0.5f}, {34.0, 36.0, 0.5f}, {38.0, 40.0, -0.5f}};
+		float s3 = 0.0f, strongest = 0.0f;
+		double first_at = -1.0;
+		for (double t = 0.0; t < 46.0; t += 0.001) {
+			for (const seg &w : walks2)
+				if (t >= w.t0 && t < w.t1)
+					s3 += w.v * 0.001f;
+			o.head.joystick = (t >= 2.5 && t < 9.0) || (t >= 33.0 && t < 41.0);
+			o.head.joy_p = o.head.joy_t = 0.0f;
+			for (const seg &w : tilts2)
+				if (t >= w.t0 && t < w.t1)
+					o.head.joy_t = w.v;
+			o.step(t, o.head.cam_p, s3, true);
+			bool sure4 = false;
+			const float k4 = o.v2.tilt_scale(sure4);
+			if (first_at < 0.0 && sure4)
+				first_at = t;
+			if (first_at >= 0.0) { // how strong tilt is against the picture: its scale in use, against the true one
+				const float in_use = sure4 ? k4 : 2.0f * k4;
+				const float truth = K * o.F / (o.v2.set.f_per_width * W);
+				strongest = std::max(strongest, truth / in_use);
+			}
+		}
+		o.finish();
+		bool sure5 = false;
+		const float k5 = o.v2.tilt_scale(sure5);
+		check(first_at > 3.0 && first_at < 9.0, "tilts first: a scale for tilt from its first two moves (s)", first_at,
+		      "3 - 9");
+		check(strongest < 1.05f, "...and from then on tilt is never stronger than the picture's own (x)", strongest,
+		      "< 1.05");
+		check(sure5 && std::fabs(k5 / K - 1.0f) < 0.08f, "...and its own scale after two more tilts", k5, "1.63 - 1.91");
+	}
+	// and a calibration that is right is left alone
+	{
+		std::remove((dir + "/x70-learned.txt").c_str());
+		one_person_rig g(dir + "-right", HF);
+		g.tilt_k_true = 1.0f;
+		const float f0 = g.v2.set.f_per_width;
+		float s2 = 0.0f;
+		for (double t = 0.0; t < 72.0; t += 0.001) {
+			for (const seg &w : walks)
+				if (t >= w.t0 && t < w.t1)
+					s2 += w.v * 0.001f;
+			g.head.joystick = t >= 34.0 && t < 52.0;
+			g.head.joy_p = g.head.joy_t = 0.0f;
+			for (const seg &w : tilts)
+				if (t >= w.t0 && t < w.t1)
+					g.head.joy_t = w.v;
+			g.step(t, g.head.cam_p, s2, true);
+		}
+		g.finish();
+		bool sure3 = false;
+		const float k3 = g.v2.tilt_scale(sure3);
+		check(std::fabs(g.v2.set.f_per_width / f0 - 1.0f) < 0.05f, "a right calibration: the width is kept (ratio)",
+		      g.v2.set.f_per_width / f0, "0.95 - 1.05");
+		check(std::fabs(k3 - 1.0f) < 0.1f, "...and tilt's scale stays about 1", k3, "0.9 - 1.1");
+	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }
@@ -854,7 +1009,7 @@ static int older_protocol_test(const std::string &dir)
 		}
 		closedir(d);
 	}
-	check(cols == 61, "columns", cols, "61");
+	check(cols == 64, "columns", cols, "64");
 	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
 	check(rows_p1 > 270, "rows while on protocol 1 (30 a second for 10 s)", rows_p1, "> 270");
 	check(gap < 0.2, "no hole in the log (longest gap, s)", gap, "< 0.2");
@@ -872,6 +1027,8 @@ int main(int argc, char **argv)
 		return tilt_reversed_test(dir);
 	if (argc > 2 && strcmp(argv[2], "pan-reversed") == 0)
 		return pan_reversed_test(dir);
+	if (argc > 2 && strcmp(argv[2], "picture-scale") == 0)
+		return picture_scale_test(dir);
 	if (argc > 2 && strcmp(argv[2], "picture-freeze") == 0)
 		return picture_freeze_test(dir);
 	if (argc > 2 && strcmp(argv[2], "filter-off") == 0)
@@ -1466,7 +1623,7 @@ int main(int argc, char **argv)
 			printf("    %s/%s\n", dir.c_str(), nm.c_str());
 		}
 		check(!name.empty(), "session log written", !name.empty(), "1");
-		check(cols == 61, "columns", cols, "61");
+		check(cols == 64, "columns", cols, "64");
 		check(bad_rows == 0, "every row has every column", bad_rows, "0");
 		check(rows > 3400 && rows < 3600, "rows (30 a second for 118 s)", rows, "3400 - 3600");
 		// the event log: who did what

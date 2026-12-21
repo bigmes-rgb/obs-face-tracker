@@ -53,7 +53,7 @@ float camera_geometry::pan_of(float x_px) const
 }
 float camera_geometry::tilt_of(float y_px) const
 {
-	return -std::atan((y_px - 0.5f * height) / f_px) / RAD;
+	return -std::atan((y_px - 0.5f * height) / (f_px * tilt_k)) / RAD;
 }
 float camera_geometry::x_of(float pan_deg) const
 {
@@ -61,7 +61,7 @@ float camera_geometry::x_of(float pan_deg) const
 }
 float camera_geometry::y_of(float tilt_deg) const
 {
-	return 0.5f * height - f_px * std::tan(tilt_deg * RAD);
+	return 0.5f * height - f_px * tilt_k * std::tan(tilt_deg * RAD);
 }
 float camera_geometry::width_deg() const
 {
@@ -69,7 +69,7 @@ float camera_geometry::width_deg() const
 }
 float camera_geometry::height_deg() const
 {
-	return 2.0f * std::atan(0.5f * height / f_px) / RAD;
+	return 2.0f * std::atan(0.5f * height / (f_px * tilt_k)) / RAD;
 }
 float camera_geometry::deg_per_px() const
 {

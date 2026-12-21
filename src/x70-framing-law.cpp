@@ -94,6 +94,7 @@ void framing_law::reset()
 	head_f = 0.0f;
 	was_found = false;
 	last_err = 0.0f;
+	seen_for = 0.0f;
 }
 
 law_output framing_law::step(const law_input &in, float dt)
@@ -162,6 +163,7 @@ law_output framing_law::step(const law_input &in, float dt)
 		dir = 0;
 		lead_now = 0.0f;
 		was_found = false;
+		seen_for = 0.0f;
 		tm = tilt_mode::rest;
 		cut_ago = 9.0f;
 		tilt_out_t = tilt_on_t = 0.0f;
@@ -278,7 +280,12 @@ law_output framing_law::step(const law_input &in, float dt)
 		}
 		break;
 	case pan_mode::follow:
-		if (off_t >= set.t_off && std::fabs(e) < (catching ? 0.3f * C : far_px))
+		// He stopped: the move ends near him, or (catching up with him from far off) on him. A catch-up that ran past
+		// him ends there too: while following the camera never swings back, so it stood still, following, off him
+		// until he moved again (20 Dec 2026: 6 times in 25 minutes, 10-18 % of the picture off him, the worst for
+		// 8 s). From the hold the reframe brings him back, as after any move.
+		if (off_t >= set.t_off &&
+		    (std::fabs(e) < (catching ? 0.3f * C : far_px) || (catching && dir != 0 && e * (float)dir < 0.0f)))
 			pm = pan_mode::hold;
 		break;
 	default:
@@ -326,7 +333,11 @@ law_output framing_law::step(const law_input &in, float dt)
 		// (the picture's age, the time to call him stopped, the head's lookahead), and at his speed it would run past
 		// him by that much. (Independent audit, 1 Dec: moves ending more than 3 % past him 27 % -> 10 % on the sermon.)
 		// (catching up with someone far off, the move ends on him, as before)
-		const float react = catching ? 0.0f : std::min(0.45f, in.subj_age + set.t_off + look);
+		// A head slower to act than the one this was tuned with (the link and the head itself, measured as it runs)
+		// carries the camera on that much longer after he stops: the aim allows for it, and the trim is gentler by as
+		// much (a correction that lands later must ask for less, or it overshoots and comes back).
+		const float slow = clampf(in.head_lag, 0.0f, HEAD_LAG_MAX);
+		const float react = catching ? 0.0f : std::min(0.45f + slow, in.subj_age + set.t_off + look + slow);
 		float gap = e + lead_now - vff * react;
 		// Small offsets are left alone while following: the trim takes in only what lies beyond trim_dead of the
 		// comfort box (his measured place jitters by about 1 % of the width, and a trim on all of it made the speed
@@ -335,7 +346,7 @@ law_output framing_law::step(const law_input &in, float dt)
 			const float dead = set.trim_dead * C;
 			gap = std::fabs(gap) <= dead ? 0.0f : gap - (float)sgn(gap) * dead;
 		}
-		float trim = set.kp * gap;
+		float trim = set.kp * (REACT0 / (REACT0 + slow)) * gap;
 		const float brake = 0.7f * o.pan_lim.decel; // a margin for the jerk-limited start of the braking
 		const float trim_cap = std::sqrt(2.0f * brake * std::fabs(gap));
 		if (std::fabs(trim) > trim_cap) {
@@ -375,6 +386,16 @@ law_output framing_law::step(const law_input &in, float dt)
 		break;
 	}
 	o.vpan = clampf(o.vpan, -set.v_max * W, set.v_max * W);
+	// Found again (after a loss, a hold by the operator, at the start): the first sightings may be a part of him, a
+	// box the picture's edge cuts, or someone else, and his estimate has not settled yet. The camera turns gently
+	// until he has been seen for REACQUIRE_S. (20 Dec 2026: one sighting of a box the picture's corner cut, 16 degrees
+	// off him, launched a catch-up at 24 degrees a second, and the camera swung 20 degrees to the wall.)
+	seen_for += dt;
+	const bool reacquiring = seen_for < REACQUIRE_S;
+	if (reacquiring && std::fabs(o.vpan) > REACQUIRE_V * W) {
+		o.vpan = clampf(o.vpan, -REACQUIRE_V * W, REACQUIRE_V * W);
+		o.flags |= LF_REACQUIRE;
+	}
 	o.v_rule = o.vpan;
 	// While following, changes of speed are eased over cmd_tau: what is left of the rhythm of his steps and of the
 	// jitter of his measured place does not reach the head. (The head's own S-curve only limits how fast the speed may
@@ -408,7 +429,7 @@ law_output framing_law::step(const law_input &in, float dt)
 			// when the plan would stop but the rules have not finished the move (bringing him back near the framing
 			// point), the rules finish it
 			if (u != 0.0f) {
-				o.vpan = u;
+				o.vpan = reacquiring ? clampf(u, -REACQUIRE_V * W, REACQUIRE_V * W) : u;
 				planned = true;
 				o.flags |= LF_PLANNED;
 			}

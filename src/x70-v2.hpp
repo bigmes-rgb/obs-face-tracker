@@ -23,6 +23,8 @@
 #include "presenter-tracker.hpp"
 #include "x70-calibration.hpp"
 #include "x70-framing-law.hpp"
+#include "x70-head-lag.hpp"
+#include "x70-scale.hpp"
 #include "x70-stage-estimator.hpp"
 #include "x70-status.hpp"
 #include "x70-telemetry.hpp"
@@ -96,9 +98,23 @@ struct x70v2_state
 	void presenter_event(const std::string &e);
 	// Tilt (or pan) moves the picture the wrong way: the head's direction for that axis is reversed.
 	bool tilt_reversed = false, pan_reversed = false;
+	// Tilt's picture scale against pan's as best known, and whether the picture (or a calibration) confirmed it
+	float tilt_scale(bool &sure) const
+	{
+		sure = tilt_sure;
+		return tilt_k;
+	}
+	// The analysed picture's size, pixels; false until apply() was given one
+	bool picture_size(float &w, float &h) const
+	{
+		w = (float)width;
+		h = (float)height;
+		return sized;
+	}
 
 private:
 	uint32_t width = 1920, height = 1080;
+	bool sized = false;
 	int protocol = 0;
 	bool tick_drive(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut,
 			bool following, bool paused, const x70v2_extra &extra, bool &save_calibration);
@@ -154,6 +170,41 @@ private:
 	void check_picture_follows(double now, float second);
 	void start_auto_calibration(double now);
 	void finish_solve(bool &save_calibration);
+
+	// The picture's scale, measured one whole move at a time (x70-scale.hpp). Pan: three moves that agree on a picture
+	// sliding much more or less than expected are taken at once as the picture's width (stored like an automatic
+	// calibration). Tilt: its own scale against pan's (tilt_k: the head's gear numbers may not agree), taken when two
+	// moves agree, and remembered in the session folder. Until the picture has confirmed tilt's scale, tilt drives at
+	// half strength (its degrees counted TILT_UNSURE times smaller): it may fall short, but cannot overshoot.
+	x70::scale_meter pan_meter, tilt_meter;
+	double meter_t = -1e18; // the newest picture measured
+	struct implied_s
+	{
+		double t;
+		float v;
+		bool ref = false; // (tilt) judged against what pan's moves measured just before (pan_ref_t)
+	};
+	std::deque<implied_s> pan_implied;  // each pan move's picture scale (focal length, px)
+	std::deque<implied_s> tilt_implied; // each tilt move's tilt_k
+	float tilt_k = 1.0f;                // tilt's pixels per degree against pan's, best known
+	bool tilt_sure = false;             // ... confirmed by the picture (or a calibration that measured tilt)
+	// ... and judged against pan's own scale measured at the same zoom (a calibration's, or pan's moves near those
+	// tilt moves): a pan scale that was off would have been off for tilt alike, which then is not tilt's own
+	bool tilt_ref = false;
+	double pan_ref_t = -1e18; // when the picture last told pan's scale (a pan move, a calibration)
+	bool learned_loaded = false;
+	float saved_tilt_k = 0.0f;
+	bool saved_tilt_sure = false;
+	static constexpr float TILT_UNSURE = 2.0f;
+	static constexpr float TILT_K_MIN = 0.3f, TILT_K_MAX = 3.5f;
+	void measure_scale(double now, bool &save_calibration);
+	void set_tilt_scale(float k, bool sure, bool ref); // and the geometry the law uses
+	void tilt_from_result();                           // a calibration that measured tilt's scale too
+	void learned_load();
+	void learned_save();
+	// How long the head takes to act on a speed, measured from its reports as it runs (x70-head-lag.hpp); the law
+	// allows for what it takes beyond the head it was tuned with
+	x70::head_lag_meter lag_meter;
 
 	// the law: when it last stepped, and when the drive last ran (after a gap without it, the law starts afresh)
 	double law_t = -1.0, drive_t = -1.0;

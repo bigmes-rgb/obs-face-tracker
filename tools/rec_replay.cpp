@@ -2,8 +2,10 @@
 // and every follower box from <base>.det.csv, in the order they arrived, with the camera's turn taken from <base>.csv.
 // Prints how steady the presenter's place is between looks and how far it is from the body the looks saw.
 // Build: g++ -O2 -std=c++17 -Isrc tools/rec_replay.cpp src/presenter-tracker.cpp -o rec_replay
-// Use:   rec_replay "<path>/x70-rec-20261213-135901"           (one summary line)
+// Use:   rec_replay "<path>/x70-rec-20261213-135901"           (summary lines)
 //        rec_replay "<path>/x70-rec-20261213-135901" trace    (also every place handed on, as CSV)
+//        rec_replay "<path>/x70-rec-20261213-135901" looks    (also every look: the tracker's state, people, his box)
+// The picture's size and the follow mode (automatic or LOCK) are taken from the recording, as they were on the day.
 //
 // When the tracker asks for the follower to be started again, the recorded follower boxes are moved so that they sit on
 // the look's box from then on: the real follower would have been started on that box (an approximation: the
@@ -43,14 +45,24 @@ int main(int argc, char **argv)
 	}
 	const std::string base = argv[1];
 	const bool trace = argc > 2 && !strcmp(argv[2], "trace");
+	const bool list_looks = argc > 2 && !strcmp(argv[2], "looks");
 
 	// the camera's angle over time (from the session columns), for the turn between two pictures
 	std::vector<cam_row> cam;
+	// ... and the picture's size and the follow mode
+	struct mode_row
+	{
+		double t;
+		float w, h;
+		bool manual, found;
+		float bx, by; // the presenter's box on the day: middle, and a quarter down from its top
+	};
+	std::vector<mode_row> modes;
 	{
 		std::ifstream f(base + ".csv");
 		std::string l;
 		std::vector<std::string> hdr;
-		int it = -1, ip = -1, iy = -1, ifp = -1, id = -1;
+		int it = -1, ip = -1, iy = -1, ifp = -1, id = -1, iw = -1, ih = -1, im = -1, ifd = -1, ib = -1;
 		while (std::getline(f, l)) {
 			if (l.empty() || l[0] == '#')
 				continue;
@@ -68,8 +80,25 @@ int main(int argc, char **argv)
 						ifp = (int)i;
 					else if (v[i] == "video_delay")
 						id = (int)i;
+					else if (v[i] == "pic_w")
+						iw = (int)i;
+					else if (v[i] == "pic_h")
+						ih = (int)i;
+					else if (v[i] == "manual")
+						im = (int)i;
+					else if (v[i] == "found")
+						ifd = (int)i;
+					else if (v[i] == "box_x0")
+						ib = (int)i;
 				}
 				continue;
+			}
+			if (it >= 0 && iw >= 0 && ih >= 0 && im >= 0 && ifd >= 0 && ib >= 0 &&
+			    (int)v.size() > std::max(std::max(std::max(it, iw), std::max(ih, im)), std::max(ifd, ib + 3))) {
+				const float x0 = (float)atof(v[ib].c_str()), y0 = (float)atof(v[ib + 1].c_str());
+				const float x1 = (float)atof(v[ib + 2].c_str()), y1 = (float)atof(v[ib + 3].c_str());
+				modes.push_back({atof(v[it].c_str()), (float)atof(v[iw].c_str()), (float)atof(v[ih].c_str()),
+						 v[im] == "1", v[ifd] == "1", 0.5f * (x0 + x1), y0 + 0.25f * (y1 - y0)});
 			}
 			const int need = std::max(std::max(it, ip), std::max(std::max(iy, ifp), id));
 			if (it < 0 || ip < 0 || iy < 0 || ifp < 0 || id < 0 || (int)v.size() <= need)
@@ -148,11 +177,57 @@ int main(int argc, char **argv)
 		for (const auto &x : m)
 			out.push_back({x.t, x.x, x.precise});
 	};
+	// the looks that found a person while the tracker had nobody (lost, or not chosen yet), and that found one person
+	// while the tracker counted more: seconds, up to the next look
+	double lost_seen = 0.0, twin_s = 0.0, prev_look = -1.0;
+	bool prev_lost_seen = false, prev_twin = false;
+	std::vector<std::pair<double, double>> spells; // lost while seen: start, length
 	auto finish_look = [&]() {
 		if (look_t < 0.0)
 			return;
+		if (!modes.empty()) {
+			auto m = std::lower_bound(modes.begin(), modes.end(), look_t,
+						  [](const mode_row &r, double v) { return r.t < v; });
+			if (m == modes.end())
+				m--;
+			pt.pic_w = m->w;
+			pt.pic_h = m->h;
+			pt.manual = m->manual;
+			// LOCK: the operator had chosen him before the recording began (in that mode nobody else does)
+			if (m->manual && m->found && pt.state() == presenter_tracker::st_search)
+				pt.request_lock(m->bx, m->by);
+		}
 		pt.update(persons, look_t);
 		take();
+		{
+			if (prev_look >= 0.0 && look_t - prev_look < 2.0) {
+				const double dt = look_t - prev_look;
+				if (prev_lost_seen) {
+					lost_seen += dt;
+					spells.back().second += dt;
+				}
+				if (prev_twin)
+					twin_s += dt;
+			}
+			int confident = 0;
+			for (const auto &d : persons)
+				if (d.score >= 0.5f)
+					confident++;
+			const int st = (int)pt.state();
+			const bool ls = confident > 0 && (st == (int)presenter_tracker::st_lost ||
+							  st == (int)presenter_tracker::st_search);
+			if (ls && !prev_lost_seen)
+				spells.push_back({look_t, 0.0});
+			prev_lost_seen = ls;
+			prev_twin = confident == 1 && pt.people() > 1;
+			prev_look = look_t;
+			if (list_looks) {
+				float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+				const bool have = pt.predict(look_t, x0, y0, x1, y1);
+				printf("look %.3f state %d people %d dets %d him %s %.0f,%.0f-%.0f,%.0f h %.0f\n", look_t, st,
+				       pt.people(), (int)persons.size(), have ? "yes" : "no", x0, y0, x1, y1, y1 - y0);
+			}
+		}
 		float fx0, fy0, fx1, fy1;
 		if (pt.follow_wanted(fx0, fy0, fx1, fy1)) {
 			// the recorded follower's box at the look's picture (the middle of its boxes within a tenth of a
@@ -273,6 +348,11 @@ int main(int argc, char **argv)
 	       "(%.1f/min) | from the looks' body p50 %.0f p90 %.0f p99 %.0f px\n",
 	       n_fol, n_rej, n_starts, pct(step, 0.5f), pct(step, 0.99f), pct(step, 1.0f), big,
 	       dur > 0 ? 60.0 * big / dur : 0.0, pct(err, 0.5f), pct(err, 0.9f), pct(err, 0.99f));
+	printf("lost while the looks found a person: %.1f s in %d spells", lost_seen, (int)spells.size());
+	for (const auto &sp : spells)
+		if (sp.second >= 0.5)
+			printf(" | %.2f for %.1f s", sp.first, sp.second);
+	printf("\none person found but more counted: %.1f s\n", twin_s);
 	if (trace) {
 		printf("t,x,precise\n");
 		for (const auto &o : out)

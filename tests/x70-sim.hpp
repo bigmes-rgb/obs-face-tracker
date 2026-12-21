@@ -6,6 +6,7 @@
 // Units: degrees and seconds. The picture is 1920x1080 with the field of view given in the configuration.
 
 #include "../src/x70-framing-law.hpp"
+#include "../src/x70-head-lag.hpp"
 #include "../src/x70-stage-estimator.hpp"
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,9 @@ struct config
 	float spike_len = 0.2f;
 	float head_report = 0.025f; // s between head angle reports
 	unsigned seed = 1;
+	// the plugin measures how long the head takes to act on a speed (x70-head-lag.hpp) and the law allows for what it
+	// takes beyond the head it was tuned with; false: the law is told nothing (as before 21 Dec 2026)
+	bool lag_meter = true;
 	// faults seen on the real head (29 Nov 2026 test), off unless set:
 	bool looks_too = false; // with the follower, also detector looks (every 'look' s) that see the right person
 	float slide_t0 = -1.0f, slide_len = 0.0f, slide_deg = 0.0f; // the follower slides onto someone else this far
@@ -58,6 +62,10 @@ struct trace
 	float width_deg = 13.0f, height_deg = 7.3f, body_deg = 5.0f; // as the plugin believes them
 	float true_width_deg = 13.0f, true_height_deg = 7.3f;        // as they are
 	double dt = 0.0;
+	// the head's lag as the plugin measured it (x70-head-lag.hpp): the last value (-1: never known), the fits made,
+	// and the allowance the law was given, averaged over the run
+	float lag = -1.0f, lag_extra_mean = 0.0f;
+	int lag_fits = 0;
 };
 
 // pan(t), head_top(t) of the presenter on the stage, degrees; body box height in degrees.
@@ -106,6 +114,9 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 
 	x70::stage_estimator est;
 	x70::head_history hist;
+	x70::head_lag_meter lagm;
+	double extra_sum = 0.0;
+	long extra_n = 0;
 	x70::profile_state hp, ht; // head pan / tilt profile states
 	x70::profile_limits lim_p{1, 1, 1}, lim_t{1, 1, 1};
 	bool have_lim = false;
@@ -228,6 +239,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			next_report += c.head_report;
 			const auto &r = past.front(); // where the head was report_stale ago, stamped now
 			hist.add({now, r.pan, r.tilt, r.vpan, r.vtilt});
+			lagm.reported(now, r.vpan);
 		}
 
 		// OBS tick: the law
@@ -259,6 +271,12 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			in.frame_x_deg = g.pan_of(law.set.frame_x * g.width);
 			in.head_y_deg = g.tilt_of(law.set.headroom * g.height);
 			in.head_cut = stuck || truth.y_of(sh - cam_t) < 0.0f;
+			if (c.lag_meter) {
+				lagm.update(now, x70::head_lag_meter::v_low(g.width_deg()));
+				in.head_lag = lagm.extra();
+			}
+			extra_sum += in.head_lag;
+			extra_n++;
 			out = law.step(in, (float)c.tick);
 			// VISCA: changed speeds at most 50 a second, a repeat every 0.2 s
 			const bool changed = std::fabs(out.vpan - sent_p) > 1e-3f ||
@@ -268,6 +286,7 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 				if (now < spike_until)
 					at = spike_until + c.wifi;
 				link.push_back({at, out.vpan, out.vtilt, out.pan_lim, out.tilt_lim});
+				lagm.sent(now, out.vpan, out.pan_lim, true);
 				sent_p = out.vpan;
 				sent_t = out.vtilt;
 				last_send = now;
@@ -314,6 +333,9 @@ template<class Law> inline trace run_law(const stage_path &path, const config &c
 			tr.err_tilt.push_back(out.err_tilt);
 		}
 	}
+	tr.lag = lagm.lag();
+	tr.lag_fits = lagm.fits_n();
+	tr.lag_extra_mean = extra_n ? (float)(extra_sum / (double)extra_n) : 0.0f;
 	// subject speed (smoothed over 0.17 s), for the measures
 	const size_t n = tr.t.size();
 	tr.vsubj.assign(n, 0.0f);

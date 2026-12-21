@@ -22,7 +22,10 @@ struct camera_geometry
 {
 	float width = 1920.0f, height = 1080.0f; // full-size picture, pixels
 	float f_px = 0.0f;                       // focal length in pixels of that picture; 0 = not calibrated
-	float video_delay = 0.10f;               // s, lens to plugin
+	// Tilt's pixels per degree against pan's (1: the same). The head's degrees come from its gear numbers, and one set
+	// wrong makes its axes disagree (20 Dec 2026: 1.77 times); measured from the picture (x70-scale.hpp).
+	float tilt_k = 1.0f;
+	float video_delay = 0.10f; // s, lens to plugin
 	bool valid() const { return f_px > 1.0f; }
 	// angle of a picture position, seen from the middle of the picture (degrees; + = right / + = up)
 	float pan_of(float x_px) const;
@@ -31,7 +34,7 @@ struct camera_geometry
 	float x_of(float pan_deg) const;
 	float y_of(float tilt_deg) const;
 	float width_deg() const;  // the whole picture width, degrees
-	float height_deg() const; // the whole picture height, degrees
+	float height_deg() const; // the whole picture height, degrees (of tilt)
 	float deg_per_px() const; // at the middle of the picture
 };
 

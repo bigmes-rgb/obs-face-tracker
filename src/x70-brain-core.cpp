@@ -29,7 +29,17 @@ public:
 	}
 	void pt_cam_shift(const x70brain::cam_shift_fn &f) override { pt.cam_shift = f; }
 	void pt_reset() override { pt.reset(); }
-	void pt_update(const std::vector<pt_det> &dets, double t) override { pt.update(dets, t); }
+	void pt_update(const std::vector<pt_det> &dets, double t) override
+	{
+		// the picture's size, so that boxes its edges cut are known for what they are (the plugin gives the X70
+		// state every change of it; other cameras: not known)
+		float w = 0.0f, h = 0.0f;
+		if (!v2.picture_size(w, h))
+			w = h = 0.0f;
+		pt.pic_w = w;
+		pt.pic_h = h;
+		pt.update(dets, t);
+	}
 	void pt_request_lock(float x, float y) override { pt.request_lock(x, y); }
 	bool pt_predict(double t, float &x0, float &y0, float &x1, float &y1) const override
 	{

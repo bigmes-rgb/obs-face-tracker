@@ -25,6 +25,8 @@ struct calib_result
 	bool ok = false;
 	float f_px = 0.0f;          // focal length, pixels of the full-size picture
 	float f_px_tilt = 0.0f;     // the same measured on tilt (a check: pixels should be square)
+	float r2_tilt = 0.0f;       // ... the share of the picture's vertical movement that fit explains
+	float moved_tilt = 0.0f;    // ... and how much it moved, pixels (rms): a tilt fit means something above ~10
 	float delay = 0.0f;         // s, lens to plugin
 	float backlash_pan = 0.0f;  // degrees
 	float backlash_tilt = 0.0f; // degrees

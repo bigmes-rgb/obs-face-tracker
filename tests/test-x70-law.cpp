@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <string>
 
@@ -668,6 +670,192 @@ static void tilt_flicker_test()
 	      "0 .. 0.6");
 }
 
+// A catch-up that ran past him, from the day (20 Dec 2026, 3:03:17 PM, the session log's inputs, played to the law as
+// they came). The camera stood 2-4 degrees (12-24 % of the picture) past him for 8 s, still following: a move back
+// against the direction of the catch-up was refused (the camera never swings back while following), and the move did
+// not end because it ends only when the camera is on him while he stands, and his speed, noisy, said he was not
+// standing at the moment the camera swept over him. The move must end where it ran past him, and the camera bring
+// him back.
+static std::string g_data_dir = "tests/data";
+static void stuck_past_him_test()
+{
+	printf("\n== a catch-up that ran past him while he stood (20 Dec 2026, 3:03 PM, the day's inputs)\n");
+	std::ifstream f(g_data_dir + "/law-past-him-2026-12-20.csv");
+	if (!f) {
+		printf("  data file %s/law-past-him-2026-12-20.csv not found\n", g_data_dir.c_str());
+		failures++;
+		return;
+	}
+	x70::framing_law law;
+	law.set = normal_settings();
+	law.set.comfort = 0.10f;
+	law.set.lead = 0.0f;
+	law.set.pan_only = true; // (tilt was off)
+	std::string line;
+	double prev_t = -1.0, past_at = -1.0, ended_at = -1.0, back_at = -1.0;
+	int day_follow = 0, rows = 0;
+	while (std::getline(f, line)) {
+		if (line.empty() || line[0] == '#' || line[0] == 't')
+			continue;
+		std::stringstream ss(line);
+		std::vector<double> v;
+		std::string c;
+		while (std::getline(ss, c, ','))
+			v.push_back(atof(c.c_str()));
+		if (v.size() < 11)
+			continue;
+		x70::law_input in;
+		in.t = v[0];
+		in.found = true;
+		in.subj_pan = (float)v[1];
+		in.subj_vpan = (float)v[2];
+		in.subj_vpan_quick = (float)v[3];
+		in.subj_vpan_pace = (float)v[4];
+		in.subj_age = (float)v[5];
+		in.cam_pan = (float)v[6];
+		in.cam_vpan = (float)v[7];
+		in.body_deg = (float)v[8];
+		in.width_deg = (float)v[9];
+		in.height_deg = in.width_deg * 9.0f / 16.0f;
+		const float dt = prev_t < 0.0 ? 1.0f / 30.0f : (float)(v[0] - prev_t);
+		prev_t = v[0];
+		const x70::law_output o = law.step(in, dt);
+		rows++;
+		const float e = in.subj_pan - in.cam_pan; // + = he is right of the middle (the catch-up went right)
+		if (past_at < 0.0 && e < -0.3f * law.set.comfort * in.width_deg)
+			past_at = v[0];
+		if (past_at >= 0.0) {
+			day_follow += (int)v[10] == 1;
+			if (ended_at < 0.0 && o.pmode != x70::pan_mode::follow)
+				ended_at = v[0];
+			if (back_at < 0.0 && o.vpan < -0.05f)
+				back_at = v[0];
+		}
+	}
+	printf("  (%d rows; the camera passed him at %.2f s; on the day it went on following for the rest, %.1f s)\n", rows,
+	       past_at, day_follow / 30.0);
+	check(past_at > 1.0 && past_at < 2.5, "the day's camera ran past him (s into the record)", past_at, "1 - 2.5");
+	check(ended_at >= 0.0 && ended_at - past_at < 0.5, "the move ends there (s after it passed him)",
+	      ended_at < 0.0 ? 99.0 : ended_at - past_at, "< 0.5");
+	check(back_at >= 0.0 && back_at - past_at < 3.0, "and the camera is asked back toward him (s after)",
+	      back_at < 0.0 ? 99.0 : back_at - past_at, "< 3");
+}
+
+// Found again after a loss: one sighting far off (20 Dec 2026, 2:39 PM: the only box was one the picture's corner cut,
+// 16 degrees off him) launched a catch-up at full speed, 24 degrees a second, and the camera swung 20 degrees to the
+// wall. The first half second after he is found again the camera turns gently; then, if he is still there, it goes.
+static void found_again_test()
+{
+	printf("\n== found again far off after a loss: the first half second gentle, then after him\n");
+	const float W = 16.0f;
+	auto run = [&](bool real, float &v_first, float &cam_end) {
+		x70::framing_law law;
+		law.set = normal_settings();
+		x70::law_input in;
+		in.width_deg = W;
+		in.height_deg = W * 9.0f / 16.0f;
+		in.body_deg = 7.0f;
+		float cam = 0.0f, v = 0.0f;
+		const float dt = 1.0f / 60.0f;
+		v_first = 0.0f;
+		for (int i = 0; i < 60 * 6; i++) {
+			const double t = i * dt;
+			// seen in the middle for 1 s, lost for 2 s, then found 16 degrees off (a real place, or one sighting)
+			const bool found = t < 1.0 || (t >= 3.0 && (real || t < 3.1));
+			in.t = t;
+			in.found = found;
+			in.subj_pan = t < 1.0 ? 0.0f : 16.0f;
+			in.subj_vpan = in.subj_vpan_quick = in.subj_vpan_pace = 0.0f;
+			in.subj_age = 0.1f;
+			in.cam_pan = cam;
+			in.cam_vpan = v;
+			const x70::law_output o = law.step(in, dt);
+			if (t >= 3.0 && t < 3.5)
+				v_first = std::max(v_first, std::fabs(o.vpan));
+			v += std::max(-20.0f * dt, std::min(20.0f * dt, o.vpan - v)); // the head, simply
+			cam += v * dt;
+		}
+		cam_end = cam;
+	};
+	float v1 = 0.0f, c1 = 0.0f, v2 = 0.0f, c2 = 0.0f;
+	run(false, v1, c1);
+	run(true, v2, c2);
+	check(v1 <= x70::REACQUIRE_V * W * 1.001f, "one sighting far off: the camera asks at most (deg/s)", v1,
+	      "<= 0.35 of the width a second");
+	check(std::fabs(c1) < 3.0f, "...and turns only a little toward it (deg)", std::fabs(c1), "< 3");
+	check(c2 > 12.0f, "really there: it then goes after him (deg turned of 16)", c2, "> 12");
+}
+
+// The head's lag, measured from its reports (x70-head-lag.hpp): the speeds sent go through the same motion profile
+// as on the head, acting `lag` s later; the head reports its motor's speed every 25 ms.
+static void head_lag_tests()
+{
+	printf("\n== the head's lag, measured from its own reports as it runs\n");
+	enum mode_e { clean, vstart, spells, standing, not_ours };
+	auto run = [](float lag, mode_e mode, int &fits) {
+		x70::head_lag_meter m;
+		std::mt19937 rng(7);
+		std::uniform_real_distribution<float> ud(0.0f, 1.0f);
+		std::normal_distribution<float> nd(0.0f, 1.0f);
+		const x70::profile_limits lim{0.7f * 16.0f, 1.2f * 16.0f, 4.0f * 16.0f}; // Normal, a picture 16 degrees wide
+		std::deque<std::pair<double, float>> link;
+		x70::profile_state hp;
+		float want = 0.0f, cmd = 0.0f, target = 0.0f;
+		double next_change = 0.0, next_tick = 0.0, next_report = 0.0;
+		for (double t = 0.0; t < 120.0; t += 0.001) {
+			if (t >= next_change) { // a move: 0.3-3 s at 1-8 degrees a second either way, or a stop
+				const float u = ud(rng);
+				want = mode == standing || u < 0.3f ? 0.0f : (ud(rng) < 0.5f ? -1.0f : 1.0f) * (1.0f + 7.0f * ud(rng));
+				next_change = t + 0.3 + 2.7 * ud(rng);
+			}
+			if (t >= next_tick) { // the plugin's tick: the speed out (eased, as the law's are)
+				next_tick += 1.0 / 30.0;
+				cmd += (want - cmd) * 0.25f;
+				m.sent(t, cmd, lim, mode != not_ours);
+				link.push_back({t + lag, cmd});
+				m.update(t, x70::head_lag_meter::v_low(16.0f));
+			}
+			while (!link.empty() && link.front().first <= t + 1e-9) {
+				target = link.front().second;
+				link.pop_front();
+			}
+			x70::profile_step(hp, target, lim, 0.001f);
+			if (mode == vstart) { // the head's motor starts and stops at a full step a second (0.8 degrees/s)
+				if (target == 0.0f && std::fabs(hp.v) < 0.8f)
+					hp.v = hp.a = 0.0f;
+			}
+			if (t >= next_report) {
+				next_report += 0.025;
+				const bool spell = mode == spells && std::fmod(t, 5.0) > 4.6; // 0.4 s without a report every 5 s
+				if (!spell)
+					m.reported(t, std::round((hp.v + 0.01f * nd(rng)) * 100.0f) / 100.0f);
+			}
+		}
+		fits = m.fits_n();
+		return m.lag();
+	};
+	for (float lag : {0.01f, 0.08f, 0.15f, 0.30f}) {
+		int n = 0;
+		const float l = run(lag, clean, n);
+		char what[96];
+		snprintf(what, sizeof what, "a head %.0f ms late: measured (ms; %d fits)", 1000.0f * lag, n);
+		check(std::fabs(l - lag) < 0.01f, what, 1000.0 * l, "within 10 ms");
+	}
+	int n = 0;
+	const float lv = run(0.10f, vstart, n);
+	check(std::fabs(lv - 0.10f) < 0.015f, "...its motor starting and stopping at a full step (ms)", 1000.0 * lv,
+	      "100 +- 15");
+	run(0.10f, spells, n);
+	check(n == 0, "reports that stop for 0.4 s every 5 s: no window measured", n, "0");
+	run(0.10f, standing, n);
+	check(n == 0, "the camera standing: nothing to measure", n, "0");
+	run(0.10f, not_ours, n);
+	check(n == 0, "the head not the tracker's: nothing measured", n, "0");
+	x70::head_lag_meter fresh;
+	check(fresh.extra() == 0.0f && fresh.lag() < 0.0f, "until measured, the law is told nothing", fresh.extra(),
+	      "0");
+}
+
 int main(int argc, char **argv)
 {
 	profile_tests();
@@ -697,6 +885,11 @@ int main(int argc, char **argv)
 	}
 	std::vector<stage_path> shots;
 	const char *fn = argc > 1 ? argv[1] : "tests/data/footage-2026-11-28.csv";
+	{ // the other data files are beside the footage file
+		const std::string p = fn;
+		const size_t slash = p.find_last_of('/');
+		g_data_dir = slash == std::string::npos ? std::string(".") : p.substr(0, slash);
+	}
 	if (!load_footage(fn, shots)) {
 		printf("\nfootage file %s not found\n", fn);
 		failures++;
@@ -807,6 +1000,9 @@ int main(int argc, char **argv)
 		check(e.deg < a.deg - 0.5f, "the reports stop while it goes after him: it stops (deg)", e.deg,
 		      "< without");
 	}
+	stuck_past_him_test();
+	found_again_test();
+	head_lag_tests();
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

@@ -14,6 +14,8 @@
 #endif
 
 static const float RADF = 3.14159265f / 180.0f;
+// How far the zoom since the calibration may go (the X70's zoom is 12 times; the picture checks bound it further)
+static constexpr float ZOOM_MIN = 0.2f, ZOOM_MAX = 5.0f;
 using x70::by_head;
 using x70::by_link;
 using x70::by_obs;
@@ -59,6 +61,7 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	if (w > 0 && h > 0) {
 		width = w;
 		height = h;
+		sized = true;
 	}
 	x70::law_settings ls;
 	if (set.feel == "calm")
@@ -80,6 +83,7 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	geom.width = (float)width;
 	geom.height = (float)height;
 	geom.f_px = set.f_per_width > 0.0f ? set.f_per_width * (float)width * zoom_factor : 0.0f;
+	geom.tilt_k = tilt_sure ? tilt_k : tilt_k * TILT_UNSURE;
 	geom.video_delay = set.delay;
 	cal.width = autocal.width = (float)width;
 	if (!set.session_log && session) {
@@ -119,9 +123,10 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 	if (!hist.known(t_from - geom.video_delay, t_to - geom.video_delay) ||
 	    !hist.at(t_from - geom.video_delay, p1, t1) || !hist.at(t_to - geom.video_delay, p2, t2))
 		return false;
-	// the camera turns right: the picture's content slides left; it tilts up: the content slides down
+	// the camera turns right: the picture's content slides left; it tilts up: the content slides down (by tilt's own
+	// scale, as measured: not the half strength the law may use)
 	dx = -geom.f_px * std::tan((p2 - p1) * RADF);
-	dy = geom.f_px * std::tan((t2 - t1) * RADF);
+	dy = geom.f_px * tilt_k * std::tan((t2 - t1) * RADF);
 	return true;
 }
 
@@ -229,7 +234,7 @@ void x70v2_state::check_picture_follows(double now, float second)
 		check_t = now;
 		const float before = zoom_factor;
 		const double step = std::pow(std::max(0.9, std::min(1.1, ratio)), 0.25);
-		zoom_factor = std::max(0.5f, std::min(2.0f, zoom_factor * (float)step));
+		zoom_factor = std::max(ZOOM_MIN, std::min(ZOOM_MAX, zoom_factor * (float)step));
 		geom.f_px = set.f_per_width * (float)width * zoom_factor;
 		if (std::fabs(zoom_factor - 1.0f) > 0.1f && std::fabs(before - 1.0f) <= 0.1f)
 			say(by_tracker, "zoom", LOG_INFO,
@@ -352,6 +357,8 @@ void x70v2_state::finish_solve(bool &save_calibration)
 			play_known = true;
 			apply(s2, width, height);
 			check_width();
+			pan_ref_t = drive_t; // (the picture told pan's scale just now)
+			tilt_from_result();
 			est.reset();
 			law.reset();
 			save_calibration = true;
@@ -372,6 +379,8 @@ void x70v2_state::finish_solve(bool &save_calibration)
 		return;
 	}
 	auto_accepted++;
+	pan_ref_t = drive_t;
+	tilt_from_result();
 	const float f_new = result.f_px / (float)width;
 	char what[160];
 	snprintf(what, sizeof what, "picture %.1f degrees wide%s%s", 2.0 * std::atan(0.5 / f_new) / RADF,
@@ -671,6 +680,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	protocol = dev ? dev->protocol() : 0;
 	if (!dev || protocol < 2)
 		return false;
+	if (!learned_loaded && !session_dir.empty())
+		learned_load();
 	std::vector<ptz_backend::head_report> reps;
 	dev->take_reports(reps);
 	for (const auto &r : reps) {
@@ -697,6 +708,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 		else
 			vlt = 0.0f;
 		hist.add({r.t, lens_p, lens_t, vlp, vlt});
+		lag_meter.reported(r.t,
+				   r.vpan); // the motor's own speed: what the head's profile made of the speeds sent
 		motor_pan = r.pan;
 		motor_tilt = r.tilt;
 		head_recent.push_back({r.t, r.pan, r.tilt});
@@ -819,6 +832,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	est.expire(now, 1.5);
 	check_picture_follows(now, second);
 	check_directions(now);
+	measure_scale(now, save_calibration);
 
 	// ---- the operator
 	const int h0 = dev->head_state(0), h1 = dev->head_state(1);
@@ -898,6 +912,9 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	if (ps == presenter_tracker::st_search || (law_skipped && now - law_t > LAW_GAP_S))
 		law.reset();
 	law_t = now;
+	// how much slower to act the head is than the one the law was tuned with: the link and the head, as measured
+	lag_meter.update(now, x70::head_lag_meter::v_low(geom.width_deg()));
+	in.head_lag = lag_meter.extra();
 	out.law = law.step(in, second);
 	// No report from the head for a while (a Wi-Fi spell): where the camera points is not known, so pictures taken
 	// since are not placed on the stage (stage_estimator::update) and the law steers on his estimate moved forward.
@@ -949,6 +966,7 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 		send_t = cap(send_t, set.back_tilt, motor_tilt, lens_t);
 	}
 	dev->set_speed_deg(send_p, send_t);
+	lag_meter.sent(now, send_p, out.law.pan_lim, !held && !pan_hold);
 
 	out.active = true;
 	out.found = in.found;
@@ -1364,7 +1382,7 @@ void x70v2_state::session_open(double now)
 		"gm_conf,protocol,motor_pan,motor_tilt,"
 		"subj_pace,subj_age,precise,law_flags,start_why,vff,trim,v_rule,head_st_pan,head_st_tilt,head_flags,"
 		"link_up,on_air,paused,head_cut,status_id,pt_x0,pt_y0,pt_x1,pt_y1,gm_dy,gm_t,tilt_check,pan_check,"
-		"tilt_reversed,pan_reversed\n");
+		"tilt_reversed,pan_reversed,tilt_scale,tilt_sure,head_lag_ms\n");
 	events = os_fopen((base + ".events.csv").c_str(), "w");
 	if (events) {
 		fprintf(events,
@@ -1395,7 +1413,8 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 	fprintf(session,
 		"%.3f,%u,%u,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.4f,%.4f,%.3f,%.3f,%d,%d,%.1f,"
 		"%.3f,%.3f,%d,%d,%.0f,%d,%.2f,%.2f,%d,%.4f,%.4f,"
-		"%.3f,%.3f,%d,%u,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%.2f,%.3f,%.2f,%.2f,%d,%d\n",
+		"%.3f,%.3f,%d,%u,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%.2f,%.3f,%.2f,%.2f,%d,%d,"
+		"%.3f,%d,%.0f\n",
 		now, width, height, (int)o.active, (int)o.found, (int)o.calibrating, (int)o.held, o.held_reason,
 		o.cam_pan, o.cam_tilt, o.cam_vpan, o.cam_vtilt, o.subj_pan, o.subj_vpan, o.subj_vq, o.subj_head,
 		o.body_deg, o.law.err_pan, o.law.err_tilt, o.law.vpan, o.law.vtilt, (int)o.law.pmode, (int)o.law.tmode,
@@ -1405,7 +1424,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		r.head_flags, (int)r.link_up, (int)source_on_air, (int)r.paused, (int)r.head_cut, r.status_id,
 		r.pt_ok ? r.pt_x0 : -1.0f, r.pt_ok ? r.pt_y0 : -1.0f, r.pt_ok ? r.pt_x1 : -1.0f,
 		r.pt_ok ? r.pt_y1 : -1.0f, r.gm_dy, r.gm_t, dir_last_ratio[1], dir_last_ratio[0], (int)tilt_reversed,
-		(int)pan_reversed);
+		(int)pan_reversed, tilt_k, (int)tilt_sure, lag_meter.lag() < 0.0f ? -1.0f : 1000.0f * lag_meter.lag());
 	if (++session_rows % 30 == 0)
 		fflush(session); // once a second: a crash loses at most a second
 }
@@ -1703,7 +1722,7 @@ void x70v2_state::check_directions(double now)
 			continue;
 		// the camera turns right: the background slides left; it tilts up: the background slides down
 		const double ep = -geom.f_px * std::tan((p2 - p1) * RADF);
-		const double et = geom.f_px * std::tan((t2 - t1) * RADF);
+		const double et = geom.f_px * tilt_k * std::tan((t2 - t1) * RADF);
 		e[0] += std::fabs(ep);
 		m[0] += gm_recent[i].dx * (ep >= 0.0 ? 1.0 : -1.0);
 		e[1] += std::fabs(et);
@@ -1746,6 +1765,197 @@ void x70v2_state::check_directions(double now)
 				law.set.pan_only = set.pan_only;
 		}
 	}
+}
+
+// ---- the picture's scale, one whole move at a time (x70-scale.hpp)
+// Every picture whose moment the head has reported past goes to the two meters, with the slide the scale in use
+// expects; each move they finish says what the scale is. Pan: three moves in a row agreeing on a picture that slides
+// much more or less than expected is the picture's width, taken at once and stored like an automatic calibration (the
+// slower checks need a close match first: on 20 Dec the picture slid 1.8-2.1 times as far for eight minutes). Tilt:
+// two moves agreeing give tilt's own scale against pan's, remembered from one session to the next.
+void x70v2_state::measure_scale(double now, bool &save_calibration)
+{
+	if (!geom.valid())
+		return;
+	if (notlive_t > 0.0f || notlive_left > 0.0f || pan_reversed || tilt_reversed) {
+		// another camera's picture may be the one analysed, or an axis turns it the wrong way: nothing is measured
+		pan_meter.reset();
+		tilt_meter.reset();
+		if (!gm_recent.empty())
+			meter_t = gm_recent.back().t;
+		return;
+	}
+	x70::head_history::sample newest;
+	if (!hist.latest(newest))
+		return;
+	auto it = std::upper_bound(gm_recent.begin(), gm_recent.end(), meter_t,
+				   [](double v, const gm_s &g) { return v < g.t; });
+	if (it == gm_recent.begin() && it != gm_recent.end())
+		++it; // (the first picture has none before it to slide from)
+	for (; it != gm_recent.end(); ++it) {
+		const gm_s &g = *it, &g0 = *(it - 1);
+		const double a = g0.t - geom.video_delay, b = g.t - geom.video_delay;
+		if (b > newest.t)
+			break; // the head has not reported past this picture yet
+		meter_t = g.t;
+		float p1 = 0.0f, t1 = 0.0f, p2 = 0.0f, t2 = 0.0f;
+		const bool known = head_known_at(a) && head_known_at(b) && hist.at(a, p1, t1) && hist.at(b, p2, t2);
+		const bool ok = known && g.conf >= 0.6f;
+		const double ep = known ? -geom.f_px * std::tan((p2 - p1) * RADF) : 0.0;
+		const double et = known ? geom.f_px * tilt_k * std::tan((t2 - t1) * RADF) : 0.0;
+		pan_meter.add(g.t, ep, g.dx, ok, (float)width);
+		tilt_meter.add(g.t, et, g.dy, ok, (float)height);
+	}
+
+	// (a ratio far outside 0.25-4 is not this camera's picture sliding, or someone filling it: no measurement)
+	float r = 0.0f, share = 0.0f;
+	while (pan_meter.take(r, share))
+		if (r > 0.25f && r < 4.0f) {
+			pan_implied.push_back({now, geom.f_px * r});
+			pan_ref_t = now;
+		}
+	while (!pan_implied.empty() && (now - pan_implied.front().t > 120.0 || pan_implied.size() > 3))
+		pan_implied.pop_front();
+	if (pan_implied.size() == 3 && set.f_per_width > 0.0f) {
+		float v[3] = {pan_implied[0].v, pan_implied[1].v, pan_implied[2].v};
+		std::sort(v, v + 3);
+		const float ratio = v[1] / geom.f_px;
+		const float w_new = 2.0f * std::atan(0.5f * (float)width / v[1]) / RADF;
+		if (v[2] <= 1.3f * v[0] && (ratio > 1.2f || ratio < 0.83f) && w_new >= 2.0f && w_new <= 140.0f) {
+			const float w_old = geom.width_deg();
+			x70v2_settings s2 = set;
+			s2.f_per_width = v[1] / (float)width;
+			s2.cal_source = "automatic";
+			auto_f.assign(1, s2.f_per_width); // the reference the automatic answers refine from now on
+			auto_pending_f = 0.0f;
+			apply(s2, width, height); // (a new width: the zoom since starts again from 1)
+			check_width();
+			est.reset();
+			law.reset();
+			save_calibration = true;
+			// tilt's scale, if the picture taught it against the pan scale that was off, may be off by as much (or
+			// it was right, and the zoom changed since): of the two the gentler, at half strength, until two of its
+			// moves confirm it
+			const bool tilt_again = tilt_sure && !tilt_ref;
+			say(by_tracker, "picture-scale", LOG_INFO,
+			    "the picture slid %.2f times as far as expected on each of the last three pan moves (a zoom since "
+			    "the calibration, or one made at another zoom): the picture is %.1f degrees wide, not %.1f; "
+			    "taken at once%s",
+			    ratio, w_new, w_old,
+			    tilt_again ? "; tilt's scale is to be confirmed again (half strength)" : "");
+			if (tilt_again)
+				set_tilt_scale(std::max(tilt_k, tilt_k / ratio), false, false);
+			pan_implied.clear();
+		}
+	}
+
+	// Tilt's scale against pan's: judged against pan's own scale as its moves measured it in the last two minutes
+	// (the same zoom, most likely), or the calibration in use if pan has not moved since. (20 Dec 2026: a calibration
+	// from another zoom was 1.7 times off for pan and tilt alike; tilt's own part was the head's gear numbers, 1.77.)
+	float rp = 1.0f;
+	const bool ref = now - pan_ref_t <= 120.0;
+	{
+		std::vector<float> f;
+		for (const auto &p : pan_implied)
+			if (now - p.t <= 120.0)
+				f.push_back(p.v);
+		if (!f.empty()) {
+			std::sort(f.begin(), f.end());
+			rp = f[f.size() / 2] / geom.f_px;
+		}
+	}
+	while (tilt_meter.take(r, share))
+		if (r > 0.25f && r < 4.0f)
+			tilt_implied.push_back({now, tilt_k * r / rp, ref});
+	while (!tilt_implied.empty() && (now - tilt_implied.front().t > 300.0 || tilt_implied.size() > 2))
+		tilt_implied.pop_front();
+	if (tilt_implied.size() == 2) {
+		const float a = tilt_implied[0].v, b = tilt_implied[1].v;
+		if (std::max(a, b) <= 1.3f * std::min(a, b)) { // two moves agree
+			const float k = std::sqrt(a * b), off = k / tilt_k;
+			const bool jump = off > 1.15f || off < 0.87f;
+			const float k_new = jump ? k : tilt_k * std::sqrt(off);
+			if (jump || !tilt_sure)
+				say(by_tracker, "tilt-scale", LOG_INFO,
+				    "tilt moved the picture %.2f times as far as expected on its last two moves: tilt's scale is "
+				    "now %.2f of pan's (was %.2f%s)%s",
+				    off, k_new, tilt_k, tilt_sure ? "" : ", not confirmed: half strength",
+				    k_new > 1.3f || k_new < 0.77f
+					    ? " (the head's pan and tilt gear numbers disagree by that much; the tracking allows for it)"
+					    : "");
+			set_tilt_scale(k_new, true, tilt_implied[0].ref && tilt_implied[1].ref);
+			if (jump) {
+				est.reset();
+				law.reset();
+			}
+			tilt_implied.clear();
+		}
+	}
+}
+
+void x70v2_state::set_tilt_scale(float k, bool sure, bool ref)
+{
+	tilt_k = std::max(TILT_K_MIN, std::min(TILT_K_MAX, k));
+	tilt_sure = sure;
+	tilt_ref = ref;
+	geom.tilt_k = tilt_sure ? tilt_k : tilt_k * TILT_UNSURE;
+	learned_save();
+}
+
+// A calibration (the button's or an automatic one) whose movement had enough tilt in it, fitted closely, measured
+// tilt's scale against pan's.
+void x70v2_state::tilt_from_result()
+{
+	if (!result.ok || result.f_px <= 0.0f || result.f_px_tilt <= 0.0f || result.r2_tilt < 0.95f ||
+	    result.moved_tilt < 10.0f)
+		return;
+	const float k = result.f_px_tilt / result.f_px;
+	if (k < TILT_K_MIN || k > TILT_K_MAX)
+		return;
+	if (!tilt_sure || std::fabs(k / tilt_k - 1.0f) > 0.15f)
+		say(by_tracker, "tilt-scale", LOG_INFO,
+		    "the calibration measured tilt's scale: %.2f of pan's (was %.2f)", k, tilt_k);
+	set_tilt_scale(k, true, true); // (pan's and tilt's scale from the same moves)
+}
+
+// What the picture taught and the stored calibration does not hold (tilt's scale against pan's), kept in the
+// session folder from one session to the next.
+void x70v2_state::learned_load()
+{
+	learned_loaded = true;
+	FILE *f = os_fopen((session_dir + "/x70-learned.txt").c_str(), "r");
+	if (!f)
+		return;
+	char line[160];
+	while (fgets(line, sizeof line, f)) {
+		float k = 0.0f;
+		int sure = 0, ref = -1;
+		if (sscanf(line, "tilt_k %f %d %d", &k, &sure, &ref) >= 2 && k >= TILT_K_MIN && k <= TILT_K_MAX) {
+			tilt_k = k;
+			tilt_sure = sure != 0;
+			tilt_ref = ref < 0 ? tilt_sure : ref != 0;
+			saved_tilt_k = tilt_k;
+			saved_tilt_sure = tilt_sure;
+			geom.tilt_k = tilt_sure ? tilt_k : tilt_k * TILT_UNSURE;
+			say(by_tracker, "tilt-scale", LOG_INFO, "tilt's scale as learnt before: %.2f of pan's%s",
+			    tilt_k, tilt_sure ? "" : " (not confirmed yet: half strength)");
+		}
+	}
+	fclose(f);
+}
+
+void x70v2_state::learned_save()
+{
+	if (session_dir.empty() || (std::fabs(tilt_k - saved_tilt_k) < 0.02f * tilt_k && tilt_sure == saved_tilt_sure))
+		return;
+	os_mkdirs(session_dir.c_str());
+	FILE *f = os_fopen((session_dir + "/x70-learned.txt").c_str(), "w");
+	if (!f)
+		return;
+	fprintf(f, "tilt_k %.4f %d %d\n", tilt_k, tilt_sure ? 1 : 0, tilt_ref ? 1 : 0);
+	fclose(f);
+	saved_tilt_k = tilt_k;
+	saved_tilt_sure = tilt_sure;
 }
 
 void x70v2_state::direction_fine(int axis, bool said_now)

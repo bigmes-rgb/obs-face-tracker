@@ -130,11 +130,46 @@ bool x70v2_state::camera_shift(double t_from, double t_to, float &dx, float &dy)
 	return true;
 }
 
+// The head's path from its newest report to now (at most PATH_MAX_S on), worked out from the speeds sent since: the
+// motors' angles through the gears' play to the lens's, as the reports are (tick_drive).
+void x70v2_state::update_ahead(double now)
+{
+	std::vector<x70::head_history::sample> a;
+	x70::head_history::sample nr{};
+	std::vector<x70::head_path::point> pts;
+	const float lag = lag_meter.lag() >= 0.0f ? lag_meter.lag() : x70::head_path::LAG_DEFAULT;
+	if (lens_init && hist.latest(nr) && sent_path.path(std::min(now, nr.t + PATH_MAX_S), lag, PATH_STEP_S, pts) &&
+	    pts.size() >= 2) {
+		float lp = nr.pan, lt = nr.tilt;
+		const float hp = 0.5f * set.back_pan, ht = 0.5f * set.back_tilt;
+		a.push_back(nr);
+		for (size_t i = 1; i < pts.size(); i++) {
+			const auto &q = pts[i];
+			float vlp = q.vpan, vlt = q.vtilt;
+			if (q.pan - lp > hp)
+				lp = q.pan - hp;
+			else if (q.pan - lp < -hp)
+				lp = q.pan + hp;
+			else
+				vlp = 0.0f;
+			if (q.tilt - lt > ht)
+				lt = q.tilt - ht;
+			else if (q.tilt - lt < -ht)
+				lt = q.tilt + ht;
+			else
+				vlt = 0.0f;
+			a.push_back({q.t, lp, lt, vlp, vlt});
+		}
+	}
+	hist.set_ahead(a);
+}
+
 // Whether the head's reports say where the lens pointed at time t: a report at most a quarter second before t, and the
 // next one (if there is one yet) at most a quarter second after that one. In a spell without reports (Wi-Fi) the head's
-// history holds the angle of the newest report, and once they return it draws a straight line across the spell:
-// neither says how the lens moved, so the picture checks leave those pictures out. (The held angle against a picture
-// that still slid made a turning camera look reversed, and the head was held for 3 s while he walked out of the shot.)
+// history has the path worked out from the speeds sent (or the newest report's angle), and once they return it draws
+// the spell with that path (or a straight line): none of it was measured, so the picture checks, which judge the
+// head's angles against the picture, leave those pictures out. (The held angle against a picture that still slid
+// made a turning camera look reversed, and the head was held for 3 s while he walked out of the shot.)
 bool x70v2_state::head_known_at(double t) const
 {
 	const auto next = std::lower_bound(head_recent.begin(), head_recent.end(), t,
@@ -684,7 +719,12 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 		learned_load();
 	std::vector<ptz_backend::head_report> reps;
 	dev->take_reports(reps);
+	row.sent_vpan = 0.0f;
 	for (const auto &r : reps) {
+		x70::head_history::sample prev{}, end{};
+		const bool after_spell = hist.latest(prev) && r.t - prev.t > SPELL_SAY_S;
+		float wp = 0.0f, wt = 0.0f; // where the speeds sent said the lens would be
+		const bool worked = after_spell && hist.ahead_end(end) && r.t <= end.t + 0.1 && hist.at(r.t, wp, wt);
 		// The head reports its motor's angle; the lens follows through the gears' play (measured by the
 		// calibration): after a turn-round the motor takes up the play before the lens moves. Everything that
 		// needs where the camera pointed uses the lens angle; the calibration fits the play itself from the motor's.
@@ -707,9 +747,25 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 			lens_t = r.tilt + ht;
 		else
 			vlt = 0.0f;
+		if (after_spell) {
+			// how far the head's path worked out from the speeds sent was from where it really was (and the angle held
+			// at the report before the spell): the field check of x70-head-path.hpp
+			const float held_p = prev.pan + prev.vpan * (float)std::min(0.25, r.t - prev.t);
+			if (worked)
+				say(by_link, "spell", -1,
+				    "no report from the head for %.2f s (it turned %.1f degrees): its path worked out from the "
+				    "speeds sent was %.2f degrees off, the last report's angle %.2f",
+				    r.t - prev.t, lens_p - prev.pan, lens_p - wp, lens_p - held_p);
+			else
+				say(by_link, "spell", -1,
+				    "no report from the head for %.2f s (it turned %.1f degrees): longer than its path is worked "
+				    "out for from the speeds sent, or the head was not the tracker's",
+				    r.t - prev.t, lens_p - prev.pan);
+		}
 		hist.add({r.t, lens_p, lens_t, vlp, vlt});
 		lag_meter.reported(r.t,
 				   r.vpan); // the motor's own speed: what the head's profile made of the speeds sent
+		sent_path.reported(r.t, r.pan, r.tilt, r.vpan, r.vtilt);
 		motor_pan = r.pan;
 		motor_tilt = r.tilt;
 		head_recent.push_back({r.t, r.pan, r.tilt});
@@ -719,6 +775,13 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	}
 	while (!head_recent.empty() && now - head_recent.front().t > 20.0)
 		head_recent.pop_front();
+	update_ahead(now);
+	if (!reps.empty())
+		est.refresh(hist);
+	{
+		x70::head_history::sample nr{};
+		row.report_age_ms = hist.latest(nr) ? (float)(1000.0 * (now - nr.t)) : -1.0f;
+	}
 	{ // the head's own angle, for the session log, also while the older law drives
 		x70::head_history::sample hs;
 		if (hist.latest(hs)) {
@@ -794,6 +857,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 		}
 		dev->set_profile(8.0f, 14.0f, 60.0f);
 		dev->set_speed_deg(vp, vt);
+		sent_path.sent(now, vp, vt, x70::profile_limits{8.0f, 14.0f, 60.0f}, true);
+		row.sent_vpan = vp;
 		out.active = out.calibrating = true;
 		session_write(now, extra, presenter_state);
 		return true;
@@ -876,8 +941,10 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	in.subj_vpan_pace = est.get().vpan_pace;
 	in.subj_age = (float)std::max(0.0, now - est.get().t);
 	in.body_deg = est.get().body_deg;
+	// where the head is now: the newest report, or where the speeds sent since have taken it (head_history::set_ahead;
+	// in a spell without reports too), carried on at its speed for a quarter second at most
 	x70::head_history::sample hs;
-	if (hist.latest(hs)) {
+	if (hist.ahead_end(hs) || hist.latest(hs)) {
 		const float age = (float)std::min(0.25, std::max(0.0, now - hs.t));
 		in.cam_pan = hs.pan + hs.vpan * age;
 		in.cam_tilt = hs.tilt + hs.vtilt * age;
@@ -967,6 +1034,8 @@ bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, present
 	}
 	dev->set_speed_deg(send_p, send_t);
 	lag_meter.sent(now, send_p, out.law.pan_lim, !held && !pan_hold);
+	sent_path.sent(now, send_p, send_t, out.law.pan_lim, !held);
+	row.sent_vpan = send_p;
 
 	out.active = true;
 	out.found = in.found;
@@ -1382,7 +1451,7 @@ void x70v2_state::session_open(double now)
 		"gm_conf,protocol,motor_pan,motor_tilt,"
 		"subj_pace,subj_age,precise,law_flags,start_why,vff,trim,v_rule,head_st_pan,head_st_tilt,head_flags,"
 		"link_up,on_air,paused,head_cut,status_id,pt_x0,pt_y0,pt_x1,pt_y1,gm_dy,gm_t,tilt_check,pan_check,"
-		"tilt_reversed,pan_reversed,tilt_scale,tilt_sure,head_lag_ms\n");
+		"tilt_reversed,pan_reversed,tilt_scale,tilt_sure,head_lag_ms,sent_vpan,report_age_ms\n");
 	events = os_fopen((base + ".events.csv").c_str(), "w");
 	if (events) {
 		fprintf(events,
@@ -1414,7 +1483,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		"%.3f,%u,%u,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.4f,%.4f,%.3f,%.3f,%d,%d,%.1f,"
 		"%.3f,%.3f,%d,%d,%.0f,%d,%.2f,%.2f,%d,%.4f,%.4f,"
 		"%.3f,%.3f,%d,%u,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%.2f,%.3f,%.2f,%.2f,%d,%d,"
-		"%.3f,%d,%.0f\n",
+		"%.3f,%d,%.0f,%.3f,%.0f\n",
 		now, width, height, (int)o.active, (int)o.found, (int)o.calibrating, (int)o.held, o.held_reason,
 		o.cam_pan, o.cam_tilt, o.cam_vpan, o.cam_vtilt, o.subj_pan, o.subj_vpan, o.subj_vq, o.subj_head,
 		o.body_deg, o.law.err_pan, o.law.err_tilt, o.law.vpan, o.law.vtilt, (int)o.law.pmode, (int)o.law.tmode,
@@ -1424,7 +1493,8 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		r.head_flags, (int)r.link_up, (int)source_on_air, (int)r.paused, (int)r.head_cut, r.status_id,
 		r.pt_ok ? r.pt_x0 : -1.0f, r.pt_ok ? r.pt_y0 : -1.0f, r.pt_ok ? r.pt_x1 : -1.0f,
 		r.pt_ok ? r.pt_y1 : -1.0f, r.gm_dy, r.gm_t, dir_last_ratio[1], dir_last_ratio[0], (int)tilt_reversed,
-		(int)pan_reversed, tilt_k, (int)tilt_sure, lag_meter.lag() < 0.0f ? -1.0f : 1000.0f * lag_meter.lag());
+		(int)pan_reversed, tilt_k, (int)tilt_sure, lag_meter.lag() < 0.0f ? -1.0f : 1000.0f * lag_meter.lag(),
+		r.sent_vpan, r.report_age_ms);
 	if (++session_rows % 30 == 0)
 		fflush(session); // once a second: a crash loses at most a second
 }

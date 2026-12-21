@@ -5,6 +5,8 @@
 //   g++ -O2 -std=c++17 tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
 //   ./test-x70-law tests/data/footage-2026-11-28.csv
 #include "x70-sim.hpp"
+#include "../src/x70-head-path.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -856,6 +858,212 @@ static void head_lag_tests()
 	      "0");
 }
 
+// Where the head is when its reports stop (x70-head-path.hpp): the speeds sent, rolled through its motion profile from
+// the newest report. A simulated head first (the same profile, a known lag; its reports stop for a second while it
+// turns, the speeds still get through), then the 20 Dec 2026 sermon's own spells: 32 of 0.3-1.1 s while the camera
+// turned, with what the head reported before each, the speeds sent, and where its first report after found it.
+static void head_path_tests()
+{
+	printf("\n== where the head is when its reports stop: the speeds sent, through its motion profile\n");
+	{
+		const float lag = 0.12f, W = 16.0f;
+		const x70::profile_limits lim{0.7f * W, 1.2f * W, 4.0f * W};
+		x70::head_path hp;
+		x70::profile_state sp;
+		std::deque<std::pair<double, float>> link;
+		float target = 0.0f, pan = 0.0f, worst = 0.0f, worst_held = 0.0f;
+		double last_rep_t = 0.0;
+		float last_rep_p = 0.0f, last_rep_v = 0.0f;
+		std::vector<x70::head_path::point> pts;
+		for (double t = 0.0; t < 30.0; t += 0.001) {
+			if (std::fmod(t, 1.0 / 30.0) < 0.001) { // the plugin: a move every 3 s, 0.5 s on, eased
+				const double u = std::fmod(t, 3.0);
+				const float want = u < 1.5 ? (std::fmod(t, 6.0) < 3.0 ? 7.0f : -5.0f) : 0.0f;
+				const float cmd = want;
+				hp.sent(t, cmd, 0.0f, lim, true);
+				link.push_back({t + lag, cmd});
+			}
+			while (!link.empty() && link.front().first <= t + 1e-9) {
+				target = link.front().second;
+				link.pop_front();
+			}
+			const float v0 = sp.v;
+			x70::profile_step(sp, target, lim, 0.001f);
+			pan += 0.5f * (v0 + sp.v) * 0.001f;
+			const bool spell = std::fmod(t, 3.0) > 0.4 && std::fmod(t, 3.0) < 1.4; // 1 s without reports, mid-move
+			if (std::fmod(t, 0.025) < 0.001 && !spell) {
+				hp.reported(t, pan, 0.0f, sp.v, 0.0f);
+				last_rep_t = t;
+				last_rep_p = pan;
+				last_rep_v = sp.v;
+			}
+			if (spell && t > 3.0 && std::fmod(t, 0.1) < 0.001 && hp.path(t, lag, 0.01f, pts)) {
+				worst = std::max(worst, std::fabs(pts.back().pan - pan));
+				const float held = last_rep_p + last_rep_v * (float)std::min(0.25, t - last_rep_t);
+				worst_held = std::max(worst_held, std::fabs(held - pan));
+			}
+		}
+		printf("  (a simulated head, 1 s spells mid-move: the newest report carried on 0.25 s was %.2f deg off)\n",
+		       worst_held);
+		check(worst < 0.02f, "worked out from the speeds sent, at worst (deg off)", worst, "< 0.02");
+	}
+	std::ifstream f(g_data_dir + "/report-gaps-2026-12-20.csv");
+	if (!f) {
+		printf("  data file %s/report-gaps-2026-12-20.csv not found\n", g_data_dir.c_str());
+		failures++;
+		return;
+	}
+	struct row_s
+	{
+		int gap;
+		char kind;
+		double t;
+		float pan, v, w;
+	};
+	std::vector<row_s> rows;
+	std::string line;
+	while (std::getline(f, line)) {
+		if (line.empty() || line[0] == '#' || line[0] == 'g')
+			continue;
+		std::stringstream ss(line);
+		std::vector<std::string> c;
+		std::string x;
+		while (std::getline(ss, x, ','))
+			c.push_back(x);
+		if (c.size() < 6)
+			continue;
+		rows.push_back({atoi(c[0].c_str()), c[1][0], atof(c[2].c_str()), (float)atof(c[3].c_str()),
+				(float)atof(c[4].c_str()), (float)atof(c[5].c_str())});
+	}
+	std::vector<float> err, err_held;
+	float err_253 = 99.0f, held_253 = 0.0f;
+	for (size_t i = 0; i < rows.size();) {
+		const int g = rows[i].gap;
+		size_t j = i;
+		while (j < rows.size() && rows[j].gap == g)
+			j++;
+		// the reports and the speeds sent, in time order; the first report after the spell
+		std::vector<row_s> ev(rows.begin() + (long)i, rows.begin() + (long)j);
+		std::stable_sort(ev.begin(), ev.end(), [](const row_s &a, const row_s &b) { return a.t < b.t; });
+		x70::head_path hp;
+		const row_s *after = nullptr, *last = nullptr;
+		for (const auto &e : ev) {
+			const x70::profile_limits lim{0.7f * e.w, 1.2f * e.w, 4.0f * e.w};
+			if (e.kind == 's' && e.t <= 0.0)
+				hp.sent(e.t, e.v, 0.0f, lim, true);
+			else if (e.kind == 'r')
+				hp.reported(e.t, e.pan, 0.0f, e.v, 0.0f), last = &e;
+			else if (e.kind == 'a')
+				after = &e;
+		}
+		// (speeds sent in the spell, as the plugin sent them while it had no report)
+		for (const auto &e : ev)
+			if (e.kind == 's' && e.t > 0.0 && after && e.t <= after->t)
+				hp.sent(e.t, e.v, 0.0f, x70::profile_limits{0.7f * e.w, 1.2f * e.w, 4.0f * e.w}, true);
+		std::vector<x70::head_path::point> pts;
+		if (after && last && hp.path(after->t, 0.13f, 0.01f, pts)) {
+			const float e1 = std::fabs(pts.back().pan - after->pan);
+			const float e0 = std::fabs(last->pan + last->v * (float)std::min(0.25, after->t - last->t) - after->pan);
+			err.push_back(e1);
+			err_held.push_back(e0);
+			if (after->t > 0.9 && std::fabs(after->pan) > 6.0f) { // 2:53:05 PM: 0.93 s, 6.6 degrees
+				err_253 = e1;
+				held_253 = e0;
+			}
+		}
+		i = j;
+	}
+	auto pct = [](std::vector<float> v, float q) {
+		if (v.empty())
+			return 99.0f;
+		std::sort(v.begin(), v.end());
+		return v[(size_t)(q * (float)(v.size() - 1))];
+	};
+	printf("  (20 Dec: %zu spells; the newest report carried on 0.25 s: median %.2f, 90 %% %.2f, worst %.2f deg off)\n",
+	       err.size(), pct(err_held, 0.5f), pct(err_held, 0.9f), pct(err_held, 1.0f));
+	printf("  (worked out from the speeds sent: median %.2f, 90 %% %.2f, worst %.2f deg off)\n", pct(err, 0.5f),
+	       pct(err, 0.9f), pct(err, 1.0f));
+	check(err.size() == 32, "20 Dec: the sermon's spells, all worked out", (double)err.size(), "32");
+	check(pct(err, 0.5f) < 0.6f * pct(err_held, 0.5f), "...where the next report found the head: median (deg off)",
+	      pct(err, 0.5f), "< 0.6 x the newest report's");
+	check(pct(err, 1.0f) < 0.5f * pct(err_held, 1.0f), "...at worst (deg off)", pct(err, 1.0f),
+	      "< half the newest report's");
+	check(err_253 < 1.0f, "2:53 PM, 0.93 s while it turned 6.6 degrees (deg off)", err_253, "< 1");
+	printf("  (2:53 PM: the newest report carried on was %.2f deg off)\n", held_253);
+}
+
+// His pictures from a spell without reports are placed with the head's worked-out path, and placed again once the
+// reports come (x70::stage_estimator::refresh); the first report after a spell bridges it with that path, put right
+// by what it missed (x70::head_history::add). The camera turns at 5 degrees a second, he stands at 6 degrees.
+static void spell_placement_tests()
+{
+	printf("\n== his pictures in a spell: placed with the worked-out path, placed again when the reports come\n");
+	x70::camera_geometry g;
+	g.width = 1920.0f;
+	g.height = 1080.0f;
+	g.f_px = 960.0f / std::tan(8.0f * 3.14159265f / 180.0f); // 16 degrees wide
+	g.video_delay = 0.0f;
+	const float him = 6.0f;
+	auto cam = [](double t) { return 5.0f * (float)t; }; // where the camera really points
+	auto picture = [&](double t) {
+		x70::stage_estimator::measurement m;
+		m.t_arrival = t;
+		m.x = g.x_of(him - cam(t));
+		m.y_head_top = 300.0f;
+		m.body_h = 700.0f;
+		m.precise = true;
+		return m;
+	};
+	for (int k = 0; k < 2; k++) {
+		const bool late = k == 1; // the reports from the spell come late (held up); else lost
+		x70::head_history h;
+		x70::stage_estimator est;
+		for (double t = 0.0; t <= 1.0 + 1e-9; t += 0.025)
+			h.add({t, cam(t), 0.0f, 5.0f, 0.0f});
+		// the spell 1.0-1.8 s: a path that has the camera stopping (wrong: the speeds did not get through)
+		std::vector<x70::head_history::sample> wrong;
+		for (double t = 1.0; t <= 1.86; t += 0.01)
+			wrong.push_back({t, cam(1.0) + 5.0f * (float)std::min(0.2, t - 1.0) * 0.5f, 0.0f, 0.0f, 0.0f});
+		h.set_ahead(wrong);
+		for (double t = 0.0; t <= 1.8 + 1e-9; t += 1.0 / 30.0)
+			est.update(picture(t), g, h);
+		const float off_spell = est.get().pan.p - him;
+		const size_t pend = est.pending();
+		if (late)
+			for (double t = 1.025; t <= 1.85 + 1e-9; t += 0.025)
+				h.add({t, cam(t), 0.0f, 5.0f, 0.0f});
+		else
+			h.add({1.85, cam(1.85), 0.0f, 5.0f, 0.0f});
+		est.refresh(h);
+		const float off_after = est.get().pan.p - him;
+		printf("  -- reports from the spell %s: %zu pictures placed with the path, %.2f deg off him; after: %.2f\n",
+		       late ? "come late" : "lost", pend, off_spell, off_after);
+		check(pend > 20 && std::fabs(off_spell) > 1.0f, "a wrong path put him off in the spell (deg)",
+		      std::fabs(off_spell), "> 1");
+		check(std::fabs(off_after) < 0.15f && est.pending() == 0, "placed again: where he stands (deg off)",
+		      std::fabs(off_after), "< 0.15");
+	}
+	{ // the bridge: a right path across a lost spell, put right by a small miss
+		x70::head_history h;
+		for (double t = 0.0; t <= 1.0 + 1e-9; t += 0.025)
+			h.add({t, cam(t), 0.0f, 5.0f, 0.0f});
+		std::vector<x70::head_history::sample> path;
+		for (double t = 1.0; t <= 1.8 + 1e-9; t += 0.01)
+			path.push_back({t, cam(t) - 0.1f * (float)(t - 1.0), 0.0f, 5.0f, 0.0f}); // 0.08 short at the end
+		h.set_ahead(path);
+		h.add({1.8, cam(1.8), 0.0f, 5.0f, 0.0f});
+		float p = 0.0f, tl = 0.0f;
+		h.at(1.4, p, tl);
+		check(std::fabs(p - cam(1.4)) < 0.01f, "the spell bridged with the path (deg off at its middle)",
+		      std::fabs(p - cam(1.4)), "< 0.01");
+		check(!h.known(1.2, 1.3) && !h.spanned(1.4), "...not counted as reported, nor as a straight line", 0, "0");
+		x70::head_history s;
+		s.add({1.0, cam(1.0), 0.0f, 5.0f, 0.0f});
+		s.add({1.8, cam(1.8), 0.0f, 5.0f, 0.0f});
+		check(s.spanned(1.4), "without a path the spell is a straight line, not placed", 0, "0");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	profile_tests();
@@ -1003,6 +1211,8 @@ int main(int argc, char **argv)
 	stuck_past_him_test();
 	found_again_test();
 	head_lag_tests();
+	head_path_tests();
+	spell_placement_tests();
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

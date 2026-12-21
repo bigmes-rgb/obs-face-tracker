@@ -12,6 +12,7 @@
 // (camera -> switcher -> capture -> OBS), measured by the camera calibration.
 // No dependency on OBS, so it can be tested and simulated on its own.
 
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -46,20 +47,53 @@ public:
 		double t;          // plugin clock, s
 		float pan, tilt;   // degrees
 		float vpan, vtilt; // degrees per second
+		// not reported: the head's path across a spell without reports, worked out from the speeds sent to it and put
+		// right at the report after the spell
+		bool worked_out = false;
 	};
 	void add(const sample &s);
-	void clear() { buf.clear(); }
+	void clear()
+	{
+		buf.clear();
+		ahead.clear();
+	}
 	bool empty() const { return buf.empty(); }
-	// Angles at time t (interpolated; extrapolated by at most 0.25 s past the newest sample with its speed).
+	// Angles at time t (interpolated; past the newest report along the path set with set_ahead, else extrapolated by
+	// at most 0.25 s with the newest report's speed).
 	bool at(double t, float &pan, float &tilt) const;
 	// The angle was reported all the way from t_from to t_to: no spell without reports (GAP_S and more between two of
-	// them) in between.
+	// them) in between. (The path past the newest report is not a report.)
 	bool known(double t_from, double t_to) const;
 	static constexpr double GAP_S = 0.25;
 	bool latest(sample &s) const;
+	// t lies in a spell without reports that nothing bridged: at() draws a straight line across it, which is not where
+	// the head went
+	bool spanned(double t) const;
+	// Where the head went after its newest report, worked out from the speeds sent to it (x70-head-path.hpp): the
+	// first sample is at the newest report's time. A report added after it ends it.
+	void set_ahead(const std::vector<sample> &a)
+	{
+		ahead.clear();
+		if (!buf.empty() && !a.empty() && std::fabs(a.front().t - buf.back().t) < 1e-6)
+			ahead = a;
+	}
+	// t is past the newest report, on that path
+	bool modelled(double t) const
+	{
+		return !buf.empty() && !ahead.empty() && t > buf.back().t && t <= ahead.back().t + 1e-6;
+	}
+	// the path's end (where the head is now, as far as the speeds sent say); false without one
+	bool ahead_end(sample &s) const
+	{
+		if (ahead.empty())
+			return false;
+		s = ahead.back();
+		return true;
+	}
 
 private:
-	std::vector<sample> buf; // oldest first, about 4 s
+	std::vector<sample> buf;   // oldest first, about 4 s
+	std::vector<sample> ahead; // past the newest report (set_ahead)
 };
 
 class stage_estimator {
@@ -103,10 +137,17 @@ public:
 		body_hold = 0.0f;
 		fol_dt = 0.0f;
 		t_last_fol = -1e18;
+		pend.clear();
 	}
 	// Returns false when the measurement was not used (no geometry or head angle yet, older than the estimate, or a
-	// jump that needs confirming).
+	// jump that needs confirming). A picture taken after the head's newest report is placed with the head's path
+	// worked out from the speeds sent (head_history::set_ahead), and placed again once reports cover it (refresh).
 	bool update(const measurement &m, const camera_geometry &g, const head_history &h);
+	// Reports have come: the pictures placed with the worked-out path are placed again, with the angles now known (the
+	// estimate goes back to before the first of them and takes them again, in order).
+	void refresh(const head_history &h);
+	// pictures waiting for the head's reports
+	size_t pending() const { return pend.size(); }
 	// The estimate moved forward to time t (no new information): angle and speed.
 	bool predict(double t, float &pan, float &vpan, float &tilt, float &vtilt) const;
 	const state &get() const { return st; }
@@ -131,6 +172,48 @@ private:
 	};
 	std::vector<recent_s> recent;   // last measurements of the pan angle, for the quick speed
 	std::vector<recent_s> pace_pts; // ... over the last second, for his pace
+
+	bool place(const measurement &m, const camera_geometry &g, const head_history &h);
+	// all of the estimate above, to go back to (keep it complete when adding to it)
+	struct saved_s
+	{
+		state st;
+		int jumps;
+		double jump_t0;
+		float jump_p;
+		int resets;
+		double cautious_until;
+		float body_hold, fol_dt;
+		double t_last_fol;
+		std::vector<recent_s> recent, pace_pts;
+	};
+	saved_s save() const
+	{
+		return {st,        jumps,  jump_t0,    jump_p, resets,  cautious_until,
+			body_hold, fol_dt, t_last_fol, recent, pace_pts};
+	}
+	void load(const saved_s &s)
+	{
+		st = s.st;
+		jumps = s.jumps;
+		jump_t0 = s.jump_t0;
+		jump_p = s.jump_p;
+		resets = s.resets;
+		cautious_until = s.cautious_until;
+		body_hold = s.body_hold;
+		fol_dt = s.fol_dt;
+		t_last_fol = s.t_last_fol;
+		recent = s.recent;
+		pace_pts = s.pace_pts;
+	}
+	struct pending_s
+	{
+		measurement m;
+		camera_geometry g;
+	};
+	std::vector<pending_s> pend; // placed with the head's worked-out path, waiting for its reports
+	static constexpr size_t PEND_MAX = 120;
+	saved_s base{}; // the estimate before the first of them
 };
 
 } // namespace x70

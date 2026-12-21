@@ -24,6 +24,7 @@
 #include "x70-calibration.hpp"
 #include "x70-framing-law.hpp"
 #include "x70-head-lag.hpp"
+#include "x70-head-path.hpp"
 #include "x70-scale.hpp"
 #include "x70-stage-estimator.hpp"
 #include "x70-status.hpp"
@@ -205,6 +206,15 @@ private:
 	// How long the head takes to act on a speed, measured from its reports as it runs (x70-head-lag.hpp); the law
 	// allows for what it takes beyond the head it was tuned with
 	x70::head_lag_meter lag_meter;
+	// Where the head is past its newest report (x70-head-path.hpp): the speeds sent, rolled through its motion profile
+	// from that report, for at most PATH_MAX_S (a longer spell: where the camera points is not known). The history
+	// takes it as the head's path there (head_history::set_ahead), the law the camera's angle and speed now, and the
+	// pictures of him taken in a spell are placed with it, and again once reports come (stage_estimator::refresh).
+	x70::head_path sent_path;
+	static constexpr double PATH_MAX_S = 1.6;
+	static constexpr float PATH_STEP_S = 0.01f;
+	static constexpr double SPELL_SAY_S = 0.3; // a spell this long goes in the event log, with the path's miss
+	void update_ahead(double now);
 
 	// the law: when it last stepped, and when the drive last ran (after a gap without it, the law starts afresh)
 	double law_t = -1.0, drive_t = -1.0;
@@ -297,6 +307,8 @@ private:
 		double gm_t = 0;
 		int status_id = 0;
 		bool link_up = false;
+		float sent_vpan = 0;      // the pan speed sent to the head (the law's, eased or held)
+		float report_age_ms = -1; // how old the head's newest report is (a spell without reports: it grows)
 	} row;
 
 	// ---- does each axis move the picture the right way? (see check_directions)

@@ -857,6 +857,10 @@ static int head_reports_stop_test(const std::string &dir)
 		check(wrong < 0.3f, "the lens turned against his walk (deg)", wrong, "< 0.3");
 		check(past < 1.6f, "...ran past him after he stopped (deg; a fifth of the picture)", past, "< 1.6");
 		check(out_s < 1.5, "he was out of the picture (s)", out_s, "< 1.5");
+		// (when the speeds get through, the head's path worked out from them keeps him in the shot all through the
+		// spell: the angle held at the last report left him out of it for 0.6 s)
+		if (cmds_lost != 1)
+			check(out_s < 0.1, "...the speeds getting through (s)", out_s, "< 0.1");
 		// (catching up after the spell, the camera can stop up to a fifth of the picture past him: the law leaves
 		// that until he walks again, see docs/HANDOFF.md)
 		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
@@ -899,11 +903,63 @@ static int head_reports_stop_test(const std::string &dir)
 		r.finish();
 		check(past < 2.25f, "ran past him (deg; a quarter of the picture: he stays in the shot)", past,
 		      "< 2.25");
+		// (the speeds getting through, the camera sees itself reach him in the head's worked-out path: held at the
+		// last report it ran 0.95-1.8 degrees past him)
+		if (!cmds_lost)
+			check(past < 0.6f, "...the speeds getting through (deg)", past, "< 0.6");
 		check(vback < 3.0f, "...and turned back at (deg/s)", vback, "< 3");
 		// (inside the comfort box the camera rests, as it should: the same limit as the first test's)
 		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
 		      std::fabs(subj - phys), "< 1.6");
 		printf("  (turned back %.2f deg in all)\n", back);
+	}
+	// 20 Dec 2026, 2:53:05 PM, a tight shot 16 degrees wide: the camera was catching up with him at 5.5 degrees a
+	// second when the reports stopped for 0.93 s. The speeds got through: the head sped up to 7.9 and turned 6.6
+	// degrees in the spell, while the tracker, its angle held at the last report, kept asking for 8; it ended 4.5
+	// degrees past him (28 % of the picture) and he was lost for 6.5 s. (Here the same: 3.0 degrees past him, 19 %.)
+	// The head's path worked out from the speeds sent (x70-head-path.hpp) shows the camera reaching him, and it stops
+	// there.
+	printf("== the reports stop for 0.93 s while the camera catches up with him in a tight shot (20 Dec, 2:53 PM)\n");
+	for (int k = 0; k < 3; k++) {
+		const bool cmds_lost = k == 1, held = k == 2;
+		printf("  -- %s\n", held        ? "reports held up and handed over late, commands get through"
+				    : cmds_lost ? "reports and commands lost (the head runs on until its deadman)"
+						: "reports lost, commands get through");
+		const float hfov = 16.0f;
+		one_person_rig r(dir, hfov);
+		// he steps 6.6 degrees left in 1.2 s; 1 s in, the camera turns at 5.5 degrees a second, 4.2 behind him
+		const double t0 = 10.0, stop = 11.2, q0 = 11.0;
+		r.head.quiet_from = q0;
+		r.head.quiet_to = q0 + 0.93;
+		r.head.quiet_cmds = cmds_lost;
+		r.head.quiet_held = held;
+		const float edge = std::atan((0.5f * W - 130.0f) / r.F) / RAD;
+		float past = 0.0f, v_q0 = 0.0f, vmax = 0.0f;
+		double out_s = 0.0;
+		float subj = 0.5f, phys = 0.0f;
+		for (double t = 0.0; t < 24.0; t += 0.001) {
+			subj = walk_right(t, t0, stop, -6.0f);
+			phys = r.head.cam_p;
+			r.step(t, phys, subj, true);
+			if (t >= q0 && t - 0.001 < q0)
+				v_q0 = r.head.sp.v;
+			vmax = std::max(vmax, std::fabs(r.head.sp.v));
+			if (t > stop)
+				past = std::max(past, subj - phys); // turned on to the left of him
+			if (t > t0 && std::fabs(subj - phys) > edge)
+				out_s += 0.001;
+		}
+		r.finish();
+		printf("  (turning at %.1f deg/s when the reports stopped, %.1f at most)\n", -v_q0, vmax);
+		if (!cmds_lost) {
+			check(past < 0.08f * hfov, "ran past him (deg; it was 28 % of the picture)", past, "< 8 % of the width");
+			check(out_s < 0.001, "he was out of the picture (s)", out_s, "0");
+		} else {
+			// (what is asked in the spell does not reach the head: it runs on, and comes back to him after)
+			check(out_s < 1.5, "he was out of the picture (s)", out_s, "< 1.5");
+		}
+		check(std::fabs(subj - phys) < 0.1f * hfov, "in the shot at the end, near the framing point (deg off)",
+		      std::fabs(subj - phys), "< 10 % of the width");
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
@@ -1009,7 +1065,7 @@ static int older_protocol_test(const std::string &dir)
 		}
 		closedir(d);
 	}
-	check(cols == 64, "columns", cols, "64");
+	check(cols == 66, "columns", cols, "66");
 	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
 	check(rows_p1 > 270, "rows while on protocol 1 (30 a second for 10 s)", rows_p1, "> 270");
 	check(gap < 0.2, "no hole in the log (longest gap, s)", gap, "< 0.2");
@@ -1623,7 +1679,7 @@ int main(int argc, char **argv)
 			printf("    %s/%s\n", dir.c_str(), nm.c_str());
 		}
 		check(!name.empty(), "session log written", !name.empty(), "1");
-		check(cols == 64, "columns", cols, "64");
+		check(cols == 66, "columns", cols, "66");
 		check(bad_rows == 0, "every row has every column", bad_rows, "0");
 		check(rows > 3400 && rows < 3600, "rows (30 a second for 118 s)", rows, "3400 - 3600");
 		// the event log: who did what

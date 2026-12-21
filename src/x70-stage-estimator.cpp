@@ -53,7 +53,7 @@ float camera_geometry::pan_of(float x_px) const
 }
 float camera_geometry::tilt_of(float y_px) const
 {
-	return -std::atan((y_px - 0.5f * height) / f_px) / RAD;
+	return -std::atan((y_px - 0.5f * height) / (f_px * tilt_k)) / RAD;
 }
 float camera_geometry::x_of(float pan_deg) const
 {
@@ -61,7 +61,7 @@ float camera_geometry::x_of(float pan_deg) const
 }
 float camera_geometry::y_of(float tilt_deg) const
 {
-	return 0.5f * height - f_px * std::tan(tilt_deg * RAD);
+	return 0.5f * height - f_px * tilt_k * std::tan(tilt_deg * RAD);
 }
 float camera_geometry::width_deg() const
 {
@@ -69,7 +69,7 @@ float camera_geometry::width_deg() const
 }
 float camera_geometry::height_deg() const
 {
-	return 2.0f * std::atan(0.5f * height / f_px) / RAD;
+	return 2.0f * std::atan(0.5f * height / (f_px * tilt_k)) / RAD;
 }
 float camera_geometry::deg_per_px() const
 {
@@ -80,7 +80,28 @@ void head_history::add(const sample &s)
 {
 	if (!buf.empty() && s.t <= buf.back().t)
 		return; // out of order or repeated: the newest wins
+	// The first report after a spell without them: the head's path across the spell is the one worked out from the
+	// speeds sent (set_ahead), put right by what it missed here, a little more the later (not a straight line from
+	// the report before: the camera sped up or slowed down in it, 6.6 degrees in 0.93 s on 20 Dec 2026)
+	if (!buf.empty() && s.t - buf.back().t > GAP_S && ahead.size() >= 2 && s.t <= ahead.back().t + 0.1) {
+		const double t0 = buf.back().t;
+		float mp = 0.0f, mt = 0.0f;
+		if (at(s.t, mp, mt)) {
+			const float dp = s.pan - mp, dt = s.tilt - mt;
+			for (const sample &a : ahead) {
+				if (a.t <= t0 || a.t >= s.t)
+					continue;
+				const float u = (float)((a.t - t0) / (s.t - t0));
+				sample b = a;
+				b.pan += dp * u;
+				b.tilt += dt * u;
+				b.worked_out = true;
+				buf.push_back(b);
+			}
+		}
+	}
 	buf.push_back(s);
+	ahead.clear(); // (worked out from the report before this one)
 	// keep about 4 s
 	size_t drop = 0;
 	while (drop < buf.size() && s.t - buf[drop].t > 4.0)
@@ -102,7 +123,23 @@ bool head_history::at(double t, float &pan, float &tilt) const
 	if (buf.empty())
 		return false;
 	if (t >= buf.back().t) {
-		const sample &b = buf.back();
+		if (ahead.size() >= 2 && t <= ahead.back().t) {
+			// along the path worked out from the speeds sent (it starts at the newest report)
+			size_t lo = 0, hi = ahead.size() - 1;
+			while (hi - lo > 1) {
+				const size_t mid = (lo + hi) / 2;
+				if (ahead[mid].t <= t)
+					lo = mid;
+				else
+					hi = mid;
+			}
+			const sample &a = ahead[lo], &b = ahead[hi];
+			const float u = b.t > a.t ? (float)((t - a.t) / (b.t - a.t)) : 1.0f;
+			pan = a.pan + (b.pan - a.pan) * u;
+			tilt = a.tilt + (b.tilt - a.tilt) * u;
+			return true;
+		}
+		const sample &b = ahead.size() >= 2 ? ahead.back() : buf.back();
 		const float dt = (float)std::min(0.25, t - b.t);
 		pan = b.pan + b.vpan * dt;
 		tilt = b.tilt + b.vtilt * dt;
@@ -129,12 +166,21 @@ bool head_history::at(double t, float &pan, float &tilt) const
 	return true;
 }
 
+bool head_history::spanned(double t) const
+{
+	if (buf.size() < 2 || t <= buf.front().t || t >= buf.back().t)
+		return false;
+	const auto b = std::upper_bound(buf.begin(), buf.end(), t, [](double v, const sample &x) { return v < x.t; });
+	return b != buf.begin() && b->t - (b - 1)->t > GAP_S;
+}
+
 bool head_history::known(double t_from, double t_to) const
 {
 	if (buf.empty() || t_from < buf.front().t - 0.5 || t_to > buf.back().t + GAP_S)
 		return false;
 	for (size_t i = 1; i < buf.size(); i++)
-		if (buf[i].t - buf[i - 1].t > GAP_S && buf[i - 1].t < t_to && buf[i].t > t_from)
+		if ((buf[i].t - buf[i - 1].t > GAP_S || buf[i].worked_out || buf[i - 1].worked_out) &&
+		    buf[i - 1].t < t_to && buf[i].t > t_from)
 			return false;
 	return true;
 }
@@ -194,6 +240,46 @@ static void ax_update(stage_estimator::axis &a, float z, float r)
 
 bool stage_estimator::update(const measurement &m, const camera_geometry &g, const head_history &h)
 {
+	head_history::sample newest;
+	const double tc = m.t_arrival - g.video_delay;
+	const bool ahead_of_reports = h.latest(newest) && tc > newest.t;
+	if (!pend.empty() && !ahead_of_reports)
+		refresh(h);
+	// (one the head's path does not reach is not placed now, nor later)
+	if (ahead_of_reports && (tc - newest.t <= 0.25 || h.modelled(tc))) {
+		if (pend.size() >= PEND_MAX)
+			pend.clear(); // a long spell: what was placed stays
+		if (pend.empty())
+			base = save();
+		pend.push_back({m, g});
+	}
+	return place(m, g, h);
+}
+
+void stage_estimator::refresh(const head_history &h)
+{
+	if (pend.empty())
+		return;
+	head_history::sample newest;
+	if (!h.latest(newest))
+		return;
+	std::vector<pending_s> todo;
+	todo.swap(pend);
+	const int resets_now = resets; // (a count of what happened: it does not go back)
+	load(base);
+	for (const auto &p : todo) {
+		if (p.m.t_arrival - p.g.video_delay > newest.t) {
+			if (pend.empty())
+				base = save();
+			pend.push_back(p);
+		}
+		place(p.m, p.g, h);
+	}
+	resets = std::max(resets, resets_now);
+}
+
+bool stage_estimator::place(const measurement &m, const camera_geometry &g, const head_history &h)
+{
 	if (!g.valid() || m.body_h <= 1.0f)
 		return false;
 	const double tc = m.t_arrival - g.video_delay;
@@ -201,10 +287,12 @@ bool stage_estimator::update(const measurement &m, const camera_geometry &g, con
 	if (!h.at(tc, hp, ht))
 		return false;
 	// A picture taken more than a quarter second after the head's newest report (its reports stopped: a Wi-Fi spell)
-	// is not placed on the stage: where the camera pointed is not known. (The angle held at the newest report made
-	// him seem to slow down while he walked, and the camera was sent back the wrong way when the reports returned.)
+	// is placed with the head's path worked out from the speeds sent to it (head_history::set_ahead), and placed again
+	// when the reports come (refresh). Without that path it is not placed: where the camera pointed is not known (the
+	// angle held at the newest report made him seem to slow down while he walked, and the camera was sent back the
+	// wrong way when the reports returned); nor in a spell that the history only spans with a straight line.
 	head_history::sample newest;
-	if (h.latest(newest) && tc - newest.t > 0.25)
+	if ((h.latest(newest) && tc - newest.t > 0.25 && !h.modelled(tc)) || h.spanned(tc))
 		return false;
 	const float zp = hp + g.pan_of(m.x);
 	const float zt = ht + g.tilt_of(m.y_head_top);

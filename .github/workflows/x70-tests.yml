@@ -169,6 +169,8 @@ jobs:
           ./test-x70-v2 sessions-head-reports-stop head-reports-stop
           # he walks one way, stands, walks back: the gears' play is taken up gently (the picture jolted at each start)
           ./test-x70-v2 sessions-turn-round turn-round
+          # a calibration from another zoom and tilt's scale off (20 Dec 2026): both measured from the picture in a few moves
+          ./test-x70-v2 sessions-scale picture-scale
           python3 tools/score_recording.py sessions/*.csv
       - name: Updating the tracking while it runs ("Update tracking now")
         run: |

@@ -92,6 +92,7 @@ struct steadiness
 	double minutes = 0, samples = 0;
 	int moves = 0, tiny = 0, turns = 0, long_moves = 0, surges = 0;
 	double wobble = 0, moving = 0, off_p99 = 0, off_mean = 0, out = 0, off20 = 0;
+	int judged = 0, past10 = 0; // moves of 0.3 degrees or more, and those that ended more than 10 % of the width past him
 };
 
 // The head's speed, 30 a second. A move: the head turning faster than 0.02 degrees/s.
@@ -134,6 +135,18 @@ static void add_steadiness(const trace &tr, steadiness &s)
 	for (size_t k = 0; k < moves.size(); k++) {
 		const size_t a = moves[k].a, b = moves[k].b;
 		s.moves++;
+		// where he is in the picture 0.1-0.8 s after the move ends (the middle of those), against the move's direction:
+		// below -10 % of the width, the camera ran past him
+		if (std::fabs(moves[k].travel) >= 0.3) {
+			std::vector<float> after;
+			for (size_t i = b + 3; i < n && i <= b + 24; i++)
+				after.push_back(err[i] * (moves[k].travel > 0 ? 1.0f : -1.0f) / tr.true_width_deg);
+			if (!after.empty()) {
+				std::nth_element(after.begin(), after.begin() + (long)(after.size() / 2), after.end());
+				s.judged++;
+				s.past10 += after[after.size() / 2] < -0.10f;
+			}
+		}
 		if (std::fabs(moves[k].travel) < 0.3) // a tiny correction: under 0.3 degrees
 			s.tiny++;
 		// a turn-round: a move the other way within 2 s of the last one
@@ -199,8 +212,9 @@ static void add_steadiness(const trace &tr, steadiness &s)
 	s.minutes += (tt.back() - tt.front()) / 60.0;
 }
 
-static void replay(const std::vector<stage_path> &shots, const config &c, const x70::law_settings &set,
-		   const char *label, bool strict)
+// returns the share of moves that ended more than 10 % of the width past him; checks=false: only that
+static double replay(const std::vector<stage_path> &shots, const config &c, const x70::law_settings &set,
+		     const char *label, bool strict, bool checks = true)
 {
 	steadiness s;
 	double lag = 0, travel = 0, w = 0;
@@ -221,12 +235,15 @@ static void replay(const std::vector<stage_path> &shots, const config &c, const 
 	const double surges = s.surges / s.minutes, moves = s.moves / s.minutes, turns = s.turns / s.minutes;
 	const double tiny = s.moves ? (double)s.tiny / s.moves : 0.0,
 		     wobble = s.long_moves ? s.wobble / s.long_moves : 0.0;
+	const double past10 = s.judged ? (double)s.past10 / s.judged : 0.0;
+	if (!checks)
+		return past10;
 	printf("\n== Sermon 6 Dec (%.1f min of his real walk, picture 9.3 degrees): %s\n", s.minutes, label);
 	printf("   surges %.1f/min, moves %.1f/min (tiny %.0f%%), turn-rounds %.1f/min, speed wobble %.2f deg/s, moving "
 	       "%.0f%% of the time | off-centre mean %.1f%%, p99 %.1f%%, outside the picture %.1f s | travel while he "
-	       "moves %.0f%%, lag %.2f s\n",
+	       "moves %.0f%%, lag %.2f s | moves ending more than 10%% past him %.1f%%\n",
 	       surges, moves, 100 * tiny, turns, wobble, 100 * s.moving / s.samples, 100 * s.off_mean / s.samples,
-	       100 * s.off_p99, s.out / 30.0, 100 * travel, lag);
+	       100 * s.off_p99, s.out / 30.0, 100 * travel, lag, 100 * past10);
 	// Before the steadier following (release 74): surges 16.5/min, moves 16.7/min, tiny 22 %, turn-rounds 6.4/min,
 	// wobble 0.52 deg/s, p99 29 %, never outside the picture, lag 0.70 s. (The recordings hold a few glitches of the
 	// measured place, a degree or two in a frame, when the head's angle reports stalled on the Wi-Fi; the worst
@@ -245,6 +262,7 @@ static void replay(const std::vector<stage_path> &shots, const config &c, const 
 	      strict ? "<= 0.3" : "<= 1.5");
 	check(travel >= 0.65, "travel while he moves (share)", travel, ">= 0.65");
 	check(lag <= 0.90, "lag his movement -> camera (s)", lag, "<= 0.90");
+	return past10;
 }
 
 // Part of one recording, its clock starting at 0. His true place: the middle (median) of his readings over a second,
@@ -361,6 +379,21 @@ int main(int argc, char **argv)
 	c2.video_delay = 0.24f;
 	c2.delay_error = 0.04f;
 	replay(shots, c2, set, "stress: video 240 ms, delay calibration off by 40 ms", false);
+	// The church's head on 20 Dec 2026 took about 0.11 s more than the head the law was tuned with to act on a speed
+	// (the Wi-Fi link, measured from its reports). The plugin measures that as it runs (x70-head-lag.hpp) and the law
+	// allows for it. Told nothing, the camera ran past him more often: on this walk 11 % of the moves ended more than a
+	// tenth of the picture past him, against 5 % with a quick link, and 5 % again with the law allowing for it.
+	c2 = c;
+	c2.wifi = 0.11f;
+	c2.spike_len = 0.2f;
+	const double allowed = replay(shots, c2, set, "a slow head: 0.11 s each way (20 Dec), the law allowing for it", false);
+	c2.lag_meter = false;
+	const double told_nothing = replay(shots, c2, set, "", false, false);
+	printf("   (the law told nothing of the slow head: %.1f%% of the moves ended more than 10%% past him)\n",
+	       100 * told_nothing);
+	check(allowed <= 0.08, "moves ending more than 10 % of the width past him (share)", allowed, "<= 0.08");
+	check(allowed <= 0.6 * told_nothing, "...fewer than with the law told nothing of the slow head", allowed,
+	      "<= 0.6 x without");
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

@@ -23,6 +23,13 @@ namespace x70 {
 static constexpr float PURSUE_W = 0.6f;
 // ... and only for someone who was walking that way: this share of the body height a second, at least
 static constexpr float PURSUE_PACE = 0.1f;
+// A head slower to act than the one the law was tuned with (law_input::head_lag) is allowed for up to this much, s
+static constexpr float HEAD_LAG_MAX = 0.25f;
+// ... the trim then gentler, as for a reaction time of REACT0 s grown by the head's lag
+static constexpr float REACT0 = 0.5f;
+// Found again (after a loss, a hold, a start): the camera turns at most REACQUIRE_V of the picture's width a second
+// for the first REACQUIRE_S s, while the estimate settles on the first sightings
+static constexpr float REACQUIRE_S = 0.5f, REACQUIRE_V = 0.35f;
 
 enum class pan_mode { rest = 0, follow, hold, reframe, pursue };
 enum class tilt_mode { rest = 0, reframe, follow, must };
@@ -109,6 +116,9 @@ struct law_input
 	bool obeyed = true;       // the head does what it is told (not blocked, joystick not in hand, ...)
 	bool precise = true;      // positions come from the per-frame follower (false: detector looks only)
 	bool cam_unknown = false; // the head's reports have stopped: where the camera points is not known
+	// s more than the law was tuned with that the head takes to act on a speed (the link and the head; measured as it
+	// runs, x70-head-lag.hpp; 0 = as tuned)
+	float head_lag = 0.0f;
 };
 
 struct law_output
@@ -152,6 +162,7 @@ enum law_flag : unsigned {
 	LF_NOT_OURS = 1u << 14,     // the head is not the tracker's (blocked, joystick, preset, ...)
 	LF_TILT_HELD = 1u << 15,    // tilt held after a head point that moved with the camera
 	LF_HEAD_CUT = 1u << 16,     // tilt: his head is at (or past) the top of the picture
+	LF_REACQUIRE = 1u << 17,    // found again just now: the pan speed was held gentle (REACQUIRE_S)
 };
 
 class framing_law {
@@ -188,6 +199,7 @@ private:
 	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it
 	int drift_side = 0;
 	bool catching = false; // following because he was far off: brought back near the framing point
+	float seen_for = 0.0f; // s he has been found without a break (see REACQUIRE_S)
 	float pan_f = 0.0f;    // where he was measured, averaged, for "standing outside the comfort box"
 	bool pan_f_ok = false;
 	// tilt: the head point must move against the camera while tilt brings a still head back (see step())

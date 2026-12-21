@@ -694,6 +694,104 @@ int main()
 		      num((float)inside) + " then " + num((float)beh.pt.people()));
 	}
 
+	printf("== LOCKED in a tight shot: a tilt bounce cuts and blurs his box for 4 s (20 Dec 2026, look by look)\n");
+	{
+		// The detector's looks of 2:38:49-2:38:57 PM, as they were (1280x720, him about 85 % of the height). The
+		// tilt bounced (a stale calibration): his box came short while the picture blurred (not at any edge), cut
+		// at the bottom or the top, and once beside a box of his hand. Each box shrank the size the tracker had
+		// learned for him (to 263 px), the full box after it no longer passed for him, a second person was started
+		// on him, and he counted as lost for 14.6 s in plain view; the shrunken track then took his hand's box and a
+		// box cut by the picture's corner, and the camera swung 20 degrees to the wall.
+		struct box_s
+		{
+			float x0, y0, x1, y1, score;
+		};
+		struct look_s
+		{
+			double t;
+			std::vector<box_s> b;
+		};
+		const std::vector<look_s> day = {
+			{5463.591, {{264, 100, 694, 700, 0.82f}}},
+			{5463.926, {{256, 106, 683, 685, 0.83f}}},
+			{5464.248, {{256, 104, 681, 684, 0.82f}}},
+			{5464.583, {{255, 102, 684, 712, 0.86f}}},
+			{5464.925, {{265, 98, 683, 686, 0.77f}}},
+			{5465.247, {{255, 92, 684, 718, 0.67f}}},
+			{5465.558, {{262, 102, 692, 577, 0.66f}}},
+			{5465.852, {{258, 100, 687, 697, 0.73f}}},
+			{5466.160, {{254, 104, 686, 638, 0.74f}}},
+			{5466.484, {{264, 102, 672, 491, 0.70f}}},
+			{5466.780, {}},
+			{5467.063, {{272, 103, 649, 580, 0.58f}}},
+			{5467.362, {{213, 130, 655, 478, 0.83f}}},
+			{5467.657, {{189, 259, 654, 615, 0.86f}}},
+			{5468.035, {{294, 345, 640, 689, 0.88f}}},
+			{5468.351, {{261, 158, 641, 530, 0.56f}}},
+			{5468.749, {{287, 1, 642, 181, 0.76f}, {238, 0, 679, 559, 0.36f}}},
+			{5469.087, {{273, 1, 656, 203, 0.80f}, {229, 0, 681, 598, 0.38f}}},
+			{5469.396, {{245, 0, 678, 694, 0.66f}}},
+			{5469.721, {{268, 49, 734, 448, 0.74f}, {659, 240, 750, 438, 0.53f}}},
+			{5470.050, {{303, 64, 784, 714, 0.90f}}},
+			{5470.349, {{358, 62, 765, 720, 0.88f}}},
+			{5470.656, {{424, 67, 811, 720, 0.87f}}},
+			{5470.946, {{448, 68, 833, 712, 0.87f}}},
+			{5471.247, {{425, 66, 808, 720, 0.90f}}},
+			{5471.550, {{296, 68, 786, 698, 0.88f}}},
+			{5471.847, {{262, 69, 755, 694, 0.90f}}},
+		};
+		auto dets_of = [](const look_s &l) {
+			std::vector<pt_det> d;
+			for (const box_s &b : l.b) {
+				pt_det p = person(0.5f * (b.x0 + b.x1), b.y0, b.y1 - b.y0, 3);
+				p.x0 = b.x0;
+				p.x1 = b.x1;
+				p.score = b.score;
+				d.push_back(p);
+			}
+			return d;
+		};
+		rig r;
+		r.pt.pic_w = 1280.0f;
+		r.pt.pic_h = 720.0f;
+		// LOCKED on him, his full box (as at 2:38:47) for 3 s first
+		const look_s first = day.front();
+		r.t = first.t - 3.0;
+		for (int i = 0; i < 3; i++)
+			r.look(dets_of(first));
+		r.lock_at(480.0f, 250.0f);
+		while (r.t < first.t - 0.3)
+			r.look(dets_of(first));
+		check(r.fs.who() == who_locked && r.pt.state() == presenter_tracker::st_locked, "LOCKED on him");
+		float smallest = 1e9f, x0, y0, x1, y1;
+		int most = 0, not_locked = 0;
+		for (const look_s &l : day) {
+			r.t = l.t;
+			r.look(dets_of(l));
+			if (r.pt.predict(r.t, x0, y0, x1, y1))
+				smallest = std::min(smallest, y1 - y0);
+			most = std::max(most, r.pt.people());
+			not_locked += r.pt.state() != presenter_tracker::st_locked;
+		}
+		// and his full box goes on: 3 s more
+		const look_s last = day.back();
+		for (int i = 0; i < 10; i++) {
+			r.t += 0.3;
+			r.look(dets_of(last));
+			most = std::max(most, r.pt.people());
+			not_locked += r.pt.state() != presenter_tracker::st_locked;
+		}
+		check(smallest > 0.65f * 600.0f, "his size is not learned from the cut and blurred boxes (px tall, at least)",
+		      num(smallest) + " (he is about 600)");
+		check(most == 1, "one person all along (no second one started on him)", num((float)most));
+		check(not_locked <= 1, "he stays LOCKED and seen (looks he was not: at most the one without a box)",
+		      num((float)not_locked));
+		const bool ok = r.pt.predict(r.t, x0, y0, x1, y1);
+		check(ok && fabsf(0.5f * (x0 + x1) - 508.0f) < 40.0f && y1 - y0 > 560.0f,
+		      "after it, the tracker's box is his full box again",
+		      ok ? num(0.5f * (x0 + x1)) + ", " + num(y1 - y0) + " px tall" : "nobody");
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

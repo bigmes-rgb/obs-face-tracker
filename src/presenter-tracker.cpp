@@ -59,6 +59,52 @@ static const float SIM_STRONG = 0.66f; // under the same person's 0.68: back els
 static const int RETAKE_LOOKS = 2;
 // One body: this much of the smaller of two boxes of one look lies inside the other (see step 4 of update()).
 static const float SAME_BODY = 0.8f;
+// A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
+// often than more (a lectern, the picture's edge, a blurred move, a part of them taken for all of them). So a taller
+// box makes them taller as before, while a shorter one makes them shorter by SHRINK_S a second at most, and never one
+// the picture's top or bottom edge cuts (within EDGE_TOP or EDGE_BOTTOM of it, EDGE_PX at least: a body the bottom
+// edge cuts was boxed up to 30 px short of it). The width is learnt as before, but never made smaller by a box the left
+// or right edge cuts. A box around most of the presenter's place (AROUND of his box) is still him up to AROUND_MAX times
+// his height: the same body with more of it in view, never a second person. (20 Dec 2026, a close shot, him about 650 px
+// of a 720 px picture: a tilt that bounced up and down blurred him and pushed his legs out of the picture, and two
+// seconds of short boxes made him 263 px tall. His whole body was then "too big to be him" and started another person
+// on him, and he was lost for 15 s in plain view of the detector while the follower sat on him. The shrunken "him" then
+// took his hand, and a box cut by the picture's corner, and the camera swung 20 degrees to the wall.)
+static const float SHRINK_S = 0.125f;
+static const float EDGE_PX = 12.0f, EDGE_TOP = 0.02f, EDGE_BOTTOM = 0.05f, EDGE_SIDE = 0.02f;
+static const float AROUND = 0.8f, AROUND_MAX = 3.0f;
+
+// The picture's top or bottom edge cuts this box: it shows less than the person's height (pic_h 0: not known, the top
+// edge only)
+static bool cut_tb(const pt_det &d, float pic_h)
+{
+	return d.y0 <= std::max(EDGE_PX, EDGE_TOP * pic_h) ||
+	       (pic_h > 0.0f && d.y1 >= pic_h - std::max(EDGE_PX, EDGE_BOTTOM * pic_h));
+}
+
+// ... the left or right edge: less than the person's width
+static bool cut_lr(const pt_det &d, float pic_w)
+{
+	const float m = std::max(EDGE_PX, EDGE_SIDE * pic_w);
+	return d.x0 <= m || (pic_w > 0.0f && d.x1 >= pic_w - m);
+}
+
+// A person's height after one more box of height seen, dt s after the box before (see SHRINK_S)
+static float learn_height(float h, float seen, bool cut, float dt)
+{
+	const float next = h + 0.3f * (seen - h);
+	if (next >= h)
+		return next;
+	if (cut)
+		return h;
+	return std::max(next, h * expf(-SHRINK_S * std::min(1.0f, std::max(0.0f, dt))));
+}
+
+// ... and width
+static float learn_width(float w, float seen, bool cut)
+{
+	return cut && seen < w ? w : w + 0.3f * (seen - w);
+}
 
 void presenter_tracker::take_measurements(std::vector<measurement> &out)
 {
@@ -325,13 +371,15 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const float dist = sqrtf(ex * ex + ey * ey);
 			if (dist > gate)
 				continue;
-			const float ratio = dh / tr.h;
-			if (ratio < 0.45f ||
-			    ratio > 1.8f) // a lectern may hide the legs; another person is another size
-				continue;
 			const float ix = std::min(px1, d.x1) - std::max(px0, d.x0);
 			const float iy = std::min(py1, d.y1) - std::max(py0, d.y0);
 			const float inter = (ix > 0 && iy > 0) ? ix * iy : 0.0f;
+			// a lectern may hide the legs; another person is another size (but a box around most of the
+			// presenter's place is him with more of him in view: AROUND)
+			const float ratio = dh / tr.h;
+			const bool around = tr.id == presenter_id && inter >= AROUND * tr.w * tr.h;
+			if (ratio < 0.45f || ratio > (around ? AROUND_MAX : 1.8f))
+				continue;
 			pair_s p;
 			p.iou = inter / (tr.w * tr.h + dw * dh - inter);
 			p.sim = track_similarity(tr, d);
@@ -436,8 +484,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			look_t = t;
 			look_core_ok = false;
 		}
-		tr.w += 0.3f * ((d.x1 - d.x0) - tr.w);
-		tr.h += 0.3f * ((d.y1 - d.y0) - tr.h);
+		tr.w = learn_width(tr.w, d.x1 - d.x0, cut_lr(d, pic_w));
+		tr.h = learn_height(tr.h, d.y1 - d.y0, cut_tb(d, pic_h), (float)(t - tr.t_seen));
 		tr.t_seen = std::max(tr.t_seen, t);
 		if (!tr.confirmed && ++tr.hits >= confirm_hits)
 			tr.confirmed = true;
@@ -567,7 +615,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			m.t = t;
 			m.x = dcx;
 			m.y_head = d.y0 + 0.5f * head_size(tr);
-			m.body_h = d.y1 - d.y0;
+			m.body_h = tr.h; // his height, not this box's (as the follower's results give it)
 			m.precise = false;
 			if (d.has_kp) {
 				const auto &k = d.kp;
@@ -676,8 +724,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const pt_det &d = dets[back];
 			det_used[back] = 1;
 			pr_look_sim = back_sim;
-			pr->w = d.x1 - d.x0;
-			pr->h = d.y1 - d.y0;
+			pr->w = learn_width(pr->w, d.x1 - d.x0, cut_lr(d, pic_w));
+			pr->h = learn_height(pr->h, d.y1 - d.y0, cut_tb(d, pic_h), (float)(t - pr->t_seen));
 			ax_init(pr->cx, (d.x0 + d.x1) * 0.5f, MEAS * pr->h);
 			ax_init(pr->top, d.y0, MEAS * pr->h);
 			pr->seen_cx = (d.x0 + d.x1) * 0.5f;
@@ -729,7 +777,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			pr->cx = o.cx;
 			pr->top = o.top;
 			pr->w = o.w;
-			pr->h = o.h;
+			pr->h = std::max(pr->h, o.h); // (o's boxes may have shown less of him: see SHRINK_S)
 			pr->t_state = o.t_state;
 			pr->t_seen = o.t_seen;
 			pr->seen_cx = o.seen_cx;
@@ -756,9 +804,38 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	// "person" born on the presenter took every sighting away from him: he was "lost" for 15 s in plain sight of the
 	// detector, the camera turned on by itself, and in manual mode the twin, "seen together with him", could never
 	// be taken back as him. A LOCK click landed on such a part-box and followed a patch of his jacket.)
+	// The same goes for the presenter's own place while he is not lost, when no box of this look found him: a box
+	// around most of it is him with more of him in view (one step 2 did not give him: its clothing, or its middle, said
+	// otherwise), and a box inside it under half his height is a part of him. (20 Dec 2026: his whole body, boxed again
+	// after two seconds of boxes that showed less of him, was "too big to be him" and started a person on him.)
+	float qx0 = 0.0f, qy0 = 0.0f, qx1 = 0.0f, qy1 = 0.0f, qh = 0.0f;
+	{
+		const track_s *q = presenter();
+		if (q && q->t_seen < t && (t - q->t_seen <= coast_time || q->fol)) {
+			float rcx = q->cx.p, rtop = q->top.p, fcx, ftop;
+			if (q->fol && q->off_ok && fol_at(*q, t, fcx, ftop)) {
+				rcx = fcx + q->off_cx;
+				rtop = ftop + q->off_top;
+			}
+			qx0 = rcx - 0.5f * q->w;
+			qx1 = rcx + 0.5f * q->w;
+			qy0 = rtop;
+			qy1 = rtop + q->h;
+			qh = q->h;
+		}
+	}
 	for (size_t di = 0; di < dets.size(); di++) {
 		if (!det_used[di] && dets[di].score >= conf_new) {
 			bool same_body = false;
+			if (qh > 0.0f) {
+				const pt_det &a = dets[di];
+				const float ix = std::min(a.x1, qx1) - std::max(a.x0, qx0);
+				const float iy = std::min(a.y1, qy1) - std::max(a.y0, qy0);
+				const float inter = (ix > 0.0f && iy > 0.0f) ? ix * iy : 0.0f;
+				const float ah = a.y1 - a.y0;
+				same_body = (inter >= AROUND * (qx1 - qx0) * qh && ah <= AROUND_MAX * qh) ||
+					    (inter >= SAME_BODY * (a.x1 - a.x0) * ah && ah < 0.45f * qh);
+			}
 			for (size_t dj = 0; dj < dets.size() && !same_body; dj++) {
 				if (dj == di || dets[dj].score < conf_keep)
 					continue;

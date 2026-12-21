@@ -284,6 +284,8 @@ calib_result camera_calibrator::solve() const
 	// pan of +1 degree slides the background left by f * pi / 180 pixels
 	r.f_px = (float)(-fp.k * 180.0 / PI);
 	r.f_px_tilt = (float)(ftl.k * 180.0 / PI);
+	r.r2_tilt = ftl.n > 0 && ftl.tss > 0 ? (float)(1.0 - ftl.rss / ftl.tss) : 0.0f;
+	r.moved_tilt = ftl.n > 0 ? (float)std::sqrt(std::max(0.0, ftl.tss / ftl.n)) : 0.0f;
 	r.delay = (float)fp.d;
 	r.backlash_pan = (float)fp.b;
 	r.backlash_tilt = (float)ftl.b;

@@ -654,6 +654,43 @@ static int picture_scale_test(const std::string &dir)
 		      "< 1.05");
 		check(sure5 && std::fabs(k5 / K - 1.0f) < 0.08f, "...and its own scale after two more tilts", k5, "1.63 - 1.91");
 	}
+	// Tilt's scale is known; then the operator zooms in 1.4 times and only tilts (27 Dec 2026: 1.77 became 2.37). It is
+	// the head's gears, not the zoom: it stays, whether pan moved a moment ago or long before.
+	for (const double wait : {12.0, 130.0}) {
+		std::remove((dir + "/x70-learned.txt").c_str());
+		one_person_rig z(dir + (wait > 100.0 ? "-zoom-tilt-late" : "-zoom-tilt"), 30.0f);
+		z.tilt_k_true = K;
+		const float f_wide = z.F;
+		float s6 = 0.0f, k_before = 0.0f, worst = 0.0f;
+		bool sure6 = false;
+		const double z0 = 24.0 + wait;
+		for (double t = 0.0; t < z0 + 20.0; t += 0.001) {
+			if (t >= 6.0 && t < 8.5)
+				s6 += 2.2f * 0.001f;
+			z.F = t < z0 ? f_wide : 1.4f * f_wide;
+			z.head.joystick = (t >= 12.0 && t < 22.0) || (t >= z0 && t < z0 + 18.0);
+			z.head.joy_p = z.head.joy_t = 0.0f;
+			for (const double at : {13.0, 17.0, z0 + 1.0, z0 + 5.0, z0 + 9.0, z0 + 13.0}) {
+				if (t >= at && t < at + 1.5)
+					z.head.joy_t = 0.8f;
+				else if (t >= at + 2.0 && t < at + 3.5)
+					z.head.joy_t = -0.8f;
+			}
+			z.step(t, z.head.cam_p, s6, true);
+			const float k6 = z.v2.tilt_scale(sure6);
+			if (t < z0)
+				k_before = k6;
+			else
+				worst = std::max(worst, std::fabs(k6 / K - 1.0f));
+		}
+		z.finish();
+		check(sure6 && std::fabs(k_before / K - 1.0f) < 0.08f, "before the zoom: tilt's scale is known", k_before,
+		      "1.63 - 1.91");
+		check(worst < (wait > 100.0 ? 0.08f : 0.20f),
+		      wait > 100.0 ? "zoomed in, only tilts, pan moved long ago: it stays (off by)"
+				   : "zoomed in, only tilts, pan moved just before: it hardly moves (off by)",
+		      worst, wait > 100.0 ? "< 0.08" : "< 0.20");
+	}
 	// and a calibration that is right is left alone
 	{
 		std::remove((dir + "/x70-learned.txt").c_str());

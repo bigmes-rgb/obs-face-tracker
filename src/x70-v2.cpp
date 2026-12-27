@@ -1994,8 +1994,19 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 		const float a = tilt_implied[0].v, b = tilt_implied[1].v;
 		if (std::max(a, b) <= 1.3f * std::min(a, b)) { // two moves agree
 			const float k = std::sqrt(a * b), off = k / tilt_k;
-			const bool jump = off > 1.15f || off < 0.87f;
-			const float k_new = jump ? k : tilt_k * std::sqrt(off);
+			// Tilt's scale is the head's own gears: once it was confirmed against what pan measured, it does
+			// not change by itself. What then looks like a change is a zoom since pan last moved, or two short
+			// tilts read badly (27 Dec 2026: 1.77 became 2.02, 1.58 and 2.37 in one service): it moves there
+			// by small steps, and not at all without a fresh pan move to judge it against.
+			const bool known = tilt_sure && tilt_ref, fresh = tilt_implied[0].ref && tilt_implied[1].ref;
+			if (known && !fresh) {
+				tilt_implied.clear();
+				return;
+			}
+			const bool jump = !known && (off > 1.15f || off < 0.87f);
+			const float k_new = jump    ? k
+					    : known ? tilt_k * std::max(0.96f, std::min(1.04f, std::sqrt(off)))
+						    : tilt_k * std::sqrt(off);
 			if (jump || !tilt_sure)
 				say(by_tracker, "tilt-scale", LOG_INFO,
 				    "tilt moved the picture %.2f times as far as expected on its last two moves: tilt's scale is "
@@ -2004,7 +2015,7 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 				    k_new > 1.3f || k_new < 0.77f
 					    ? " (the head's pan and tilt gear numbers disagree by that much; the tracking allows for it)"
 					    : "");
-			set_tilt_scale(k_new, true, tilt_implied[0].ref && tilt_implied[1].ref);
+			set_tilt_scale(k_new, true, fresh);
 			if (jump) {
 				est.reset();
 				law.reset();

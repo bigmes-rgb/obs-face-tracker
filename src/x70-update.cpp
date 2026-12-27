@@ -410,8 +410,8 @@ void run_installer()
 	bfree(wpath);
 #else
 	// (tests: a stand-in installer that notes how it was started)
-	const std::string cmd = "'" + path + "' /SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=" +
-				std::to_string((long)getpid());
+	const std::string cmd =
+		"'" + path + "' /SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=" + std::to_string((long)getpid());
 	if (system(cmd.c_str()) != 0)
 		blog(LOG_WARNING, "[face-tracker] plugin installer: not started");
 #endif

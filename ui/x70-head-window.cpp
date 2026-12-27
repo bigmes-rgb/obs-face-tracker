@@ -2577,9 +2577,10 @@ QWidget *HeadWindow::build_software()
 				 "close OBS, run the installer, open OBS.");
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
 		core_plugin_button = button("", c);
-		core_plugin_button->setToolTip("The dock, the camera link and the detector can only be replaced while OBS is "
-					       "closed. This fetches their installer now and runs it by itself when you "
-					       "close OBS; Windows asks for permission once.");
+		core_plugin_button->setToolTip(
+			"The dock, the camera link and the detector can only be replaced while OBS is "
+			"closed. This fetches their installer now and runs it by itself when you "
+			"close OBS; Windows asks for permission once.");
 		QObject::connect(core_plugin_button, &QPushButton::clicked, [this]() {
 			if (hooks.plugin_update)
 				hooks.plugin_update();

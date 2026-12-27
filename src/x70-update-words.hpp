@@ -27,33 +27,33 @@ enum class part {
 	problem, // it could not be fetched
 };
 
-struct facts {
+struct facts
+{
 	step at = step::none;
-	int tracking = 0;    // the tracking build in use
-	int plugin = 0;      // the plugin's own build (the dock, the camera link, the detector)
-	int target = 0;      // the build it is about (ready, loading)
-	int latest = 0;      // the newest release's build, 0: not known
+	int tracking = 0; // the tracking build in use
+	int plugin = 0;   // the plugin's own build (the dock, the camera link, the detector)
+	int target = 0;   // the build it is about (ready, loading)
+	int latest = 0;   // the newest release's build, 0: not known
 	part own = part::none;
-	int own_target = 0;  // the build its installer brings
-	std::string clock;   // when it was updated ("2:19 PM")
-	std::string problem; // a few words
+	int own_target = 0;   // the build its installer brings
+	std::string clock;    // when it was updated ("2:19 PM")
+	std::string problem;  // a few words
 	bool skipped = false; // at the start a newer downloaded build was left out (OBS did not close cleanly with it)
 };
 
-struct words {
-	std::string line; // the result, short
-	bool loading = false; // an update is running (the button says so)
-	int level = 0;    // 0 quiet, 1 good, 2 something to do or to wait for, 3 did not work
-	std::string plugin; // the plugin's own part, empty when there is nothing to do about it
+struct words
+{
+	std::string line;          // the result, short
+	bool loading = false;      // an update is running (the button says so)
+	int level = 0;             // 0 quiet, 1 good, 2 something to do or to wait for, 3 did not work
+	std::string plugin;        // the plugin's own part, empty when there is nothing to do about it
 	std::string plugin_button; // ... and what its button does, empty: no button
 	int plugin_level = 0;
 };
 
 inline words say_it(const facts &f)
 {
-	const auto n = [](int b) {
-		return std::to_string(b);
-	};
+	const auto n = [](int b) { return std::to_string(b); };
 	words w;
 	w.loading = f.at == step::loading;
 	switch (f.at) {

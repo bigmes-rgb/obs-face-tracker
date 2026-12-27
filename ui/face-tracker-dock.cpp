@@ -48,7 +48,8 @@ struct FTDockHead
 	uint64_t gen = 0;
 	x70head::update_watch up;
 	bool retried = false;
-	bool ask_when_ready = false; // the button was pressed while OBS is live: a newer tracking is asked about at once
+	bool ask_when_ready =
+		false; // the button was pressed while OBS is live: a newer tracking is asked about at once
 	double checking_until = 0.0;
 	// finding the head by itself when it is not at the filter's address (a new address after a power cut)
 	x70head::head_finder finder;
@@ -1025,7 +1026,7 @@ void FTDock::updateHead(const std::string &address, int reversed)
 	const bool tracking_new = x70update::available() > 0; // found by a check, not switched to yet
 	updateButton->setEnabled(!head_busy && !x70update::busy());
 	updateButton->setText(head_busy      ? QString(obs_module_text("Updating the head..."))
-			      : uw.loading  ? QString(obs_module_text("Updating..."))
+			      : uw.loading   ? QString(obs_module_text("Updating..."))
 			      : checking     ? QString(obs_module_text("Checking..."))
 			      : head_new     ? QString(obs_module_text("Update all"))
 			      : tracking_new ? QString(obs_module_text("Update tracking"))
@@ -1040,10 +1041,9 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			? obs_module_text("Switches to the newer tracking build now: tracking pauses for a moment and "
 					  "picks the presenter up again. While OBS streams or records, it asks first.")
 			: obs_module_text(
-				  "Asks GitHub for the newest tracking, head and joystick box builds. While OBS is not "
-				  "streaming or recording, a newer tracking is switched to at once (tracking pauses for "
-				  "a moment); while it is, this only says what is there, and the button becomes Update "
-				  "tracking. A newer head build makes this button Update all.")));
+				  "Asks GitHub for the newest tracking, head and joystick box builds. A newer tracking is "
+				  "switched to at once (tracking pauses for a moment); while OBS streams or records, it "
+				  "asks first. A newer head build makes this button Update all.")));
 	tools->set_update_accent(head_busy || head_new || tracking_new);
 	// by itself only with news; otherwise under Setup, where Check for updates is
 	// (a press's answer stays: it worked, there was nothing newer, or it did not work)

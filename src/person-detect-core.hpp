@@ -8,7 +8,7 @@
 #include <dlib/matrix.h>
 #include "pt-det.hpp"
 
-#define PD_INPUT_SIZE 416 // the network's input, pixels square
+#define PD_INPUT_SIZE 416 // the longer side of the network's input, pixels
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits
 #define PD_NMS_IOU 0.45f
 
@@ -254,22 +254,24 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 		*ego_dx = dx / r * scale;
 		*ego_dy = dy / r * scale;
 	}
+	// The network takes any size that is a multiple of 32: only as much grey as that needs is added. (A 16:9 picture
+	// in a square input was 44 % grey, and the network works as hard on grey as on the picture.)
+	const int iw = (tw + 31) / 32 * 32, ih = (th + 31) / 32 * 32;
 	ncnn::Mat padded;
-	ncnn::copy_make_border(resized, padded, 0, PD_INPUT_SIZE - th, 0, PD_INPUT_SIZE - tw, ncnn::BORDER_CONSTANT,
-			       114.0f);
+	ncnn::copy_make_border(resized, padded, 0, ih - th, 0, iw - tw, ncnn::BORDER_CONSTANT, 114.0f);
 
 	// The network's first step ("focus"): each 2x2 block of pixels becomes four values side by side.
-	const int half = PD_INPUT_SIZE / 2;
-	ncnn::Mat in(half, half, 12);
+	const int half_w = iw / 2, half_h = ih / 2;
+	ncnn::Mat in(half_w, half_h, 12);
 	static const int dy[4] = {0, 1, 0, 1}, dx[4] = {0, 0, 1, 1};
 	for (int g = 0; g < 4; g++) {
 		for (int c = 0; c < 3; c++) {
 			const ncnn::Mat src = padded.channel(c);
 			float *dst = in.channel(g * 3 + c);
-			for (int y = 0; y < half; y++) {
+			for (int y = 0; y < half_h; y++) {
 				const float *row = src.row(y * 2 + dy[g]);
-				for (int x = 0; x < half; x++)
-					dst[y * half + x] = row[x * 2 + dx[g]];
+				for (int x = 0; x < half_w; x++)
+					dst[y * half_w + x] = row[x * 2 + dx[g]];
 			}
 		}
 	}
@@ -288,9 +290,9 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 	int row = 0;
 	static const int strides[3] = {8, 16, 32};
 	for (int si = 0; si < 3 && row < out.h; si++) {
-		const int s = strides[si], n = PD_INPUT_SIZE / s;
-		for (int gy = 0; gy < n && row < out.h; gy++) {
-			for (int gx = 0; gx < n && row < out.h; gx++, row++) {
+		const int s = strides[si], nx = iw / s, ny = ih / s;
+		for (int gy = 0; gy < ny && row < out.h; gy++) {
+			for (int gx = 0; gx < nx && row < out.h; gx++, row++) {
 				const float *o = out.row(row);
 				const float score = o[4] * o[5];
 				if (score < PD_CONF_MIN)

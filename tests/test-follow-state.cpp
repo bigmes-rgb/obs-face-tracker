@@ -591,6 +591,32 @@ int main()
 		      "...he comes back: taken back at once (x 700)", num(s.followed_x()));
 	}
 	{
+		// 27 Dec 2026: somebody in other clothes (0.61 of his) crosses in front of him, close, and the box goes with
+		// them; he stands on in plain view (partly hidden at first, 0.45), beside somebody else who stays (0.2)
+		rig s;
+		const pt_det third = dressed(1500.0f, 420.0f, 560.0f, 0.2f, 41);
+		const std::vector<pt_det> him = {person(820.0f, 300.0f, 640.0f, 3), third};
+		for (int i = 0; i < 6; i++)
+			s.look(him);
+		s.lock_at(820.0f, 460.0f);
+		for (int i = 0; i < 8; i++)
+			s.look(him);
+		float taken = 0.0f; // how far the box went with them
+		for (int i = 0; i < 9; i++) {
+			const float wx = 800.0f - 100.0f * (float)i;
+			std::vector<pt_det> d = {dressed(wx, 330.0f, 620.0f, 0.61f, 40), third};
+			if (i >= 1)
+				d.push_back(dressed(820.0f, 300.0f, 640.0f, i < 3 ? 0.45f : 1.0f, 42));
+			s.look(d);
+			taken = std::max(taken, 820.0f - s.followed_x());
+		}
+		for (int i = 0; i < 12; i++) // 3 s: they are gone
+			s.look(him);
+		check(taken > 250.0f, "somebody crosses close in front of him: the box goes with them (px)", num(taken));
+		check(!s.fs.lost() && fabsf(s.followed_x() - 820.0f) < 50.0f,
+		      "...and he, in plain view all along, is taken back within 3 s (x 820)", num(s.followed_x()));
+	}
+	{
 		// and he is still taken back: on the other side of the picture in his own clothes; near where he was lost
 		// in clothes that match less well (another light: 0.65)
 		for (int k = 0; k < 2; k++) {

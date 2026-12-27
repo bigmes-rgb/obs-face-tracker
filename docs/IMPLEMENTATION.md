@@ -740,3 +740,11 @@ Everything on the head's own phone page is now in OBS too, so nothing about the 
 | `tools/score_recording.py` | Stream numbers from a flight recording or session log |
 | x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |
 | x70-head `x70_head/pages.h` | The tracker's status on the control and tuning pages; feel, tilt, feed and calibration; old knobs hidden with the new plugin; password warning |
+
+**Pictures send themselves (27 Dec 2026).**
+
+- One picture a second, 640 wide, as the detector sees it, for the whole time OBS is live and the logs are being sent (`src/x70-live-pictures.hpp`). They go to the owner's server as they are taken, so a service can be followed while it runs. The file is `x70-live-<date>-<time>.mjpg`: JPEGs one after another, each with the session log's clock in its comment ("x70 t=12345.678 pic=640x360"). Pictures come whenever OBS draws the X70: on air, in a preview or in the dock.
+- The pictures of a 5-minute recording (`.avi`) go too, once the recording is finished (the recorder writes the file's length into its head at the end).
+- The order is always: the logs, then the live pictures, then recordings, all within the 40 KB/s used while live. At most 300 MB of live pictures and 240 MB of recordings; the rest stays on the PC.
+- While OBS is live and the logs are being sent, the dock starts recordings by itself (`src/x70-auto-record.hpp`): after two minutes of following, when the person goes out of sight, and every 25 minutes; at least 20 minutes apart, so an hour of worship cannot use up the sermon's, at most 8 in one service. Stop recording stops one. The event log says "Recording 5 minutes by itself" and why.
+- Tested in `tests/test-x70-uplink.cpp` (against the real receiver) and `tests/test-flight-recorder.cpp`.

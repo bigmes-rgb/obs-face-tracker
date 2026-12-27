@@ -1839,7 +1839,7 @@ void x70v2_state::check_directions(double now)
 
 // ---- the picture's scale, one whole move at a time (x70-scale.hpp)
 // Every picture whose moment the head has reported past goes to the two meters, with the slide the scale in use
-// expects; each move they finish says what the scale is. Pan: three moves in a row agreeing on a picture that slides
+// expects; each move they finish says what the scale is. Pan: two or three moves in a row agreeing on a picture that slides
 // much more or less than expected is the picture's width, taken at once and stored like an automatic calibration (the
 // slower checks need a close match first: on 20 Dec the picture slid 1.8-2.1 times as far for eight minutes). Tilt:
 // two moves agreeing give tilt's own scale against pan's, remembered from one session to the next.
@@ -1886,15 +1886,32 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 		}
 	while (!pan_implied.empty() && (now - pan_implied.front().t > 120.0 || pan_implied.size() > 3))
 		pan_implied.pop_front();
-	if (pan_implied.size() == 3 && set.f_per_width > 0.0f) {
+	// Two moves that agree closely on a picture far from the one in use are a zoom, and enough: a move measures it to
+	// about 3 % (27 Dec 2026: 1.87, 1.92 and 1.97 after a zoom from 39 to 21 degrees, and the third move that was waited
+	// for came 21 s later, each move in between running past him). Less far off or less alike, three moves decide.
+	const size_t np = pan_implied.size();
+	float f_new = 0.0f;
+	bool two = false;
+	if (np >= 2 && set.f_per_width > 0.0f) {
+		const float a = pan_implied[np - 2].v, b = pan_implied[np - 1].v, f2 = std::sqrt(a * b);
+		two = std::max(a, b) <= SCALE_TWO_ALIKE * std::min(a, b) &&
+		      (f2 > SCALE_TWO_OFF * geom.f_px || f2 * SCALE_TWO_OFF < geom.f_px);
+		if (two)
+			f_new = f2;
+	}
+	if (!two && np == 3 && set.f_per_width > 0.0f) {
 		float v[3] = {pan_implied[0].v, pan_implied[1].v, pan_implied[2].v};
 		std::sort(v, v + 3);
-		const float ratio = v[1] / geom.f_px;
-		const float w_new = 2.0f * std::atan(0.5f * (float)width / v[1]) / RADF;
-		if (v[2] <= 1.3f * v[0] && (ratio > 1.2f || ratio < 0.83f) && w_new >= 2.0f && w_new <= 140.0f) {
+		if (v[2] <= 1.3f * v[0] && (v[1] > 1.2f * geom.f_px || v[1] < 0.83f * geom.f_px))
+			f_new = v[1];
+	}
+	if (f_new > 0.0f) {
+		const float ratio = f_new / geom.f_px;
+		const float w_new = 2.0f * std::atan(0.5f * (float)width / f_new) / RADF;
+		if (w_new >= 2.0f && w_new <= 140.0f) {
 			const float w_old = geom.width_deg();
 			x70v2_settings s2 = set;
-			s2.f_per_width = v[1] / (float)width;
+			s2.f_per_width = f_new / (float)width;
 			s2.cal_source = "automatic";
 			auto_f.assign(1, s2.f_per_width); // the reference the automatic answers refine from now on
 			auto_pending_f = 0.0f;
@@ -1908,10 +1925,10 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 			// moves confirm it
 			const bool tilt_again = tilt_sure && !tilt_ref;
 			say(by_tracker, "picture-scale", LOG_INFO,
-			    "the picture slid %.2f times as far as expected on each of the last three pan moves (a zoom since "
+			    "the picture slid %.2f times as far as expected on each of the last %s pan moves (a zoom since "
 			    "the calibration, or one made at another zoom): the picture is %.1f degrees wide, not %.1f; "
 			    "taken at once%s",
-			    ratio, w_new, w_old,
+			    ratio, two ? "two" : "three", w_new, w_old,
 			    tilt_again ? "; tilt's scale is to be confirmed again (half strength)" : "");
 			if (tilt_again)
 				set_tilt_scale(std::max(tilt_k, tilt_k / ratio), false, false);

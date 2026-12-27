@@ -40,6 +40,7 @@ using transport = std::function<int(const std::string &url, const std::string &h
 static const int64_t LIVE_BYTES_PER_S = 40 * 1024;  // while OBS is streaming or recording
 static const int64_t IDLE_BYTES_PER_S = 400 * 1024; // otherwise (catching up after a service)
 static const int64_t PIECE_MAX = 512 * 1024;        // one request (the server takes 1 MiB)
+static const int64_t VIDEO_MAX = 240ll << 20;       // of recordings' pictures (.avi) in all; the rest stays on this PC
 
 // "https://host/path" with nothing odd in it; plain http only for this machine itself (the tests).
 bool url_ok(const std::string &url);
@@ -56,7 +57,8 @@ public:
 	settings get() const;
 
 	// Files in dir whose names end in one of the endings (".csv", ".txt") and that changed in the last days are
-	// sent, under prefix + their own name.
+	// sent, under prefix + their own name. A recording's pictures (".avi") go once they are finished, and only with
+	// what the logs leave of the allowance: the logs are always there first.
 	void watch(const std::string &dir, const std::vector<std::string> &endings, const std::string &prefix = "");
 	// Something worth a look on the server (a service began or ended, a shake test finished). kind: one word.
 	void event(const std::string &kind, const std::string &text);
@@ -76,6 +78,11 @@ private:
 		int64_t sent = -1; // the server has this many bytes (-1: not asked yet)
 		int64_t size = 0;  // on this PC
 		bool skip = false; // the server has another file of this name, or does not take it
+		int late =
+			0; // sent after: 0 the logs, 1 the live pictures (.mjpg, as they grow), 2 a recording's (.avi)
+		bool video = false; // a recording's pictures: not before 'whole' says they are finished
+		int whole = 0;      // looks in a row that found it finished
+		bool waits() const { return video && whole < 2; }
 	};
 	void load();
 	void save() const;

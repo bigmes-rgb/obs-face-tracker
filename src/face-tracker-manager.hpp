@@ -5,6 +5,7 @@
 #include "face-tracker-base.h"
 #include "x70-brain-host.hpp"
 #include "flight-recorder.hpp"
+#include "x70-live-pictures.hpp"
 #include "follower-thread.hpp"
 
 class face_tracker_manager {
@@ -68,6 +69,7 @@ public: // properties
 	double presenter_det_time = 0.0; // when the picture now in the detector was taken
 	float presenter_vx = 0.0f, presenter_vy = 0.0f; // presenter's speed across the picture, px/s
 	flight_recorder rec;                            // writes down pictures and numbers while a recording is running
+	live_pictures live;                             // one small picture a second for the owner's server
 	int look_count = 0;                             // looks taken since the plugin started
 	float look_latency = 0.0f; // how old the knowledge of where the person is, on average, s (0 = not measured)
 	double look_last_s = 0.0;

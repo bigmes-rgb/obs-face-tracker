@@ -99,6 +99,7 @@ set(PLUGIN_SOURCES
 	src/sha256.cpp
 	src/frame-worker.cpp
 	src/flight-recorder.cpp
+	src/x70-live-pictures.cpp
 	src/face-tracker-manager.cpp
 	src/face-tracker-ptz.cpp
 	src/face-tracker-monitor.cpp

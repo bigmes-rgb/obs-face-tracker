@@ -18,6 +18,7 @@
 #include "plugin-macros.generated.h"
 #include "face-detector-person.h"
 #include "flight-recorder.hpp"
+#include "x70-live-pictures.hpp"
 #include "texture-object.h"
 
 #define MAX_ERROR 2
@@ -35,6 +36,7 @@ struct face_detector_person_private_s
 	float hint[4] = {0, 0, 0, 0};
 	int last_pose_ms = 0;
 	flight_recorder *rec = NULL;
+	live_pictures *live = NULL;
 	std::string param_file, bin_file;
 	int crop_l = 0, crop_r = 0, crop_t = 0, crop_b = 0;
 	int n_error = 0;
@@ -94,9 +96,10 @@ int face_detector_person::last_pose_ms()
 	return p->last_pose_ms;
 }
 
-void face_detector_person::set_recorder(flight_recorder *r)
+void face_detector_person::set_recorder(flight_recorder *r, live_pictures *l)
 {
 	p->rec = r;
+	p->live = l;
 }
 
 void face_detector_person::set_time(double t)
@@ -229,6 +232,10 @@ void face_detector_person::detect_main()
 		}
 	}
 	p->last_ms = (int)((os_gettime_ns() - t_start) / 1000000);
+	// one picture a second for the owner's server, while a service is on (x70-live-pictures.hpp)
+	if (p->live && p->live->want(p->t_frame))
+		p->live->frame((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(), (int)img.nc() * 3,
+			       p->t_frame);
 	// Flight recorder: the picture as analysed, and everything found in it (positions in full-size pixels; the
 	// stored picture is smaller by "scale" and by the recorder's own shrinking).
 	if (p->rec && p->rec->on()) {

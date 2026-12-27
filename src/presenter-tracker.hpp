@@ -162,11 +162,14 @@ private:
 		int disagree; // looks in a row that put the presenter elsewhere than the follower
 		bool hands_up;
 		// Manual: whether this person may be taken for a lost presenter (update, step 3)
-		int with_pr; // the presenter this person was seen together with (then it is not him), 0 = none
+		int with_pr;    // the presenter this person was seen together with (then it is not him), 0 = none
+		int with_n;     // ... in how many looks
+		bool with_sure; // ... and at least once beside him for certain
 		// Born on this person's body (0: on nobody's): perhaps only their second box, until APART_LOOKS looks have found
 		// the two as two bodies
 		int part_of, apart;
-		int pr_like; // looks in a row in which this person's clothing matched the presenter's (SIM_STRONG)
+		int pr_like;  // looks in a row in which this person's clothing matched the presenter's (SIM_STRONG)
+		float pr_sim; // ... how well it did in the last of them
 		float seen_cx, seen_top; // box centre and top where a look last saw this person
 		float born_cx, born_top; // ... and where this person was first seen
 		double t_born;
@@ -214,6 +217,8 @@ private:
 	static constexpr double LOOK_STALL_S = 2.0; // no look back for this long after coast_time: lost all the same
 	bool lost_now(const track_s &pr) const;
 	void start_track(const pt_det &d, double t);
+	bool somebody_else(const track_s &o) const;
+	void seen_with_him(track_s &o, float his_sim, bool sure);
 	bool on_another(const pt_det &d, int skip) const;
 	void say(const char *what, const track_s *tr);
 };

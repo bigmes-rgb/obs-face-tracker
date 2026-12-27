@@ -2,9 +2,11 @@
 // and lines from two threads, and ends by itself when its time is up or when the button is pressed again. Checks that
 // the three files are there and complete: the video is a valid AVI (sizes, picture count, index, every picture a whole
 // JPEG) and the two tables have their header and every line written.
-//   g++ -O2 -std=c++17 -pthread tests/test-flight-recorder.cpp src/flight-recorder.cpp -o test-flight-recorder
+//   g++ -O2 -std=c++17 -pthread tests/test-flight-recorder.cpp src/flight-recorder.cpp src/x70-live-pictures.cpp -o test-flight-recorder
 //   ./test-flight-recorder
 #include "../src/flight-recorder.hpp"
+#include "../src/x70-live-pictures.hpp"
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -221,6 +223,79 @@ int main()
 		CHECK(!rec.start(std::string(root) + "/no/such/deep/folder", "x", 0.0, 300.0),
 		      "start in a missing folder");
 		CHECK(!rec.on(), "on after a failed start");
+	}
+
+	// 4. The live pictures: about one a second while a service is on, each a whole JPEG with its own time, the file
+	//    growing as they come; a new file for the next service; nothing while off.
+	{
+		const std::string dir = std::string(root) + "/live";
+		auto files = [&]() {
+			std::vector<std::string> v;
+			if (std::filesystem::exists(dir))
+				for (const auto &e : std::filesystem::directory_iterator(dir))
+					v.push_back(e.path().string());
+			return v;
+		};
+		std::vector<unsigned char> pic(640 * 360 * 3);
+		for (size_t i = 0; i < pic.size(); i++)
+			pic[i] = (unsigned char)(i * 7 + i / 1920);
+		live_pictures live;
+		CHECK(!live.want(100.0), "wants a picture while off");
+		live.frame(pic.data(), 640, 360, 1920, 100.0);
+		CHECK(files().empty(), "a file while off");
+		live.go(true, dir);
+		int n = 0;
+		size_t last = 0;
+		for (double t = 1000.0; t < 1010.0; t += 0.12) {
+			if (!live.want(t))
+				continue;
+			live.frame(pic.data(), 640, 360, 1920, t);
+			n++;
+			const auto f = files();
+			CHECK(f.size() == 1, "%d files", (int)f.size());
+			const size_t now = f.empty() ? 0 : slurp(f[0]).size();
+			CHECK(now > last, "the file did not grow with picture %d", n);
+			last = now;
+		}
+		CHECK(n >= 9 && n <= 10, "%d pictures in 10 s", n);
+		live.go(false, "");
+		CHECK(!live.want(1011.0), "wants a picture after the service");
+		const auto v = files().empty() ? std::vector<unsigned char>() : slurp(files()[0]);
+		int whole = 0;
+		double before = 0.0;
+		for (size_t at = 0; at + 8 < v.size();) {
+			CHECK(v[at] == 0xFF && v[at + 1] == 0xD8 && v[at + 2] == 0xFF && v[at + 3] == 0xFE,
+			      "picture %d does not begin right", whole);
+			const std::string note(v.begin() + (long)at + 6, v.begin() + (long)at + 4 + v[at + 5]);
+			double t = 0.0;
+			int w = 0, h = 0;
+			CHECK(sscanf(note.c_str(), "x70 t=%lf pic=%dx%d", &t, &w, &h) == 3 && w == 640 && h == 360,
+			      "note '%s'", note.c_str());
+			CHECK(t > before && t >= 1000.0 && t < 1010.0, "time %.3f", t);
+			before = t;
+			size_t end = at + 2; // FF D9 only ever ends a JPEG
+			while (end + 1 < v.size() && !(v[end] == 0xFF && v[end + 1] == 0xD9))
+				end++;
+			at = end + 2;
+			whole++;
+			if (failures > 5)
+				break;
+		}
+		CHECK(whole == n, "%d whole pictures of %d", whole, n);
+		live.go(true, dir); // the next service, within the same second: its own file
+		live.frame(pic.data(), 640, 360, 1920, 2000.0);
+		CHECK(files().size() == 2, "the next service wrote over the last one");
+		std::thread a([&]() { // go() comes from OBS's video thread, frame() from the detector's
+			for (int i = 0; i < 40; i++)
+				live.frame(pic.data(), 640, 360, 1920, 3000.0 + i);
+		});
+		for (int i = 0; i < 40; i++)
+			live.go(i & 1, dir);
+		a.join();
+		live.go(false, "");
+		live.go(true, std::string(root) + "/no/such/deep/folder"); // no place to write: quietly none
+		live.frame(pic.data(), 640, 360, 1920, 4000.0);
+		CHECK(!live.want(4005.0), "goes on trying where it cannot write");
 	}
 
 	if (failures) {

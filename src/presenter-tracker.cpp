@@ -57,6 +57,16 @@ static const float SIZE_GATE_LO = 0.7f, SIZE_GATE_HI = 1.4f;
 static const float NEAR_LOST = 0.75f;
 static const float SIM_STRONG = 0.66f; // under the same person's 0.68: back elsewhere in other light, still him
 static const int RETAKE_LOOKS = 2;
+// ... but "seen in the same look as him" holds only as well as "him" was known in that look. His box can slide onto
+// somebody who crosses in front of him, and then he himself is the one seen beside "him". (27 Dec 2026: a man in black
+// crossed in front of the preacher in red. The box went with the man for 3 s, the preacher was marked as somebody else,
+// and was not taken back for the minute and a half he then stood in plain view, his clothing matching at 0.85, the
+// others' at 0.2.) Beside him for certain (SIM_SURE against the clothing he was LOCKed in; the man in black scored 0.66
+// at most) it holds for good: a screen showing him is never him. Otherwise the look counts only when his clothing
+// matched better than the other's did, and clothing that then matches his for WITH_UNDO times as many looks in a row
+// undoes it.
+static const float SIM_SURE = 0.8f;
+static const int WITH_UNDO = 2;
 // One body: this much of the smaller of two boxes of one look lies inside the other (see step 4 of update()).
 static const float SAME_BODY = 0.8f;
 // A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
@@ -258,7 +268,10 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.off_ok = tr.core_off_ok = false;
 	tr.disagree = 0;
 	tr.with_pr = 0;
+	tr.with_n = 0;
+	tr.with_sure = false;
 	tr.pr_like = 0;
+	tr.pr_sim = 0.0f;
 	tr.seen_cx = tr.born_cx = (d.x0 + d.x1) * 0.5f;
 	tr.seen_top = tr.born_top = d.y0;
 	tr.t_born = t;
@@ -289,13 +302,33 @@ void presenter_tracker::request_lock(float x, float y)
 	req_y = y;
 }
 
+// Was this person seen together with the presenter (so is not him: WITH_UNDO)?
+bool presenter_tracker::somebody_else(const track_s &o) const
+{
+	return o.with_pr == presenter_id && (o.with_sure || o.pr_like <= WITH_UNDO * o.with_n);
+}
+
+// This person was found in the same look as the presenter, whose clothing matched by his_sim (sure: him for certain)
+void presenter_tracker::seen_with_him(track_s &o, float his_sim, bool sure)
+{
+	if (!sure && o.pr_sim >= his_sim)
+		return; // he looks more like the presenter than the one followed does
+	if (o.with_pr != presenter_id) {
+		o.with_pr = presenter_id;
+		o.with_n = 0;
+		o.with_sure = false;
+	}
+	o.with_n++;
+	o.with_sure = o.with_sure || sure;
+}
+
 // Is this detection another confirmed person, one seen together with the presenter (so not him)?
 bool presenter_tracker::on_another(const pt_det &d, int skip) const
 {
 	const float dcx = (d.x0 + d.x1) * 0.5f, dh = d.y1 - d.y0;
 	for (size_t j = 0; j < tracks.size(); j++) {
 		const track_s &o = tracks[j];
-		if ((int)j == skip || o.id == presenter_id || !o.confirmed || o.with_pr != presenter_id)
+		if ((int)j == skip || o.id == presenter_id || !o.confirmed || !somebody_else(o))
 			continue;
 		const float ratio = dh / std::max(1.0f, o.h);
 		if (fabsf(dcx - o.cx.p) < GATE_STILL * o.h && fabsf(d.y0 - o.top.p) < GATE_STILL * o.h &&
@@ -412,6 +445,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	std::vector<char> track_used(tracks.size(), 0), det_used(dets.size(), 0);
 	const track_s *const pr0 = presenter(); // (the tracks do not move until step 3)
 	float pr_look_sim = -1.0f;              // how well the presenter's clothing matched where this look found him
+	bool pr_sure = false;                   // ... and him for certain: SIM_SURE against his first view
 	for (size_t k = 0; k < pairs.size(); k++) {
 		const pair_s &p = pairs[k];
 		if (track_used[p.ti] || det_used[p.di])
@@ -419,12 +453,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		track_used[p.ti] = det_used[p.di] = 1;
 		track_s &tr = tracks[p.ti];
 		const pt_det &d = dets[p.di];
-		if (tr.id == presenter_id)
+		if (tr.id == presenter_id) {
 			pr_look_sim = p.sim;
-		else if (pr0)
-			tr.pr_like = d.has_sig && pr0->n_sig > 0 && track_similarity(*pr0, d) >= SIM_STRONG
-					     ? tr.pr_like + 1
-					     : 0;
+			pr_sure = !d.has_sig || tr.n_sig == 0 || similarity(tr.sig[0], d.sig) >= SIM_SURE;
+		} else if (pr0) {
+			tr.pr_sim = d.has_sig && pr0->n_sig > 0 ? track_similarity(*pr0, d) : 0.0f;
+			tr.pr_like = tr.pr_sim >= SIM_STRONG ? tr.pr_like + 1 : 0;
+		}
 		const float dcx = (d.x0 + d.x1) * 0.5f;
 		// A followed presenter: the follower moves the track, and this look (of an older picture) teaches how its
 		// box sits on the person, and checks that it is still on them.
@@ -753,7 +788,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			if (o.id == presenter_id || o.n_sig == 0 || t - o.t_seen > 0.3)
 				continue;
 			if (manual) {
-				if (o.with_pr == presenter_id)
+				if (somebody_else(o))
 					continue;
 				const float bx = (o.born_cx - pr->seen_cx) / pr->h,
 					    by = (o.born_top - pr->seen_top) / pr->h;
@@ -796,7 +831,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	if (pr_here)
 		for (size_t i = 0; i < tracks.size(); i++)
 			if (tracks[i].id != presenter_id && tracks[i].t_seen >= t)
-				tracks[i].with_pr = presenter_id;
+				seen_with_him(tracks[i], pr_look_sim, pr_sure);
 
 	// 4. detections nobody claimed are new people. One body, one person: a box that lies inside a bigger box of the
 	// same look is a part of that body (the detector's second answer for his upper body, a hand, a head), and a box
@@ -856,11 +891,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			if (same_body)
 				continue;
 			const track_s *q = presenter();
-			const bool like = q && q->n_sig > 0 && dets[di].has_sig &&
-					  track_similarity(*q, dets[di]) >= SIM_STRONG;
+			const float like = q && q->n_sig > 0 && dets[di].has_sig ? track_similarity(*q, dets[di])
+										 : 0.0f;
 			start_track(dets[di], t);
-			tracks.back().pr_like = like ? 1 : 0;
-			tracks.back().with_pr = pr_here ? presenter_id : 0;
+			tracks.back().pr_sim = like;
+			tracks.back().pr_like = like >= SIM_STRONG ? 1 : 0;
+			if (pr_here)
+				seen_with_him(tracks.back(), pr_look_sim, pr_sure);
 		}
 	}
 

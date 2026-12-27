@@ -172,7 +172,7 @@ private:
 	void start_auto_calibration(double now);
 	void finish_solve(bool &save_calibration);
 
-	// The picture's scale, measured one whole move at a time (x70-scale.hpp). Pan: three moves that agree on a picture
+	// The picture's scale, measured one whole move at a time (x70-scale.hpp). Pan: moves that agree on a picture
 	// sliding much more or less than expected are taken at once as the picture's width (stored like an automatic
 	// calibration). Tilt: its own scale against pan's (tilt_k: the head's gear numbers may not agree), taken when two
 	// moves agree, and remembered in the session folder. Until the picture has confirmed tilt's scale, tilt drives at
@@ -185,10 +185,12 @@ private:
 		float v;
 		bool ref = false; // (tilt) judged against what pan's moves measured just before (pan_ref_t)
 	};
-	std::deque<implied_s> pan_implied;  // each pan move's picture scale (focal length, px)
-	std::deque<implied_s> tilt_implied; // each tilt move's tilt_k
-	float tilt_k = 1.0f;                // tilt's pixels per degree against pan's, best known
-	bool tilt_sure = false;             // ... confirmed by the picture (or a calibration that measured tilt)
+	static constexpr float SCALE_TWO_ALIKE = 1.10f; // two moves this alike ...
+	static constexpr float SCALE_TWO_OFF = 1.25f;   // ... on a picture this far from the one in use: a zoom
+	std::deque<implied_s> pan_implied;              // each pan move's picture scale (focal length, px)
+	std::deque<implied_s> tilt_implied;             // each tilt move's tilt_k
+	float tilt_k = 1.0f;                            // tilt's pixels per degree against pan's, best known
+	bool tilt_sure = false; // ... confirmed by the picture (or a calibration that measured tilt)
 	// ... and judged against pan's own scale measured at the same zoom (a calibration's, or pan's moves near those
 	// tilt moves): a pan scale that was off would have been off for tilt alike, which then is not tilt's own
 	bool tilt_ref = false;

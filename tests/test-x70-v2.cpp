@@ -589,8 +589,8 @@ static int picture_scale_test(const std::string &dir)
 	const float k = r.v2.tilt_scale(sure);
 	printf("  (the picture's width taken at %.1f s: %.1f degrees; tilt's scale %.2f%s at %.1f s)\n", pan_at,
 	       2.0f * std::atan(0.5f / r.v2.set.f_per_width) / RAD, k, sure ? " (confirmed)" : "", tilt_at);
-	check(pan_at > 6.0 && pan_at < 24.0, "the picture's width taken from his first three walks (s)", pan_at,
-	      "6 - 24");
+	check(pan_at > 6.0 && pan_at < 18.0, "the picture's width taken from his first two walks (s)", pan_at,
+	      "6 - 18");
 	check(saved == 1, "...stored as an automatic calibration", saved, "1");
 	check(tilt_at > 36.0 && tilt_at < 44.0, "tilt's scale taken from the joystick's first two tilts (s)", tilt_at,
 	      "36 - 44");
@@ -678,6 +678,39 @@ static int picture_scale_test(const std::string &dir)
 		check(std::fabs(g.v2.set.f_per_width / f0 - 1.0f) < 0.05f, "a right calibration: the width is kept (ratio)",
 		      g.v2.set.f_per_width / f0, "0.95 - 1.05");
 		check(std::fabs(k3 - 1.0f) < 0.1f, "...and tilt's scale stays about 1", k3, "0.9 - 1.1");
+	}
+	// the operator zooms in while he is followed (27 Dec 2026: 39 to 21 degrees): the new width after two of his walks;
+	// and one walk whose picture slid too far (a zoom in and straight back out, someone filling the picture) changes
+	// nothing
+	for (const bool stays : {true, false}) {
+		std::remove((dir + "/x70-learned.txt").c_str());
+		one_person_rig z(dir + (stays ? "-zoom" : "-one-move"), 39.0f);
+		const float f_wide = z.F, f_in = 960.0f / std::tan(0.5f * 21.0f * RAD);
+		static const seg walks3[] = {{6.0, 9.0, 3.0f},   {13.0, 16.0, -3.0f}, {22.0, 25.0, 3.0f},
+					     {29.0, 32.0, -3.0f}, {36.0, 39.0, 3.0f},  {43.0, 46.0, -3.0f}};
+		double taken = -1.0;
+		float s3 = 0.0f, worst = 0.0f;
+		for (double t = 0.0; t < 52.0; t += 0.001) {
+			for (const seg &w : walks3)
+				if (t >= w.t0 && t < w.t1)
+					s3 += w.v * 0.001f;
+			z.F = t < 19.0 ? f_wide : stays || t < 27.5 ? f_in : f_wide;
+			z.step(t, z.head.cam_p, s3, true);
+			if (taken < 0.0 && std::fabs(z.v2.set.f_per_width / (f_in / W) - 1.0f) < 0.06f)
+				taken = t;
+			if (!stays)
+				worst = std::max(worst, std::fabs(z.v2.set.f_per_width / (f_wide / W) - 1.0f));
+		}
+		z.finish();
+		if (stays) {
+			check(taken > 22.0 && taken < 34.0, "zoomed in while followed: the new width after two walks (s)", taken,
+			      "22 - 34");
+			check(std::fabs(s3 - z.head.cam_p) / 21.0f < 0.15f, "...and he is still followed at the end",
+			      std::fabs(s3 - z.head.cam_p) / 21.0f, "< 0.15");
+		} else {
+			check(worst < 0.06f, "one walk measured at another zoom, then back: the width is kept (off by)", worst,
+			      "< 0.06");
+		}
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

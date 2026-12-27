@@ -69,9 +69,9 @@ struct law_settings
 	// speed grows from glide_v to walk_v while he gets from glide_dist to walk_dist body heights from where he stood
 	// (or from glide_far to walk_far of the width off the framing point). (27 Dec 2026, a preacher at the podium: 114
 	// of 198 moves were a lean or a shift of his weight, each with a quick move there and often another one back.)
-	float glide_v = 0.08f, walk_v = 0.35f;       // widths / s (glide_v 0: every move as quick as it likes)
-	float glide_dist = 0.30f, walk_dist = 0.70f; // body heights
-	float glide_far = 0.12f, walk_far = 0.26f;   // share of the width
+	float glide_v = 0.08f, walk_v = 0.40f;       // widths / s (glide_v 0: every move as quick as it likes)
+	float glide_dist = 0.33f, walk_dist = 0.70f; // body heights
+	float glide_far = 0.13f, walk_far = 0.26f;   // share of the width
 	float far_off = 0.30f;                       // share of the width off the framing point: follow at once
 	float reframe_after = 2.5f;                  // s outside the comfort box, standing, before a reframe
 	float drift_dist = 0.15f;    // body heights he keeps going, slowly, once outside the comfort box: followed

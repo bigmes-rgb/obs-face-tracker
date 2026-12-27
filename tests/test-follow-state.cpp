@@ -792,6 +792,85 @@ int main()
 		      ok ? num(0.5f * (x0 + x1)) + ", " + num(y1 - y0) + " px tall" : "nobody");
 	}
 
+	printf("== LOCKED in a close shot: two half-body boxes, neither inside the other (29 Nov 2026, look by look)\n");
+	{
+		// One arm moves in front of the chest and the detector splits the body once: two boxes, each 76 % inside
+		// the other, and a hand. The second box became a person who stood nearer to every later look than the
+		// presenter's own track, took them all, and "seen together with them" could never be taken back: lost for
+		// 14 s in plain view, with a sure box (0.85 to 0.93) on them in every look.
+		struct box_s
+		{
+			float x0, y0, x1, y1, score;
+		};
+		const std::vector<std::vector<box_s>> day = {
+			{{300, 29, 494, 295, 0.89f}},
+			{{298, 29, 499, 295, 0.89f}},
+			{{302, 24, 525, 294, 0.90f}},
+			{{306, 24, 526, 292, 0.86f}},
+			{{306, 31, 464, 291, 0.83f}, {390, 34, 487, 296, 0.58f}, {467, 92, 516, 247, 0.41f}},
+			{{306, 27, 535, 292, 0.85f}},
+			{{307, 25, 513, 293, 0.88f}},
+			{{303, 27, 486, 295, 0.85f}, {470, 89, 523, 232, 0.52f}},
+			{{304, 26, 518, 295, 0.90f}, {474, 105, 523, 230, 0.26f}},
+			{{303, 30, 526, 292, 0.84f}},
+		};
+		auto dets_of = [](const std::vector<box_s> &l) {
+			std::vector<pt_det> d;
+			for (const box_s &b : l) {
+				pt_det p = person(0.5f * (b.x0 + b.x1), b.y0, b.y1 - b.y0, 3);
+				p.x0 = b.x0;
+				p.x1 = b.x1;
+				p.score = b.score;
+				d.push_back(p);
+			}
+			return d;
+		};
+		int not_locked = 0, looks = 0;
+		float worst = 0.0f;
+		// the split once, and then again and again; with the follower, which stays on the box it was started on
+		for (int again = 0; again < 2; again++) {
+			presenter_tracker pt;
+			pt.manual = true;
+			pt.pic_w = 640.0f;
+			pt.pic_h = 360.0f;
+			float f[4] = {0.0f, 0.0f, 0.0f, 0.0f}, x0, y0, x1, y1;
+			for (int i = 0; i < 43; i++) {
+				const int k = std::max(0, i - 3);
+				const auto &l = day[k < (int)day.size() ? k : (again ? 4 + k % 2 : (int)day.size() - 1)];
+				const double t = 10.0 + i * 0.133;
+				if (i == 2)
+					pt.request_lock(397.0f, 100.0f);
+				pt.update(dets_of(l), t);
+				pt.follow_stop_wanted();
+				// (the look with the split came back with the follower to be started again)
+				if (pt.follow_wanted(x0, y0, x1, y1) || (l.size() > 2 && i > 3)) {
+					f[0] = l[0].x0, f[1] = l[0].y0, f[2] = l[0].x1, f[3] = l[0].y1;
+					pt.follow_started();
+				}
+				for (int j = 1; j < 4; j++)
+					pt.follow_update(t + j / 30.0, f[0], f[1], f[2], f[3], 0.99f);
+				if (i < 3)
+					continue;
+				looks++;
+				not_locked += pt.state() != presenter_tracker::st_locked;
+				if (pt.predict(t + 0.1, x0, y0, x1, y1))
+					worst = std::max(worst, fabsf(0.5f * (x0 + x1) - 405.0f));
+			}
+		}
+		check(not_locked == 0, "they stay LOCKED and seen in every look", num((float)not_locked) + " of " + num((float)looks) + " not");
+		check(worst < 66.0f, "...and followed where they are", num(worst) + " px off at worst");
+		// two people, the second first seen behind the presenter's shoulder: two people once they are apart, and then
+		// the one who is not the presenter cannot be taken for them
+		rig two;
+		for (int i = 0; i < 3; i++)
+			two.look({person(600.0f, 100.0f, 800.0f, 3)});
+		two.lock_at(600.0f, 200.0f);
+		for (int i = 0; i < 20; i++)
+			two.look({person(600.0f, 100.0f, 800.0f, 3), person(std::min(1100.0f, 700.0f + 40.0f * (float)i), 120.0f, 780.0f, 5)});
+		const bool both = two.pt.people() == 2 && fabsf(two.followed_x() - 600.0f) < 20.0f;
+		check(both, "someone stepping out from behind them is somebody else", num((float)two.pt.people()) + " people");
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

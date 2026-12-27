@@ -59,6 +59,14 @@ static const float SIM_STRONG = 0.66f; // under the same person's 0.68: back els
 static const int RETAKE_LOOKS = 2;
 // One body: this much of the smaller of two boxes of one look lies inside the other (see step 4 of update()).
 static const float SAME_BODY = 0.8f;
+// ... which leaves the boxes that share less than that and still are one body. Somebody who was first seen on another
+// person's body (APART of the smaller box) is perhaps that person's second box until APART_LOOKS looks have found the two
+// apart, and until then takes no look the presenter can have, is not held for somebody "seen together with them", and is
+// not who a LOCK click means. (29 Nov service, a close shot, one arm moving: two half-body boxes, each 76 % inside the
+// other. The second became a person, was nearer to every later look, and the LOCKed presenter was lost for 14 s and
+// again for 12 s in plain view.)
+static const float APART = 0.5f;
+static const int APART_LOOKS = 2;
 // A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
 // often than more (a lectern, the picture's edge, a blurred move, a part of them taken for all of them). So a taller
 // box makes them taller as before, while a shorter one makes them shorter by SHRINK_S a second at most, and never one
@@ -73,6 +81,21 @@ static const float SAME_BODY = 0.8f;
 static const float SHRINK_S = 0.125f;
 static const float EDGE_PX = 12.0f, EDGE_TOP = 0.02f, EDGE_BOTTOM = 0.05f, EDGE_SIDE = 0.02f;
 static const float AROUND = 0.8f, AROUND_MAX = 3.0f;
+
+// Do these boxes (x0, y0, x1, y1) lie on one body: most of the smaller one inside the other?
+static bool one_body(const float *a, const float *b)
+{
+	const float ix = std::min(a[2], b[2]) - std::max(a[0], b[0]);
+	const float iy = std::min(a[3], b[3]) - std::max(a[1], b[1]);
+	return ix > 0.0f && iy > 0.0f &&
+	       ix * iy >= APART * std::min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]));
+}
+
+static bool one_body(const pt_det &a, const pt_det &b)
+{
+	const float p[4] = {a.x0, a.y0, a.x1, a.y1}, q[4] = {b.x0, b.y0, b.x1, b.y1};
+	return one_body(p, q);
+}
 
 // The picture's top or bottom edge cuts this box: it shows less than the person's height (pic_h 0: not known, the top
 // edge only)
@@ -258,6 +281,7 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.off_ok = tr.core_off_ok = false;
 	tr.disagree = 0;
 	tr.with_pr = 0;
+	tr.part_of = tr.apart = 0;
 	tr.pr_like = 0;
 	tr.seen_cx = tr.born_cx = (d.x0 + d.x1) * 0.5f;
 	tr.seen_top = tr.born_top = d.y0;
@@ -410,13 +434,31 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	}
 	std::sort(pairs.begin(), pairs.end(), [](const pair_s &a, const pair_s &b) { return a.cost < b.cost; });
 	std::vector<char> track_used(tracks.size(), 0), det_used(dets.size(), 0);
-	const track_s *const pr0 = presenter(); // (the tracks do not move until step 3)
-	float pr_look_sim = -1.0f;              // how well the presenter's clothing matched where this look found him
+	std::vector<int> track_det(tracks.size(), -1); // the box each of them was found by
+	const track_s *const pr0 = presenter();        // (the tracks do not move until step 3)
+	// Who is perhaps only the presenter's second box comes after everybody else, unless what would be left to the
+	// presenter does not look like them.
+	if (pr0) {
+		const auto twin = [&](const pair_s &p) { return tracks[p.ti].part_of == presenter_id; };
+		std::vector<char> tu(tracks.size(), 0), du(dets.size(), 0);
+		float sim = -1.0f;
+		for (const pair_s &p : pairs) {
+			if (twin(p) || tu[p.ti] || du[p.di])
+				continue;
+			tu[p.ti] = du[p.di] = 1;
+			if (tracks[p.ti].id == presenter_id)
+				sim = p.sim;
+		}
+		if (sim >= SIM_SAME)
+			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) { return !twin(p); });
+	}
+	float pr_look_sim = -1.0f; // how well the presenter's clothing matched where this look found him
 	for (size_t k = 0; k < pairs.size(); k++) {
 		const pair_s &p = pairs[k];
 		if (track_used[p.ti] || det_used[p.di])
 			continue;
 		track_used[p.ti] = det_used[p.di] = 1;
+		track_det[p.ti] = p.di;
 		track_s &tr = tracks[p.ti];
 		const pt_det &d = dets[p.di];
 		if (tr.id == presenter_id)
@@ -693,7 +735,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			for (size_t j = 0; j < tracks.size(); j++) {
 				const track_s &o = tracks[j];
 				const float ratio = o.h / std::max(1.0f, pf->h);
-				if (o.id != presenter_id && track_used[j] && o.confirmed &&
+				if (o.id != presenter_id && o.part_of != presenter_id && track_used[j] && o.confirmed &&
 				    fabsf(o.cx.p - px) < 0.25f * pf->h && fabsf(o.top.p - py) < 0.25f * pf->h &&
 				    ratio > SIZE_GATE_LO && ratio < SIZE_GATE_HI)
 					fol_stop = fol_bad = true;
@@ -786,16 +828,25 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			fol_stop = true;
 			pr_look_sim = back_sim;
 			tracks.erase(tracks.begin() + back);
+			track_det.erase(track_det.begin() + back);
 		}
 	}
 
+	// Found as two bodies often enough: somebody of their own (see APART).
+	for (size_t i = 0; i < tracks.size(); i++)
+		if (tracks[i].part_of && track_det[i] >= 0)
+			for (size_t j = 0; j < tracks.size(); j++)
+				if (tracks[j].id == tracks[i].part_of && track_det[j] >= 0 &&
+				    !one_body(dets[track_det[i]], dets[track_det[j]]) &&
+				    ++tracks[i].apart >= APART_LOOKS)
+					tracks[i].part_of = 0;
 	// Whoever this look found together with the presenter, while his own clothing confirmed him, is somebody else
 	// (an interpreter, a picture of him on a screen): in manual mode never taken for him later.
 	pr = presenter();
 	const bool pr_here = pr && pr->t_seen >= t && pr_look_sim >= SIM_SAME;
 	if (pr_here)
 		for (size_t i = 0; i < tracks.size(); i++)
-			if (tracks[i].id != presenter_id && tracks[i].t_seen >= t)
+			if (tracks[i].id != presenter_id && tracks[i].part_of != presenter_id && tracks[i].t_seen >= t)
 				tracks[i].with_pr = presenter_id;
 
 	// 4. detections nobody claimed are new people. One body, one person: a box that lies inside a bigger box of the
@@ -824,6 +875,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			qh = q->h;
 		}
 	}
+	const size_t known = tracks.size(); // (those after them were born in this look)
 	for (size_t di = 0; di < dets.size(); di++) {
 		if (!det_used[di] && dets[di].score >= conf_new) {
 			bool same_body = false;
@@ -858,9 +910,20 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const track_s *q = presenter();
 			const bool like = q && q->n_sig > 0 && dets[di].has_sig &&
 					  track_similarity(*q, dets[di]) >= SIM_STRONG;
+			// on whose body (the presenter's first)?
+			int on = 0;
+			const float box[4] = {dets[di].x0, dets[di].y0, dets[di].x1, dets[di].y1},
+				    qb[4] = {qx0, qy0, qx1, qy1};
+			if (qh > 0.0f && one_body(box, qb))
+				on = presenter_id;
+			for (size_t j = 0; j < known; j++)
+				if (track_det[j] >= 0 && one_body(dets[di], dets[track_det[j]]) &&
+				    (on == 0 || tracks[j].id == presenter_id))
+					on = tracks[j].part_of ? tracks[j].part_of : tracks[j].id;
 			start_track(dets[di], t);
+			tracks.back().part_of = on;
 			tracks.back().pr_like = like ? 1 : 0;
-			tracks.back().with_pr = pr_here ? presenter_id : 0;
+			tracks.back().with_pr = pr_here && on != presenter_id ? presenter_id : 0;
 		}
 	}
 
@@ -903,6 +966,10 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 		lock_answers++;
 		lock_found = best != nullptr;
+		const int on = best ? best->part_of : 0; // a second box on somebody's body: that person
+		for (size_t i = 0; i < tracks.size() && on; i++)
+			if (tracks[i].id == on && t - tracks[i].t_seen <= 0.5)
+				best = &tracks[i];
 		if (best) {
 			presenter_id = best->id;
 			lost_reported = false;

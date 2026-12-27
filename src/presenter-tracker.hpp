@@ -163,6 +163,9 @@ private:
 		bool hands_up;
 		// Manual: whether this person may be taken for a lost presenter (update, step 3)
 		int with_pr; // the presenter this person was seen together with (then it is not him), 0 = none
+		// Born on this person's body (0: on nobody's): perhaps only their second box, until APART_LOOKS looks have found
+		// the two as two bodies
+		int part_of, apart;
 		int pr_like; // looks in a row in which this person's clothing matched the presenter's (SIM_STRONG)
 		float seen_cx, seen_top; // box centre and top where a look last saw this person
 		float born_cx, born_top; // ... and where this person was first seen

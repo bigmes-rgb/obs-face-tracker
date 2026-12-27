@@ -490,8 +490,8 @@ void x70v2_state::finish_solve(bool &save_calibration)
 	save_calibration = true;
 }
 
-bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut, bool following,
-		       bool paused, const x70v2_extra &extra, bool &save_calibration)
+bool x70v2_state::tick(double now, float second, ptz_backend *camera, presenter_tracker &pt, bool head_cut,
+		       bool following, bool paused, const x70v2_extra &extra, bool &save_calibration)
 {
 	t_now = now;
 	if (t_wall0 <= 0.0) {
@@ -503,6 +503,20 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 	}
 	// what the plugin saw (people, OBS) came before this tick's decisions
 	tel_notes(now);
+	// the plugin's connection to the camera, with the second line beside it (x70-fast-line.hpp)
+	x70::head_dev head(camera, fast);
+	x70::head_dev *dev = camera ? &head : nullptr;
+	head.begin(now);
+	if (fast.answers(now) != tel_fast) {
+		tel_fast = !tel_fast;
+		if (tel_fast && !tel_fast_said)
+			blog(LOG_INFO,
+			     "X70: the head answers on the second line (speeds and reports that do not wait for "
+			     "lost ones)");
+		say(by_link, "second-line", -1,
+		    tel_fast ? "the head answers on the second line" : "no answer on the second line for 1 s");
+		tel_fast_said = tel_fast_said || tel_fast;
+	}
 	// the camera link, as the tracking sees it
 	const int link = dev ? (dev->link_up() ? 1 : 0) : -1;
 	if (link != tel_link) {
@@ -523,6 +537,7 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 		tel_protocol = proto;
 	}
 	const bool drove = tick_drive(now, second, dev, pt, head_cut, following, paused, extra, save_calibration);
+	head.end();
 	update_status(now, dev, pt, paused, extra);
 	// Not on protocol 2 (an older head, or its protocol answer lost on a reconnect): the tracking cannot drive in
 	// degrees, but the session log keeps going (it went blank for 225 s on 6 Dec, exactly when something had gone
@@ -538,7 +553,7 @@ bool x70v2_state::tick(double now, float second, ptz_backend *dev, presenter_tra
 }
 
 // The status everyone sees: the dock, the filter's window, and (through the head) the phone pages.
-void x70v2_state::update_status(double now, ptz_backend *dev, presenter_tracker &pt, bool paused,
+void x70v2_state::update_status(double now, x70::head_dev *dev, presenter_tracker &pt, bool paused,
 				const x70v2_extra &extra)
 {
 	x70::status_in in;
@@ -703,7 +718,7 @@ void x70v2_state::get_status(x70::status &st, std::string &headline, std::string
 	calibration = status_cal;
 }
 
-bool x70v2_state::tick_drive(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut,
+bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, presenter_tracker &pt, bool head_cut,
 			     bool following, bool paused, const x70v2_extra &extra, bool &save_calibration)
 {
 	save_calibration = false;
@@ -1207,7 +1222,8 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 // travel happens while he moves, how often it moves while he stands, its lag, back-and-forth, how far off the framing
 // point he is, tilt moves), why the head was not free, the link's health, the vision's timing, OBS's own lag and CPU,
 // and the calibration in use.
-void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_backend *dev, const x70v2_extra &extra)
+void x70v2_state::stats(float second, const x70::law_input &in, bool found, x70::head_dev *dev,
+			const x70v2_extra &extra)
 {
 	const float W = std::max(0.5f, in.width_deg);
 	// the movement numbers count only the time the head was the tracker's (not the joystick's, a preset's, ...)
@@ -1355,6 +1371,24 @@ void x70v2_state::stats(float second, const x70::law_input &in, bool found, ptz_
 		ev.what = "minute";
 		ev.detail = line + 11; // (without "X70-STATS2 ")
 		tel(ev);               // (not into the subtitles: too long to read)
+	}
+	{ // the second line to the head, and what it was worth
+		const x70::fast_line::counts c = fast.take_counts();
+		if (c.sent > 0) {
+			char l2[240];
+			snprintf(
+				l2, sizeof l2,
+				"X70-LINE2 sent=%d answered=%d longest_silence_s=%.2f first_line_longest_silence_s=%.2f "
+				"reports_used=%d",
+				c.sent, c.answered, c.silence, c.first_silence, c.used);
+			blog(LOG_INFO, "%s", l2);
+			x70::tel_event ev;
+			ev.t = t_now;
+			ev.who = by_link;
+			ev.what = "line2";
+			ev.detail = l2 + 10;
+			tel(ev);
+		}
 	}
 	minute_jumps = minute_tilt_unsure = 0;
 	minute.clear();

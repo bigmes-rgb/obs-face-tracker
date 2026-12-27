@@ -277,6 +277,8 @@ law_output framing_law::step(const law_input &in, float dt)
 			// far off: the camera catches up with him, and finishes the move (near the framing point, as a reframe)
 			// even if he stands
 			catching = std::fabs(e) > far_px;
+			gliding = start_walk && !catching && set.glide_v > 0.0f;
+			move_p0 = anchor;
 		}
 		break;
 	case pan_mode::follow:
@@ -384,6 +386,19 @@ law_output framing_law::step(const law_input &in, float dt)
 		lead_now = 0.0f;
 		o.vpan = 0.0f;
 		break;
+	}
+	if (pm != pan_mode::follow)
+		gliding = false;
+	if (gliding) {
+		const float gone =
+			(std::fabs(in.subj_pan - move_p0) / bh - set.glide_dist) / (set.walk_dist - set.glide_dist);
+		const float far = (std::fabs(e) / W - set.glide_far) / (set.walk_far - set.glide_far);
+		const float share = clampf(std::max(gone, far), 0.0f, 1.0f);
+		if (share >= 1.0f)
+			gliding = false; // a walk: from here on, as quick as it takes
+		else
+			o.vpan = clampf(o.vpan, -(set.glide_v + share * (set.walk_v - set.glide_v)) * W,
+					(set.glide_v + share * (set.walk_v - set.glide_v)) * W);
 	}
 	o.vpan = clampf(o.vpan, -set.v_max * W, set.v_max * W);
 	// Found again (after a loss, a hold by the operator, at the start): the first sightings may be a part of him, a

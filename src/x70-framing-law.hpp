@@ -63,10 +63,17 @@ struct law_settings
 	// ... and heading this far beyond it (in comfort box half-widths); otherwise following starts when he reaches
 	// the edge of the box
 	float heading_far = 1.5f;
-	float v_off = 0.10f;         // body heights / s: stopped
-	float t_off = 0.15f;         // s below that before the camera stops
-	float far_off = 0.30f;       // share of the width off the framing point: follow at once
-	float reframe_after = 2.5f;  // s outside the comfort box, standing, before a reframe
+	float v_off = 0.10f; // body heights / s: stopped
+	float t_off = 0.15f; // s below that before the camera stops
+	// A move starts gently, and may be as quick as it needs to be only once he has really travelled: the camera's top
+	// speed grows from glide_v to walk_v while he gets from glide_dist to walk_dist body heights from where he stood
+	// (or from glide_far to walk_far of the width off the framing point). (27 Dec 2026, a preacher at the podium: 114
+	// of 198 moves were a lean or a shift of his weight, each with a quick move there and often another one back.)
+	float glide_v = 0.08f, walk_v = 0.35f;       // widths / s (glide_v 0: every move as quick as it likes)
+	float glide_dist = 0.30f, walk_dist = 0.70f; // body heights
+	float glide_far = 0.12f, walk_far = 0.26f;   // share of the width
+	float far_off = 0.30f;                       // share of the width off the framing point: follow at once
+	float reframe_after = 2.5f;                  // s outside the comfort box, standing, before a reframe
 	float drift_dist = 0.15f;    // body heights he keeps going, slowly, once outside the comfort box: followed
 	float walk_grace = 0.6f;     // s after his walk the camera still never swings back (the wobble at its end)
 	float reframe_speed = 0.04f; // widths / s, the speed of a reframe
@@ -195,6 +202,8 @@ private:
 	float last_pace = 0.0f; // his pace (law_input::subj_vpan_pace) at the last step he was found
 	float cmd_prev = 0.0f;  // the pan speed asked for on the last step
 	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
+	float move_p0 = 0.0f;   // where he stood when the move the camera makes now began, degrees on the stage
+	bool gliding = false;   // that move may still be a lean: gently
 	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift
 	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it
 	int drift_side = 0;

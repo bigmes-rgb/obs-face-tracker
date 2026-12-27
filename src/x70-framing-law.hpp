@@ -101,6 +101,17 @@ void feel_normal(law_settings &s);
 void feel_lively(law_settings &s);
 void feel_predictive(law_settings &s); // Normal, with the planner choosing the pan speed
 
+// Where the middle of his face belongs, share of the height from the top: the headroom chosen, but never so high that the
+// crown of his head comes closer to the edge than CROWN_ROOM. The closer the shot, the bigger the head: with "Tight"
+// (18 %) and a head-and-hips shot the crown stood 3 % from the edge, and every nod touched it (27 Dec 2026).
+// crown: how far the crown is above the middle of the face, share of the height (0: not known)
+static constexpr float CROWN_ROOM = 0.07f;
+inline float head_place(float headroom, float crown)
+{
+	const float need = crown > 0.0f ? crown + CROWN_ROOM : 0.0f;
+	return headroom > need ? headroom : need < 0.45f ? need : 0.45f;
+}
+
 struct law_input
 {
 	double t = 0.0;               // now, s
@@ -216,6 +227,8 @@ private:
 	float tilt_cam0 = 0.0f, tilt_head0 = 0.0f;
 	float tilt_hold_t = 0.0f;
 	float tilt_together_t = 0.0f;
+	int tilt_dir = 0;         // which way tilt moved at the last step
+	int must_dir = 0;         // which way tilt last moved at once: +1 up (his head was cut off), -1 down
 	bool tilt_pinned = false; // tilt held after the head point stayed pinned at the top while tilt moved up
 	float cut_ago = 9.0f;     // s since the body box last touched the top of the picture (head_cut)
 };

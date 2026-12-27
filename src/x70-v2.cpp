@@ -904,6 +904,12 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 		em.y_head_top = m.y_head; // the tracked head point: the middle of the face
 		em.body_h = m.body_h;
 		em.precise = m.precise;
+		// (while the box runs off the top of the picture the crown is not in sight: as it was)
+		if (m.crown > 0.0f && !head_cut) {
+			const float dt = crown_t > 0.0 ? (float)std::max(0.0, std::min(1.0, m.t - crown_t)) : 1e3f;
+			crown += (m.crown - crown) * std::min(1.0f, dt / 1.5f);
+			crown_t = m.t;
+		}
 		if (est.update(em, geom, hist)) {
 			minute_meas++;
 			meas_t = now;
@@ -969,7 +975,7 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	in.width_deg = geom.width_deg();
 	in.height_deg = geom.height_deg();
 	in.frame_x_deg = geom.pan_of(set.frame_x * (float)width);
-	in.head_y_deg = geom.tilt_of(set.head_y * (float)height);
+	in.head_y_deg = geom.tilt_of(x70::head_place(set.head_y, crown / (float)height) * (float)height);
 	in.head_cut = head_cut;
 	// Pan that turns the picture the wrong way runs away: every correction moves him further off, and the next is
 	// bigger (about 14 degrees in 2 s on the X70's own feed, where the off-air check never holds). Hold the head

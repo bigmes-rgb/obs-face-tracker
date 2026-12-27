@@ -227,6 +227,8 @@ private:
 	static constexpr double LAW_GAP_S = 0.3;
 	// the head's reports stopped: nothing placed on the stage for BLIND_AFTER_S, the camera eases to a hold (its
 	// speeds times blind_k, 1 -> 0 over BLIND_EASE_S) until a picture of him is placed again
+	float crown = 0.0f;    // the crown of his head above the middle of his face, pixels, averaged
+	double crown_t = -1.0; // when that was last measured
 	double meas_t = -1e9;  // when a picture of him was last placed on the stage
 	double blind_t = -1.0; // when the hold began (-1: none)
 	float blind_k = 1.0f;

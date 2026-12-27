@@ -1302,6 +1302,7 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 		m.y_head = zt + (pr->has_head ? pr->head_y * pr->h : 0.5f * head_size(*pr));
 		m.body_h = pr->h;
 		m.precise = true;
+		m.crown = m.y_head - zt;
 		meas_q.push_back(m);
 		if (meas_q.size() > 256)
 			meas_q.erase(meas_q.begin());

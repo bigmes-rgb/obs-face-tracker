@@ -61,7 +61,7 @@ public:
 	QComboBox *source;
 	QPushButton *enable, *props;
 	QCheckBox *notrack;
-	X70ElidedLabel *updateLabel;
+	X70ElidedLabel *updateLabel, *pluginLabel;
 	QPushButton *updateButton;
 
 	explicit X70DockTools(QWidget *parent = nullptr) : QWidget(parent)
@@ -142,6 +142,12 @@ public:
 		f->addWidget(updateLabel, 1);
 		f->addWidget(updateButton, 0);
 		v->addWidget(footer);
+		// the plugin's own part, on a line of its own (never in front of the tracking's result), under Setup
+		pluginLabel = new X70ElidedLabel(this);
+		pluginLabel->setStyleSheet("color:#8e98a7");
+		pluginLabel->setContentsMargins(2, 0, 0, 0);
+		small(pluginLabel, 0.88);
+		v->addWidget(pluginLabel);
 
 		layout_now();
 	}
@@ -161,6 +167,21 @@ public:
 			return;
 		news_ = news;
 		layout_now();
+	}
+	// the update line: the result, in the colour of the answer (0 quiet, 1 good, 2 wait or something to do, 3 did not
+	// work), all of it in the tooltip; and the plugin's own part ("" none)
+	void set_update_line(const QString &line, int level, const QString &tip, const QString &plugin)
+	{
+		static const char *colour[] = {"#8e98a7", "#8fd19e", "#e6c27a", "#f19a92"};
+		const QString st = QString("color:%1").arg(colour[level < 0 || level > 3 ? 0 : level]);
+		if (updateLabel->styleSheet() != st)
+			updateLabel->setStyleSheet(st);
+		updateLabel->set_full(line);
+		if (updateLabel->toolTip() != tip)
+			updateLabel->setToolTip(tip);
+		pluginLabel->set_full(plugin);
+		has_plugin_ = !plugin.isEmpty();
+		pluginLabel->setVisible(x70_ && has_plugin_ && setup_open());
 	}
 	// the update button in its accent (a newer build ready, or an update running), or plain
 	void set_update_accent(bool on)
@@ -207,7 +228,7 @@ public:
 private:
 	QWidget *toolsRow, *panel, *footer;
 	QLabel *answer;
-	bool open_ = false, x70_ = false, news_ = false;
+	bool open_ = false, x70_ = false, news_ = false, has_plugin_ = false;
 
 	template<class W> static W *small(W *w, double k = 0.92)
 	{
@@ -226,5 +247,6 @@ private:
 		setup->setText(QString::fromUtf8(open ? "Setup \xe2\x96\xb4" : "Setup \xe2\x96\xbe")); // up / down
 		panel->setVisible(open);
 		footer->setVisible(x70_ && (news_ || open));
+		pluginLabel->setVisible(x70_ && has_plugin_ && open);
 	}
 };

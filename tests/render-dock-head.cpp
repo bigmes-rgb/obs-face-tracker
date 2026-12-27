@@ -10,6 +10,7 @@
 #include "x70-head-strip.hpp"
 #include "x70-status-card.hpp"
 #include "x70-status.hpp"
+#include "x70-update-words.hpp"
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -68,6 +69,7 @@ int main(int argc, char **argv)
 		bool news, setup_open, recording;
 		const char *answer = ""; // the answer to Calibrate or Record, under those buttons
 		int answer_level = 0;
+		x70update::facts up = {}; // the update line in the plugin's own words, when it is about the tracking
 	};
 	const char *upd = "Tracking build 125, the newest  \xc2\xb7  Head and box up to date (50)";
 	std::vector<state> states;
@@ -113,6 +115,27 @@ int main(int argc, char **argv)
 	states.push_back({"10-recording-saved", healthy(), 0, "", upd, "Check for updates", false, false, false,
 			  "Recording saved: x70-rec-20261213-135901 (.avi, .csv) in Videos\\X70 tracking recordings",
 			  1});
+	{ // the tracking's update, step by step, as on 27 Dec 2026 (the plugin 183, the tracking 190 -> 192)
+		using x70update::step;
+		const auto add = [&](const char *name, step at, const char *button, const char *problem = "") {
+			state st = {name, healthy(), 0, "", "", button, at != step::none, false, false};
+			st.up.at = at;
+			st.up.tracking = at == step::updated || at == step::newest ? 192 : 190;
+			st.up.plugin = 183;
+			st.up.target = st.up.latest = 192;
+			st.up.clock = "2:19 PM";
+			st.up.problem = problem;
+			states.push_back(st);
+		};
+		add("11-update-checking", step::checking, "Checking...");
+		add("12-update-ready", step::ready, "Update tracking");
+		add("13-update-loading", step::loading, "Updating...");
+		add("14-update-done", step::updated, "Check for updates");
+		add("15-update-newest", step::newest, "Check for updates");
+		add("16-update-problem", step::problem, "Check for updates", "no internet");
+		add("17-update-done-setup", step::updated, "Check for updates");
+		states.back().setup_open = true;
+	}
 	for (auto &st : states) {
 		QWidget dock;
 		// OBS's dark theme, roughly: the dock's background and its buttons
@@ -145,9 +168,15 @@ int main(int argc, char **argv)
 		tools->enable->setChecked(true);
 		tools->set_x70(true);
 		tools->set_setup_open(st.setup_open);
-		tools->updateLabel->set_full(st.bottom);
+		if (st.up.tracking) {
+			const auto w = x70update::say_it(st.up);
+			tools->set_update_line(QString::fromUtf8(w.line.c_str()), w.level, "",
+					       QString::fromUtf8(w.plugin.c_str()));
+		} else {
+			tools->updateLabel->set_full(st.bottom);
+		}
 		tools->updateButton->setText(st.button);
-		tools->set_update_accent(QString(st.button) != "Check for updates");
+		tools->set_update_accent(QString(st.button).startsWith("Update"));
 		tools->set_update_news(st.news);
 		tools->set_recording(st.recording);
 		if (st.recording)

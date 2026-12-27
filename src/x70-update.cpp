@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -25,6 +26,28 @@ std::string last; // what the last check found
 std::thread worker;
 std::atomic<bool> running{false};
 std::atomic<int> newer{0}; // available()
+facts state;               // for the dock's words (x70-update-words.hpp); under mtx
+
+void now_at(step at, int target = 0, const char *problem = "")
+{
+	std::lock_guard<std::mutex> lk(mtx);
+	state.at = at;
+	state.target = target;
+	state.problem = problem;
+	if (at == step::updated) {
+		const time_t t = time(nullptr);
+		struct tm lt = {};
+#ifdef _WIN32
+		localtime_s(&lt, &t);
+#else
+		localtime_r(&t, &lt);
+#endif
+		char c[16];
+		snprintf(c, sizeof c, "%d:%02d %s", lt.tm_hour % 12 ? lt.tm_hour % 12 : 12, lt.tm_min,
+			 lt.tm_hour < 12 ? "AM" : "PM");
+		state.clock = c;
+	}
+}
 
 void say(const std::string &s)
 {
@@ -91,21 +114,28 @@ void run(what w)
 {
 	const x70brain::module *now = x70brain::current();
 	newer = 0;
+	now_at(step::checking);
 	say(std::string("checking for a newer tracking build (in use: ") + now->name + ")...");
 	std::string json;
 	if (!curl(with_stall_limits({"-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H",
 				     "User-Agent: obs-face-tracker-x70",
 				     "https://api.github.com/repos/" X70_UPDATE_REPO "/releases/latest"}),
 		  json)) {
+		now_at(step::problem, 0, "no internet");
 		say("could not reach GitHub (no internet, or curl is missing). Tracking goes on unchanged.");
 		return;
 	}
 	obs_data_t *d = obs_data_create_from_json(json.c_str());
 	if (!d) {
+		now_at(step::problem, 0, "GitHub did not answer properly");
 		say("GitHub's answer could not be read. Tracking goes on unchanged.");
 		return;
 	}
 	const std::string tag = obs_data_get_string(d, "tag_name");
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		state.latest = tag.rfind("x70-", 0) == 0 ? atoi(tag.c_str() + 4) : 0;
+	}
 	char tail[64];
 	snprintf(tail, sizeof tail, "-%s-abi%d%s", x70brain::platform_name(), X70_BRAIN_ABI,
 		 x70brain::library_suffix());
@@ -131,6 +161,7 @@ void run(what w)
 	obs_data_array_release(assets);
 	obs_data_release(d);
 	if (name.empty()) {
+		now_at(step::problem, 0, other_abi ? "this one needs the installer" : "nothing for this computer");
 		say(other_abi ? "the newest release (" + tag +
 					") needs the full installer and an OBS restart. Tracking goes on unchanged."
 			      : "the newest release (" + tag + ") has no tracking update for this computer.");
@@ -138,10 +169,12 @@ void run(what w)
 	}
 	const int build = atoi(name.c_str() + strlen("x70-brain-"));
 	if (build <= now->build) {
+		now_at(step::newest);
 		say(std::string("up to date (") + now->name + ").");
 		return;
 	}
 	if (!url_ok(url) || digest.rfind("sha256:", 0) != 0) {
+		now_at(step::problem, 0, "the file is not what it should be");
 		say("the update's address or checksum is not what it should be; not used.");
 		return;
 	}
@@ -150,6 +183,7 @@ void run(what w)
 	if (w == what::check_only && not_closed_cleanly) {
 		// live, and this is the build OBS did not close cleanly with: say so, so nobody tries it on air unawares
 		newer = build;
+		now_at(step::ready, build);
 		say("tracking build " + b +
 		    " is available, but OBS did not close cleanly the last time it ran with it. It is not switched to "
 		    "while OBS is streaming or recording; best try it again after the service (Update tracking).");
@@ -157,6 +191,7 @@ void run(what w)
 	}
 	if (w == what::check_only) {
 		newer = build;
+		now_at(step::ready, build);
 		say("tracking build " + b +
 		    " is available. It is not switched to while OBS is streaming or recording: press Update tracking to "
 		    "switch now (tracking pauses for a moment).");
@@ -164,6 +199,7 @@ void run(what w)
 	}
 	if (w == what::switch_newer && not_closed_cleanly) {
 		newer = build;
+		now_at(step::ready, build);
 		say("tracking build " + b +
 		    " is available, but OBS did not close cleanly the last time it ran with it, so it is not switched to "
 		    "by itself. Press Update tracking to try it again.");
@@ -173,15 +209,18 @@ void run(what w)
 	os_mkdirs(dir.c_str());
 	const std::string final_path = dir + "/" + x70brain::library_name(build);
 	const std::string part = final_path + ".part";
+	now_at(step::loading, build);
 	say("downloading tracking build " + b + "...");
 	std::string ignored;
 	if (!curl(with_stall_limits({"-fsSL", "--max-time", "300", "-o", part, url}), ignored)) {
 		os_unlink(part.c_str());
+		now_at(step::problem, 0, "the download failed");
 		say("the download failed. Tracking goes on unchanged.");
 		return;
 	}
 	if (sha256::of_file(part) != digest.substr(7)) {
 		os_unlink(part.c_str());
+		now_at(step::problem, 0, "the download was damaged");
 		say("the download did not match its checksum; not used. Tracking goes on unchanged.");
 		return;
 	}
@@ -189,14 +228,17 @@ void run(what w)
 		os_unlink(final_path.c_str());
 	if (os_rename(part.c_str(), final_path.c_str()) != 0) {
 		os_unlink(part.c_str());
+		now_at(step::problem, 0, "it could not be stored");
 		say("the update could not be stored. Tracking goes on unchanged.");
 		return;
 	}
 	std::string msg;
 	if (!x70brain::load_build(build, msg)) {
+		now_at(step::problem, 0, "it could not be started");
 		say(msg);
 		return;
 	}
+	now_at(step::updated);
 	const x70brain::module *own = x70brain::builtin();
 	std::string done = "switched the tracking to build " + b +
 			   " while running; it picks the presenter up again at its next look.";
@@ -235,6 +277,19 @@ bool available_not_closed_cleanly()
 {
 	const int b = available();
 	return b > 0 && x70brain::left_running(b);
+}
+
+words current_words()
+{
+	facts f;
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		f = state;
+	}
+	f.tracking = x70brain::current()->build;
+	f.plugin = x70brain::builtin()->build;
+	f.skipped = !x70brain::start_note().empty();
+	return say_it(f);
 }
 
 std::string status_line()

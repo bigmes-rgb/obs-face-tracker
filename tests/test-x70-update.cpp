@@ -69,6 +69,17 @@ static void write_file(const std::string &path, const std::string &text)
 	}
 }
 
+// the short line in the dock and the window: the result first, the plugin's own part on its own line
+static void check_words(const char *line, int level, const char *plugin)
+{
+	const x70update::words w = x70update::current_words();
+	const std::string start = line;
+	check(w.line.compare(0, start.size(), start) == 0 && w.level == level && w.line.size() < 45,
+	      "the dock's line: the result, first and short", w.line);
+	check(plugin[0] ? w.plugin.find(plugin) == 0 : w.plugin.empty(), "the plugin's own part, on its own line",
+	      w.plugin.empty() ? "(none)" : w.plugin);
+}
+
 static std::string work, lib102, abi_tail;
 
 static std::string lib_name(int build)
@@ -182,6 +193,7 @@ int main(int argc, char **argv)
 		      "the status line: both builds", line);
 		check(has(line, "camera link, dock and detector are still build 100"),
 		      "the status line: what is still the plugin's build", "");
+		check_words("Tracking 102", 0, "Dock and detector: 100, 102 needs the installer");
 		x70brain::clean_exit();
 		check(!exists(d + "/running-102"), "OBS closes cleanly: running-102 is gone", "");
 	});
@@ -198,6 +210,7 @@ int main(int argc, char **argv)
 		      "the status line: both builds", line);
 		check(has(line, "build 102 was not used at start: OBS did not close cleanly"),
 		      "the status line says why", "");
+		check_words("Tracking 100 (a newer one was left out)", 2, "");
 		x70brain::clean_exit();
 		check(exists(d + "/running-102"), "running-102 stays (the next start uses build 100 too)", "");
 	});
@@ -211,6 +224,7 @@ int main(int argc, char **argv)
 		check(x70update::available() == 102 && !x70update::available_not_closed_cleanly(),
 		      "build 102 is offered (the button: Update tracking)", std::to_string(x70update::available()));
 		check(!exists(d + "/" + lib_name(102)), "nothing was downloaded", "");
+		check_words("Tracking 102 is ready", 2, "Dock and detector: 100");
 		const std::string line = x70update::status_line();
 		check(has(line, "tracking build 102 is available") &&
 			      has(line, "not switched to while OBS is streaming"),
@@ -254,6 +268,7 @@ int main(int argc, char **argv)
 			 wait_done();
 			 check(x70brain::current()->build == 102, "Update tracking: build 102 is in use",
 			       x70brain::current()->name);
+			 check_words("\xe2\x9c\x93 Updated to 102 at ", 1, "Dock and detector: 100");
 			 check(x70update::available() == 0, "nothing more is offered",
 			       std::to_string(x70update::available()));
 			 const std::string line = x70update::status_line();
@@ -286,6 +301,7 @@ int main(int argc, char **argv)
 		wait_done();
 		check(has(x70update::status_line(), "up to date (build 102)"), "a second check: up to date",
 		      x70update::status_line());
+		check_words("\xe2\x9c\x93 Up to date: tracking 102", 1, "Dock and detector: 100");
 	});
 
 	run_case("A download that does not match its checksum", []() {
@@ -299,6 +315,7 @@ int main(int argc, char **argv)
 		      "nothing is left in the folder", "");
 		check(has(x70update::status_line(), "did not match its checksum"), "the status line says so",
 		      x70update::status_line());
+		check_words("Not updated: ", 3, "Dock and detector: 100");
 	});
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);

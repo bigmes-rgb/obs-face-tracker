@@ -55,6 +55,7 @@ public:
 	QString serviceHead(const std::string &address);
 	double hidden_next = 0.0; // the hidden dock's next look after the head
 	void updateAll();
+	void switchTracking();
 
 	bool updating_widget = false;
 	bool in_updateState = false;

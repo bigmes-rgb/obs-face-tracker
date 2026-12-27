@@ -10,7 +10,8 @@
 //
 // name=value (all optional):
 //   model      tiny | nano
-//   look_ms    how long the detector takes, simulated; pipe_ms: a picture's way to the detector
+//   look_ms    how long the detector takes, simulated (50: about the church PC); pipe_ms: a picture's way to the detector.
+//              Some faults show at one speed only: before a release also run 30, 85 and 125
 //   interval   s between the starts of two looks, at least
 //   follow     1 | 0: the follower between looks
 //   fol_pose   1: the follower's box is put on the body by the pose model, 15 times a second; 0: bare boxes, 30 a second
@@ -146,7 +147,7 @@ int main(int argc, char **argv)
 	}
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
-	std::map<std::string, std::string> opt = {{"model", "tiny"}, {"look_ms", "125"}, {"pipe_ms", "33"}, {"follow", "1"},
+	std::map<std::string, std::string> opt = {{"model", "tiny"}, {"look_ms", "50"}, {"pipe_ms", "33"}, {"follow", "1"},
 						  {"manual", "1"},   {"cam", "1"},	 {"crop_h", "0"},   {"interval", "0.1"},
 						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}, {"fol_pose", "1"},
 						  {"loop", "0"},		 {"truth", ""}, {"session", ""}};

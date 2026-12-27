@@ -725,19 +725,25 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 
 	// 2b. the follower sits on somebody else: another person this look found is where the follower puts the
 	// presenter (it slid onto someone who crossed in front). Stop it; the looks place the presenter again. (Before,
-	// the camera swung about 2 degrees towards the passer-by and back while every screen said LOCKED.)
+	// the camera swung about 2 degrees towards the passer-by and back while every screen said LOCKED.) Not when the same
+	// look found the presenter nearer to the follower's place: then it is on them, and the other person stands behind.
+	// (29 Nov service, singers in a row behind the presenter: the follower was started again up to 4 times a second.)
 	{
 		const track_s *pf = presenter();
 		float fcx, ftop;
 		if (pf && pf->fol && !pf->fh.empty() && fol_at(*pf, t, fcx, ftop)) {
 			const float px = fcx + (pf->off_ok ? pf->off_cx : 0.0f);
 			const float py = ftop + (pf->off_ok ? pf->off_top : 0.0f);
+			const float own =
+				look_found ? fabsf(0.5f * (look_box[0] + look_box[2]) - px) + fabsf(look_box[1] - py)
+					   : 1e9f;
 			for (size_t j = 0; j < tracks.size(); j++) {
 				const track_s &o = tracks[j];
 				const float ratio = o.h / std::max(1.0f, pf->h);
 				if (o.id != presenter_id && o.part_of != presenter_id && track_used[j] && o.confirmed &&
 				    fabsf(o.cx.p - px) < 0.25f * pf->h && fabsf(o.top.p - py) < 0.25f * pf->h &&
-				    ratio > SIZE_GATE_LO && ratio < SIZE_GATE_HI)
+				    fabsf(o.cx.p - px) + fabsf(o.top.p - py) < own && ratio > SIZE_GATE_LO &&
+				    ratio < SIZE_GATE_HI)
 					fol_stop = fol_bad = true;
 			}
 		}
@@ -1198,11 +1204,14 @@ void presenter_tracker::follow_started()
 			ax_init(pr->core, look_core, CORE_MEAS * pr->h);
 			pr->has_core = true;
 			pr->t_core = look_t;
-		} else if (pr->has_core && fabsf(pr->core.p - lcx) > 0.25f * (look_box[2] - look_box[0])) {
-			pr->has_core = false; // where the follower had it, not in this box
 		}
 		pr->t_state = look_t;
 	}
+	// A body core from before that is not in the middle of this box is where the follower, or a track that ran on
+	// without looks, had it: not theirs. (29 Nov service: after a stop it was kept, 100 of 640 px beside the box, and
+	// every place handed on was that far off for a second.)
+	if (!look_core_ok && pr->has_core && fabsf(pr->core.p - lcx) > 0.25f * (look_box[2] - look_box[0]))
+		pr->has_core = false;
 	pr->fol = true;
 	pr->fh.clear();
 	pr->t_fol = pr->t_state;

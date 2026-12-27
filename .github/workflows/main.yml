@@ -199,19 +199,32 @@ jobs:
       # "Install when OBS closes" (src/x70-update.cpp): the installer waits for the process it is told about, then
       # installs without a question.
       - name: The installer waits for OBS to close
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
+          $ErrorActionPreference = 'Stop'
           $setup = (Get-ChildItem package/*Installer.exe | Select-Object -First 1).FullName
-          $dll = "$env:ProgramData\obs-studio\plugins\face-tracker\bin\64bit\face-tracker.dll"
-          if (Test-Path $dll) { throw "already installed" }
+          # where this OBS version's layout has the plugin (release\...), and an older copy of it already installed there
+          $release = (Resolve-Path release).Path
+          $built = Get-ChildItem release -Recurse -Filter face-tracker.dll | Select-Object -First 1
+          $dll = Join-Path "$env:ProgramData\obs-studio\plugins" $built.FullName.Substring($release.Length + 1)
+          Write-Host "to be installed: $dll"
+          New-Item -ItemType Directory -Force (Split-Path $dll) | Out-Null
+          Set-Content -NoNewline $dll 'old'
           $obs = Start-Process ping -ArgumentList '-n 13 127.0.0.1' -PassThru -WindowStyle Hidden
-          $s = Start-Process $setup -ArgumentList "/SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=$($obs.Id)" -PassThru
+          $log = "$env:RUNNER_TEMP\setup.log"
+          $s = Start-Process $setup -ArgumentList "/SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=$($obs.Id) /LOG=$log" -PassThru
+          $null = $s.Handle # (keeps the exit code readable)
           Start-Sleep 7
-          if (Test-Path $dll) { throw "it did not wait" }
-          if ($obs.HasExited) { throw "the pretend OBS ended too early for this test" }
-          if (-not $s.WaitForExit(90000)) { throw "it did not finish" }
-          Get-ChildItem "$env:ProgramData\obs-studio\plugins" -Recurse -Filter *.dll | Select-Object FullName, Length
-          if (-not (Test-Path $dll)) { throw "not installed" }
+          $early = (Get-Item $dll).Length -ne 3
+          $ended = $obs.HasExited
+          $done = $s.WaitForExit(90000)
+          if (Test-Path $log) { Get-Content $log -Tail 40 | Write-Host }
+          if ($ended) { throw "the pretend OBS ended too early for this test" }
+          if ($early) { throw "it did not wait" }
+          if (-not $done) { throw "it did not finish" }
+          if ($s.ExitCode -ne 0) { throw "it failed: exit code $($s.ExitCode)" }
+          if ((Get-FileHash $dll).Hash -ne (Get-FileHash $built.FullName).Hash) { throw "the old plugin is still there" }
+          Write-Host "it waited, then replaced the old plugin"
           Remove-Item "$env:ProgramData\obs-studio\plugins\face-tracker" -Recurse -Force
 
       # The tracking core on its own, for "Update tracking now" (src/x70-brain.hpp): a running plugin downloads it.

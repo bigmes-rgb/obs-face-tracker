@@ -913,7 +913,8 @@ static void x70_ui_tick(struct face_tracker_ptz *s, bool saved)
 }
 
 // Record (the filter's button or the dock's): start five minutes, or stop the recording that is running.
-static void x70_record_toggle(struct face_tracker_ptz *s);
+// why: it starts by itself (x70-auto-record.hpp); nullptr: the button
+static void x70_record_toggle(struct face_tracker_ptz *s, const char *why = nullptr);
 static void x70_record_saved(struct face_tracker_ptz *s, const std::string &base);
 
 static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
@@ -938,7 +939,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->tel = new x70_tel_host;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 	// the log uplink (off until set up in the X70 Head window) carries these to the owner's server as they grow
-	x70uplink::host_watch(x70_recordings_dir(), {".csv"});
+	x70uplink::host_watch(x70_recordings_dir(), {".csv", ".avi"});
 	x70uplink::host_watch(s->v2->session_dir, {".csv"});
 
 	obs_source_update(context, settings);
@@ -2899,16 +2900,21 @@ static void x70_record_saved(struct face_tracker_ptz *s, const std::string &base
 	s->ui->say("Recording saved: " + name + " (.avi, .csv) in " + where, 1, x70_now(), 30.0, false, true);
 }
 
-static void x70_record_toggle(struct face_tracker_ptz *s)
+static void x70_record_toggle(struct face_tracker_ptz *s, const char *why)
 {
 	flight_recorder &rec = s->ftm->rec;
+	if (why && rec.on())
+		return;
 	if (rec.on()) {
 		rec.stop();
 		x70_note(s, x70::by_person, "record", "Record stopped");
 		x70_record_saved(s, rec.path());
 		return;
 	}
-	x70_note(s, x70::by_person, "record", "Record pressed: recording 5 minutes for analysis");
+	if (why)
+		x70_note(s, x70::by_plugin, "record", std::string("Recording 5 minutes by itself: ") + why);
+	else
+		x70_note(s, x70::by_person, "record", "Record pressed: recording 5 minutes for analysis");
 	obs_data_t *settings = obs_source_get_settings(s->context);
 	std::string header = std::string("plugin ") + PLUGIN_VERSION + " settings " + obs_data_get_json(settings);
 	obs_data_release(settings);
@@ -3781,6 +3787,9 @@ static void cb_set_state(void *data, calldata_t *cd)
 	calldata_get_bool(cd, "record", &record);
 	if (record)
 		x70_record_toggle(s);
+	const char *record_auto = nullptr; // the dock's own rule (x70-auto-record.hpp): why
+	if (calldata_get_string(cd, "record_auto", &record_auto) && record_auto && *record_auto)
+		x70_record_toggle(s, record_auto);
 
 	// the X70 Head window's shake test: Run and Stop (taken at the next tick)
 	bool shake = false, shake_stop = false;

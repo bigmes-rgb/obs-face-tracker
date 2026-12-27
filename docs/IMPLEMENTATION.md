@@ -740,3 +740,9 @@ Everything on the head's own phone page is now in OBS too, so nothing about the 
 | `tools/score_recording.py` | Stream numbers from a flight recording or session log |
 | x70-head `x70_head/x70_head.ino` | Protocol 2, S-curve tracking, deadman, update and password safety, protocol-2 diagnostics |
 | x70-head `x70_head/pages.h` | The tracker's status on the control and tuning pages; feel, tilt, feed and calibration; old knobs hidden with the new plugin; password warning |
+
+**Recordings send themselves (27 Dec 2026).**
+
+- The pictures of a 5-minute recording (`.avi`) go to the owner's server too, not only its numbers. They go once the recording is finished (the recorder writes the file's length into its head at the end) and only with what the logs leave of the allowance, so live data never waits for them. At most 320 MB of pictures; the rest stays on the PC.
+- While OBS is live and the logs are being sent, the dock starts recordings by itself (`src/x70-auto-record.hpp`): after two minutes of following, when the person goes out of sight, and every 25 minutes; at least 10 minutes apart, at most 6 in one service. Stop recording stops one. The event log says "Recording 5 minutes by itself" and why.
+- Tested in `tests/test-x70-uplink.cpp` against the real receiver.

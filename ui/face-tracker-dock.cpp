@@ -799,6 +799,9 @@ void FTDock::updateStatus()
 			const char *ha = calldata_string(&cd, "head_address");
 			if (ha) // an older filter does not say
 				serviceHead(ha);
+			long long left = -1;
+			calldata_get_int(&cd, "recording_left", &left);
+			autoRecordStep((int)calldata_int(&cd, "id"), left >= 0);
 		}
 		calldata_free(&cd);
 		return;
@@ -858,6 +861,7 @@ void FTDock::updateStatus()
 		recButton->setText(rec_text);
 	tools->set_recording(left >= 0);
 	tools->set_x70(true);
+	autoRecordStep(id, left >= 0);
 
 	updateHead(head_address, (int)reversed);
 }
@@ -1090,6 +1094,26 @@ void FTDock::updateAll()
 
 // Calibrate or Record pressed in the dock: the filter does it (or says why not) and its answer shows on the status
 // line within a quarter of a second.
+// During a service whose logs go to the owner's server, "Record 5 min" is pressed by itself now and then, and the
+// pictures go there after the logs (x70-uplink.hpp). The same as the button; Stop recording stops it.
+void FTDock::autoRecordStep(int status, bool recording)
+{
+	const bool allowed = (obs_frontend_streaming_active() || obs_frontend_recording_active()) &&
+			     x70uplink::host_view().on;
+	const char *why = autoRecord.step(now_s(), allowed, status, recording);
+	if (!why)
+		return;
+	OBSSource target = get_source();
+	proc_handler_t *ph = target ? obs_source_get_proc_handler(target) : nullptr;
+	if (!ph)
+		return;
+	calldata_t cd;
+	calldata_init(&cd);
+	calldata_set_string(&cd, "record_auto", why);
+	proc_handler_call(ph, "set_state", &cd);
+	calldata_free(&cd);
+}
+
 void FTDock::x70Press(const char *what)
 {
 	OBSSource target = get_source();

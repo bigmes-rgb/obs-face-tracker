@@ -4,7 +4,7 @@
 # (x70_motion_profile.h), answers the protocol-2 angle report with its own millisecond clock (deliberately offset from
 # the PC's), and can delay its replies to imitate Wi-Fi.
 #   python3 tests/pretend-head.py --port 5678 [--legacy] [--delay-ms 3-15] [--blocked] [--late N] [--outage S:D] [--refuse S:D]
-import argparse, math, random, socket, struct, threading, time
+import argparse, math, random, socket, struct, sys, threading, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--port', type=int, default=5678)
@@ -170,8 +170,7 @@ def listen():
     s.bind(('127.0.0.1', args.port)); s.listen(2); s.settimeout(0.1)
     return s
 srv = listen()
-def udp():  # an 8-byte header (type, length, the sender's number) and the message; one datagram back per answer
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(('127.0.0.1', args.udp_port))
+def udp(u):  # an 8-byte header (type, length, the sender's number) and the message; one datagram back per answer
     while True:
         pk, who = u.recvfrom(64)
         if len(pk) < 9 or len(pk) > 40 or in_outage(): continue
@@ -180,7 +179,12 @@ def udp():  # an 8-byte header (type, length, the sender's number) and the messa
         while r:
             i = r.index(0xFF); one = r[:i + 1]; r = r[i + 1:]
             u.sendto(bytes([0x01, 0x11, 0, len(one)]) + pk[4:8] + one, who)
-if args.udp_port: threading.Thread(target=udp, daemon=True).start()
+if args.udp_port:
+    us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    # (bound here, not in the thread: the head's port is in the range Windows hands out to anybody, or keeps for itself)
+    try: us.bind(('127.0.0.1', args.udp_port))
+    except OSError as e: print('UDP port %d is not to be had: %s' % (args.udp_port, e), flush=True); sys.exit(3)
+    threading.Thread(target=udp, args=(us,), daemon=True).start()
 print('pretend head on port %d (%s)' % (args.port, 'legacy' if args.legacy else 'protocol 2'), flush=True)
 def status():
     while True:

@@ -1,7 +1,7 @@
 // The Windows side of the second line to the head (src/x70-fast-line.cpp) on a real Windows, against
 // tests/pretend-head.py on the head's own ports: it finds the head through Windows' table of connections, opens its
 // socket, gets answers, never makes a tick wait, closes cleanly.
-//   test-x70-fast-line-win <seconds>
+//   test-x70-fast-line-win <seconds> [the pretend head's UDP port, when it could not have the head's own]
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -59,6 +59,7 @@ int main(int argc, char **argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	const double secs = argc > 1 ? atof(argv[1]) : 8.0;
+	x70::fast_line::test_port = argc > 2 ? atoi(argv[2]) : 0;
 	printf("== without a connection to a head\n");
 	run_s r = run(2.0);
 	check(!r.opened, "no head connected: no second line", r.opened, "0");

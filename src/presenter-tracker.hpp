@@ -100,6 +100,7 @@ public:
 		float y_head; // middle of the face (from the pose), or a head's height below the box top
 		float body_h; // box height
 		bool precise; // from the per-frame follower
+		float crown = 0.0f; // from the top of the body box (the crown of the head) down to y_head
 	};
 	// Measurements since the last call, oldest first.
 	void take_measurements(std::vector<measurement> &out);

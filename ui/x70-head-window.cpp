@@ -4,6 +4,7 @@
 #include "x70-head-window.hpp"
 #include "x70-head-widgets.hpp"
 #include "x70-head-link.hpp"
+#include "tip-text.hpp"
 #include "x70-head-view.hpp"
 
 #include <QApplication>
@@ -617,7 +618,9 @@ private:
 	StepRow *up_steps[6];
 	QProgressBar *up_bar;
 	QPushButton *up_close;
-	QLabel *core_line;
+	QLabel *core_line, *core_plugin;
+	QPushButton *core_plugin_button;
+	QWidget *core_plugin_row;
 	QPushButton *core_update;
 
 	// system
@@ -2562,7 +2565,8 @@ QWidget *HeadWindow::build_software()
 	}
 	{
 		auto *c = new Card("Tracking in OBS", w);
-		core_line = label("", c, "dim");
+		core_line = label("", c);
+		core_plugin = label("", c, "dim");
 		core_update = button("Update tracking now", c);
 		core_update->setToolTip("Fetches the newest tracking from GitHub and switches to it while OBS runs. "
 					"Tracking pauses for a moment and picks the presenter up again. While OBS "
@@ -2572,6 +2576,17 @@ QWidget *HeadWindow::build_software()
 		inst->setToolTip("For a newer plugin build (the camera link, the detector, the dock, this window): "
 				 "close OBS, run the installer, open OBS.");
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
+		core_plugin_button = button("", c);
+		core_plugin_button->setToolTip(
+			"The dock, the camera link and the detector can only be replaced while OBS is "
+			"closed. This fetches their installer now and runs it by itself when you "
+			"close OBS; Windows asks for permission once.");
+		QObject::connect(core_plugin_button, &QPushButton::clicked, [this]() {
+			if (hooks.plugin_update)
+				hooks.plugin_update();
+		});
+		core_plugin_row = hbox(c, {core_plugin, nullptr, core_plugin_button});
+		c->body->addWidget(core_plugin_row);
 		QObject::connect(core_update, &QPushButton::clicked, [this]() {
 			if (!hooks.update_tracking)
 				return;
@@ -2669,11 +2684,23 @@ void HeadWindow::refresh_software()
 		up_msg->setVisible(!m.isEmpty());
 		up_close->setVisible(uw.finished() || uw.end == 1);
 	}
-	const std::string cl = hooks.tracking_line ? hooks.tracking_line() : std::string();
-	core_line->setText(cl.empty() ? "The plugin's build and the tracking build in use show here." : qs(cl));
+	const x70update::words cw = hooks.tracking ? hooks.tracking() : x70update::words();
+	static const char *core_colour[] = {"", "color:#8fd19e", "color:#e6c27a", "color:#f19a92"};
+	const QString core_style = core_colour[cw.level < 0 || cw.level > 3 ? 0 : cw.level];
+	if (core_line->styleSheet() != core_style)
+		core_line->setStyleSheet(core_style);
+	core_line->setText(cw.line.empty() ? "The tracking build in use shows here." : qs(cw.line));
+	core_line->setToolTip(hooks.tracking_line ? wrapped_tip(qs(hooks.tracking_line())) : QString());
+	core_plugin->setText(qs(cw.plugin));
+	const QString plugin_style = core_colour[cw.plugin_level < 0 || cw.plugin_level > 3 ? 0 : cw.plugin_level];
+	if (core_plugin->styleSheet() != plugin_style)
+		core_plugin->setStyleSheet(plugin_style);
+	core_plugin_button->setText(qs(cw.plugin_button));
+	core_plugin_button->setVisible(!cw.plugin_button.empty());
+	core_plugin_row->setVisible(!cw.plugin.empty());
 	const bool busy = hooks.tracking_busy && hooks.tracking_busy();
 	core_update->setEnabled(!busy && hooks.update_tracking);
-	core_update->setText(busy ? "Checking..." : "Update tracking now");
+	core_update->setText(cw.loading ? "Updating..." : busy ? "Checking..." : "Update tracking now");
 }
 
 // ================================ System ================================

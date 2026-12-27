@@ -904,6 +904,12 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 		em.y_head_top = m.y_head; // the tracked head point: the middle of the face
 		em.body_h = m.body_h;
 		em.precise = m.precise;
+		// (while the box runs off the top of the picture the crown is not in sight: as it was)
+		if (m.crown > 0.0f && !head_cut) {
+			const float dt = crown_t > 0.0 ? (float)std::max(0.0, std::min(1.0, m.t - crown_t)) : 1e3f;
+			crown += (m.crown - crown) * std::min(1.0f, dt / 1.5f);
+			crown_t = m.t;
+		}
 		if (est.update(em, geom, hist)) {
 			minute_meas++;
 			meas_t = now;
@@ -920,6 +926,12 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	for (int hs : {h0, h1})
 		if (reason == 0 && (hs == 1 || hs == 2 || hs == 4 || hs == 5))
 			reason = hs;
+	// The head has gone silent (-1): it is as it last said. (Blocked on the head, a Wi-Fi outage of 10 s read as "the
+	// head is free again" after a second, and the tracker set off to catch up with somebody; 27 Dec 2026, 2:56 PM.)
+	if (h0 >= 0 || h1 >= 0)
+		head_reason = reason;
+	else
+		reason = head_reason;
 	if (reason == 0 && notlive_left > 0.0f)
 		reason = 6;
 	if (reason == 0 && (paused || !filter_on))
@@ -969,7 +981,7 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	in.width_deg = geom.width_deg();
 	in.height_deg = geom.height_deg();
 	in.frame_x_deg = geom.pan_of(set.frame_x * (float)width);
-	in.head_y_deg = geom.tilt_of(set.head_y * (float)height);
+	in.head_y_deg = geom.tilt_of(x70::head_place(set.head_y, crown / (float)height) * (float)height);
 	in.head_cut = head_cut;
 	// Pan that turns the picture the wrong way runs away: every correction moves him further off, and the next is
 	// bigger (about 14 degrees in 2 s on the X70's own feed, where the off-air check never holds). Hold the head
@@ -1994,8 +2006,19 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 		const float a = tilt_implied[0].v, b = tilt_implied[1].v;
 		if (std::max(a, b) <= 1.3f * std::min(a, b)) { // two moves agree
 			const float k = std::sqrt(a * b), off = k / tilt_k;
-			const bool jump = off > 1.15f || off < 0.87f;
-			const float k_new = jump ? k : tilt_k * std::sqrt(off);
+			// Tilt's scale is the head's own gears: once it was confirmed against what pan measured, it does
+			// not change by itself. What then looks like a change is a zoom since pan last moved, or two short
+			// tilts read badly (27 Dec 2026: 1.77 became 2.02, 1.58 and 2.37 in one service): it moves there
+			// by small steps, and not at all without a fresh pan move to judge it against.
+			const bool known = tilt_sure && tilt_ref, fresh = tilt_implied[0].ref && tilt_implied[1].ref;
+			if (known && !fresh) {
+				tilt_implied.clear();
+				return;
+			}
+			const bool jump = !known && (off > 1.15f || off < 0.87f);
+			const float k_new = jump    ? k
+					    : known ? tilt_k * std::max(0.96f, std::min(1.04f, std::sqrt(off)))
+						    : tilt_k * std::sqrt(off);
 			if (jump || !tilt_sure)
 				say(by_tracker, "tilt-scale", LOG_INFO,
 				    "tilt moved the picture %.2f times as far as expected on its last two moves: tilt's scale is "
@@ -2004,7 +2027,7 @@ void x70v2_state::measure_scale(double now, bool &save_calibration)
 				    k_new > 1.3f || k_new < 0.77f
 					    ? " (the head's pan and tilt gear numbers disagree by that much; the tracking allows for it)"
 					    : "");
-			set_tilt_scale(k_new, true, tilt_implied[0].ref && tilt_implied[1].ref);
+			set_tilt_scale(k_new, true, fresh);
 			if (jump) {
 				est.reset();
 				law.reset();

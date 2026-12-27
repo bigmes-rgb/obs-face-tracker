@@ -97,6 +97,12 @@ void framing_law::reset()
 	seen_for = 0.0f;
 }
 
+// Tilting down to a head that is low waits this much longer than tilting up, and ends this far (share of the band)
+// before the head is at its place: a little more room above him costs nothing, going down after a nod cuts his head off.
+// (chosen on the head movement of 27 Dec 2026: 45 minutes of three sessions; see tilt_nod_test in tests/test-x70-law.cpp)
+static constexpr float TILT_DOWN_WAIT = 3.0f;
+static constexpr float TILT_DOWN_STOP = 0.6f;
+
 law_output framing_law::step(const law_input &in, float dt)
 {
 	law_output o;
@@ -503,7 +509,11 @@ law_output framing_law::step(const law_input &in, float dt)
 		if (must)
 			tm = tilt_mode::must;
 		else if (tm == tilt_mode::must)
-			tm = std::fabs(et_f) < 0.3f * B ? tilt_mode::rest : tilt_mode::reframe;
+			// (his head is back in the picture. A little low now is no reason to turn round and go straight down
+			// again: that nodded, up at once and slowly down, 20 times in 2 minutes on a tight shot, 27 Dec 2026.
+			// It rests; if he stays low, the patient way down below brings the camera there)
+			tm = std::fabs(et_f) < 0.3f * B || (must_dir > 0 && et_f < 0.0f) ? tilt_mode::rest
+											 : tilt_mode::reframe;
 		if (tm != tilt_mode::must && !set.tilt_locked) {
 			if (tm == tilt_mode::rest || tm == tilt_mode::reframe) {
 				// steps, a platform: he really moves up or down and is leaving the band
@@ -516,9 +526,13 @@ law_output framing_law::step(const law_input &in, float dt)
 			if (tm == tilt_mode::rest) {
 				tilt_out_t = std::fabs(et_f) > B ? tilt_out_t + dt
 								 : std::max(0.0f, tilt_out_t - 2.0f * dt);
-				if (tilt_out_t >= set.tilt_reframe_after * (in.precise ? 1.0f : 1.5f))
+				// (down waits longer: he looks down, bows, and is up again, and following him there cuts
+				// his head off when he comes up)
+				const float wait = set.tilt_reframe_after * (et_f < 0.0f ? TILT_DOWN_WAIT : 1.0f);
+				if (tilt_out_t >= wait * (in.precise ? 1.0f : 1.5f))
 					tm = tilt_mode::reframe;
-			} else if (tm == tilt_mode::reframe && std::fabs(et_f) < 0.3f * B) {
+			} else if (tm == tilt_mode::reframe &&
+				   (std::fabs(et_f) < 0.3f * B || (tilt_dir < 0 && et_f > -TILT_DOWN_STOP * B))) {
 				tm = tilt_mode::rest;
 				tilt_out_t = 0.0f;
 			}
@@ -588,6 +602,9 @@ law_output framing_law::step(const law_input &in, float dt)
 			break;
 		}
 		o.vtilt = clampf(o.vtilt, -0.5f * set.v_max * H, 0.5f * set.v_max * H);
+		tilt_dir = sgn(o.vtilt);
+		if (tm == tilt_mode::must && tilt_dir != 0)
+			must_dir = tilt_dir;
 	}
 
 	o.pmode = planned ? (o.vpan != 0.0f ? pan_mode::follow : pan_mode::rest) : pm;

@@ -44,7 +44,15 @@ int main(int argc, char **argv)
 	const QString dir = argc > 2 ? argv[2] : ".";
 	x70_head_hooks hk;
 	hk.address = [addr]() { return addr; };
-	hk.tracking_line = []() { return std::string("Tracking build 31 in use, the newest."); };
+	hk.tracking = []() { // 27 Dec 2026: the tracking just updated, the plugin itself older
+		x70update::facts f;
+		f.at = x70update::step::updated;
+		f.tracking = f.latest = 192;
+		f.plugin = 183;
+		f.clock = "2:19 PM";
+		return x70update::say_it(f);
+	};
+	hk.tracking_line = []() { return std::string("Plugin build 183, tracking build 192 (downloaded)"); };
 	hk.update_tracking = []() {};
 	hk.tracking_busy = []() { return false; };
 	hk.live = []() { return false; };

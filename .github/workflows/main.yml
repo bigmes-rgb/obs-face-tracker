@@ -215,6 +215,13 @@ jobs:
           name: ${{ env.artifactName }}-windows-obs${{ matrix.obs }}-${{ matrix.arch }}
           path: package/*
 
+      # "Install when OBS closes": this very installer waits for OBS, then replaces the plugin
+      - name: The installer waits for OBS to close
+        timeout-minutes: 4
+        run: |
+          $setup = (Get-ChildItem package/*Installer.exe | Select-Object -First 1).FullName
+          tests/test-installer-wait.ps1 -Setup $setup -Plugin release/face-tracker/face-tracker.dll
+
       - name: 'Setup with onsdriver'
         uses: noris-plugins-for-obs/onsdriver@v0
         env:

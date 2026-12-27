@@ -133,6 +133,7 @@ private:
 	static constexpr double STATUS_DWELL_S = 1.0;
 	int last_flags = 15;
 	bool have_flags = false;
+	int head_reason = 0; // why the head did not obey the tracker when it last answered (as out_s::held_reason)
 	double lost_since = -1.0;
 	int lock_answers_seen = 0;      // the presenter tracker's LOCK answers already seen
 	double lock_answer_t = -1.0;    // when the latest was answered
@@ -227,6 +228,8 @@ private:
 	static constexpr double LAW_GAP_S = 0.3;
 	// the head's reports stopped: nothing placed on the stage for BLIND_AFTER_S, the camera eases to a hold (its
 	// speeds times blind_k, 1 -> 0 over BLIND_EASE_S) until a picture of him is placed again
+	float crown = 0.0f;    // the crown of his head above the middle of his face, pixels, averaged
+	double crown_t = -1.0; // when that was last measured
 	double meas_t = -1e9;  // when a picture of him was last placed on the stage
 	double blind_t = -1.0; // when the hold began (-1: none)
 	float blind_k = 1.0f;

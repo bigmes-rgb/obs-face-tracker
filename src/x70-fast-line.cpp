@@ -104,11 +104,10 @@ void fast_line::open_if_due(double now)
 		return;
 	looked = now;
 	uint32_t addr = 0;
-	int port = HEAD_UDP_PORT;
+	int port = test_port ? test_port : HEAD_UDP_PORT;
 	if (!test_address.empty()) {
 		if (inet_pton(AF_INET, test_address.c_str(), &addr) != 1)
 			return;
-		port = test_port;
 	} else if (!find_head(addr)) {
 		return;
 	}

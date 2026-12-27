@@ -80,7 +80,9 @@ static const float SAME_BODY = 0.8f;
 // again for 12 s in plain view.)
 static const float APART = 0.5f;
 static const int APART_LOOKS = 2;
-static const float SITS = 0.5f; // overlap (of both together) of a box that is where somebody is expected
+static const float SITS = 0.5f;      // overlap (of both together) of a box that is where somebody is expected
+static const float ELSEWHERE = 0.3f; // this much less overlap than somebody else has: expected mostly elsewhere
+static const float SIM_NOT = 0.45f;  // clothing below this is clearly not theirs
 // A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
 // often than more (a lectern, the picture's edge, a blurred move, a part of them taken for all of them). So a taller
 // box makes them taller as before, while a shorter one makes them shorter by SHRINK_S a second at most, and never one
@@ -491,21 +493,26 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) { return !twin(p); });
 	}
 	// A presenter the last look saw, and a box that is where they are (SITS): somebody no look has seen since cannot have
-	// it, however well the clothing fits. (29 Nov service: a passer-by went out of sight behind the presenter and was
-	// carried on there unseen. Four looks later the clothing of the presenter, now seen from the side, matched that one a
-	// little better: they got the presenter's box, and the presenter a guitarist's upper body.)
+	// it, however well the clothing fits, nor can somebody who is expected mostly elsewhere, unless the clothing is
+	// clearly not the presenter's. (29 Nov service: a passer-by went out of sight behind the presenter and was carried
+	// on there unseen; the clothing of the presenter, now seen from the side, matched that one a little better, and they
+	// got the presenter's box. With looks a little faster the same passer-by, seen in part one look earlier, took it with
+	// a third of the overlap the presenter had.)
 	if (pr0 && misses == 0) {
-		int di = -1;
+		const pair_s *own = NULL;
 		for (const pair_s &p : pairs)
 			if (tracks[p.ti].id == presenter_id) {
-				di = p.iou >= SITS ? p.di : -1;
+				own = p.iou >= SITS ? &p : NULL;
 				break;
 			}
-		if (di >= 0)
+		if (own) {
+			const pair_s pr = *own;
 			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) {
-				return p.di != di || tracks[p.ti].id == presenter_id ||
-				       tracks[p.ti].t_seen >= pr0->t_seen;
+				return p.di != pr.di || p.ti == pr.ti ||
+				       (tracks[p.ti].t_seen >= pr0->t_seen &&
+					(p.iou > pr.iou - ELSEWHERE || pr.sim < SIM_NOT));
 			});
+		}
 	}
 	float pr_look_sim = -1.0f; // how well the presenter's clothing matched where this look found him
 	bool pr_sure = false;      // ... and him for certain: SIM_SURE against his first view

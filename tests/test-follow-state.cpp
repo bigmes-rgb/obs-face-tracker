@@ -964,6 +964,42 @@ int main()
 		check(pt.state() == presenter_tracker::st_locked && worst < 30.0f,
 		      "they keep their own box, and nobody unseen gets it", num(worst) + " px off at worst");
 	}
+	{
+		// the same passer-by, still seen in part beside the presenter one look before: expected mostly elsewhere.
+		// (Clothing 0.55 for the presenter and 0.95 for them, overlap 1.0 and 0.4.)
+		const auto wears = [](pt_det d, float c3, float c5, float c6) {
+			d.sig[3] = c3;
+			d.sig[5] = c5;
+			d.sig[6] = c6;
+			return d;
+		};
+		presenter_tracker pt;
+		pt.manual = true;
+		pt.pic_w = 1920.0f;
+		pt.pic_h = 1080.0f;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0, worst = 0.0f;
+		for (int i = 0; i < 30; i++) {
+			const double t = 10.0 + i * 0.1;
+			const pt_det me = person(600.0f, 200.0f, 700.0f, 3);
+			std::vector<pt_det> d;
+			if (i < 20) {
+				d.push_back(wears(me, 0.5f, 0.0f, 0.5f));
+				d.push_back(
+					wears(person(std::min(540.0f, 200.0f + 30.0f * (float)i), 170.0f, 500.0f, 5),
+					      0.0f, 0.5f, 0.5f));
+			} else { // from the side; and a guitarist's upper body
+				d.push_back(wears(me, 0.05f, 0.45f, 0.5f));
+				d.push_back(dressed(610.0f, 130.0f, 335.0f, 0.55f, 1));
+			}
+			if (i == 3)
+				pt.request_lock(600.0f, 300.0f);
+			pt.update(d, t);
+			if (i >= 20 && pt.predict(t, x0, y0, x1, y1))
+				worst = std::max(worst, fabsf(y0 - 200.0f));
+		}
+		check(pt.state() == presenter_tracker::st_locked && worst < 30.0f,
+		      "... nor does somebody seen in part beside them", num(worst) + " px off at worst");
+	}
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

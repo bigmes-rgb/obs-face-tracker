@@ -158,6 +158,7 @@ private:
 		};
 		std::vector<fh_s> fh; // its recent boxes (centre and top), to compare with looks of older pictures
 		float off_cx, off_top, off_core; // detector box centre / top and body core, less the follower's box
+		float core_err = 0.0f;           // ... what was left of the last look's disagreement with off_core
 		bool off_ok, core_off_ok;
 		int disagree; // looks in a row that put the presenter elsewhere than the follower
 		bool hands_up;

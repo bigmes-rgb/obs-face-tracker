@@ -1001,6 +1001,49 @@ int main()
 		      "... nor does somebody seen in part beside them", num(worst) + " px off at worst");
 	}
 
+	printf("== LOCKED, back in at the picture's edge behind a raised hand (28 Nov 2026)\n");
+	{
+		// The follower is started on the part that is in the picture, the pose guesses the shoulders there, and the
+		// follower stays on it. Then the real shoulders come into view, 110 px to the side: the camera got the first
+		// guess for two more seconds.
+		presenter_tracker pt;
+		pt.manual = true;
+		pt.pic_w = 1920.0f;
+		pt.pic_h = 1080.0f;
+		pt_det part = person_kp(530.0f, 200.0f, 500.0f, 3);
+		part.x0 = 460.0f, part.x1 = 600.0f;
+		pt_det body = person_kp(640.0f, 200.0f, 500.0f, 3);
+		body.x0 = 460.0f, body.x1 = 760.0f;
+		float x0, y0, x1, y1, noise = 0.0f, last = 0.0f, after = -1.0f;
+		std::vector<presenter_tracker::measurement> m;
+		for (int i = 0; i < 40; i++) {
+			const double t = 10.0 + i * 0.1;
+			pt_det d = i < 12 ? part : body;
+			if (i == 30) // one look has the shoulders wrong
+				for (int k : {5, 6, 11, 12})
+					d.kp[k][0] -= 100.0f;
+			if (i == 3)
+				pt.request_lock(530.0f, 300.0f);
+			pt.update({d}, t);
+			pt.follow_stop_wanted();
+			if (pt.follow_wanted(x0, y0, x1, y1))
+				pt.follow_started();
+			for (int j = 1; j < 4; j++)
+				pt.follow_update(t + j / 30.0, part.x0, part.y0, part.x1, part.y1, 0.99f);
+			pt.take_measurements(m);
+			if (m.empty())
+				continue;
+			last = m.back().x;
+			if (i == 16)
+				after = last;
+			if (i > 28)
+				noise = std::max(noise, fabsf(last - 640.0f));
+		}
+		check(fabsf(after - 640.0f) < 25.0f,
+		      "0.5 s after the shoulders come into view the camera gets the body", num(after) + " (640)");
+		check(noise < 20.0f, "... and one look with the shoulders wrong does not move it", num(noise) + " px");
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

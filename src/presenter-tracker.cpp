@@ -21,6 +21,10 @@ static const float CORE_MEAS = 0.03f;
 // How fast a look corrects where the body core sits in the follower's box: slowly, now that this box itself goes with the
 // core (pose-anchor.hpp) and the rest is noise.
 static const float CORE_LEARN = 0.1f;
+// ... but two looks in a row this far off to the same side (body heights) are not noise: the follower was started on part
+// of a body. (28 Nov service: the presenter came back in at the picture's edge behind a raised hand. The looks had the
+// body's middle right once the shoulders were in view; what the camera got was up to 9 % of the picture off for 2 s.)
+static const float CORE_OFF = 0.08f, CORE_LEARN_OFF = 0.5f;
 static const float CORE_KEEP = 0.6f;   // s. The core stands for the body this long after it was last measured
 static const float FOL_MEAS = 0.015f;  // follower box noise, body heights (0.3-0.4 % of the width on service footage)
 static const float FOL_JUMP = 0.35f;   // body heights: a follower result this far from the prediction is a jump
@@ -639,11 +643,19 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						if (by_follower) {
 							if (have_f) {
 								const float o = cx - fcx;
-								tr.off_core =
-									tr.core_off_ok
-										? tr.off_core +
-											  CORE_LEARN * (o - tr.off_core)
-										: o;
+								const float err = tr.core_off_ok ? o - tr.off_core
+												 : 0.0f;
+								const float both =
+									std::min(fabsf(err), fabsf(tr.core_err));
+								const bool off = err * tr.core_err > 0.0f &&
+										 both > CORE_OFF * tr.h;
+								if (tr.core_off_ok)
+									tr.off_core +=
+										(off ? CORE_LEARN_OFF : CORE_LEARN) *
+										err;
+								else
+									tr.off_core = o;
+								tr.core_err = o - tr.off_core;
 								tr.core_off_ok = true;
 							}
 						} else {
@@ -1291,6 +1303,7 @@ void presenter_tracker::follow_started()
 	pr->off_ok = true;
 	pr->core_off_ok = look_core_ok || pr->has_core;
 	pr->off_core = look_core_ok ? look_core - lcx : (pr->has_core ? pr->core.p - lcx : 0.0f);
+	pr->core_err = 0.0f;
 	pr->disagree = 0;
 	fol_bad = false;
 	fol_stop = false;

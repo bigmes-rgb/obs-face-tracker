@@ -612,7 +612,8 @@ int main()
 		}
 		for (int i = 0; i < 12; i++) // 3 s: they are gone
 			s.look(him);
-		check(taken > 250.0f, "somebody crosses close in front of him: the box goes with them (px)", num(taken));
+		check(taken > 250.0f, "somebody crosses close in front of him: the box goes with them (px)",
+		      num(taken));
 		check(!s.fs.lost() && fabsf(s.followed_x() - 820.0f) < 50.0f,
 		      "...and he, in plain view all along, is taken back within 3 s (x 820)", num(s.followed_x()));
 	}
@@ -807,7 +808,8 @@ int main()
 			most = std::max(most, r.pt.people());
 			not_locked += r.pt.state() != presenter_tracker::st_locked;
 		}
-		check(smallest > 0.65f * 600.0f, "his size is not learned from the cut and blurred boxes (px tall, at least)",
+		check(smallest > 0.65f * 600.0f,
+		      "his size is not learned from the cut and blurred boxes (px tall, at least)",
 		      num(smallest) + " (he is about 600)");
 		check(most == 1, "one person all along (no second one started on him)", num((float)most));
 		check(not_locked <= 1, "he stays LOCKED and seen (looks he was not: at most the one without a box)",
@@ -862,7 +864,8 @@ int main()
 			float f[4] = {0.0f, 0.0f, 0.0f, 0.0f}, x0, y0, x1, y1;
 			for (int i = 0; i < 43; i++) {
 				const int k = std::max(0, i - 3);
-				const auto &l = day[k < (int)day.size() ? k : (again ? 4 + k % 2 : (int)day.size() - 1)];
+				const auto &l =
+					day[k < (int)day.size() ? k : (again ? 4 + k % 2 : (int)day.size() - 1)];
 				const double t = 10.0 + i * 0.133;
 				if (i == 2)
 					pt.request_lock(397.0f, 100.0f);
@@ -883,7 +886,8 @@ int main()
 					worst = std::max(worst, fabsf(0.5f * (x0 + x1) - 405.0f));
 			}
 		}
-		check(not_locked == 0, "they stay LOCKED and seen in every look", num((float)not_locked) + " of " + num((float)looks) + " not");
+		check(not_locked == 0, "they stay LOCKED and seen in every look",
+		      num((float)not_locked) + " of " + num((float)looks) + " not");
 		check(worst < 66.0f, "...and followed where they are", num(worst) + " px off at worst");
 		// two people, the second first seen behind the presenter's shoulder: two people once they are apart, and then
 		// the one who is not the presenter cannot be taken for them
@@ -892,9 +896,73 @@ int main()
 			two.look({person(600.0f, 100.0f, 800.0f, 3)});
 		two.lock_at(600.0f, 200.0f);
 		for (int i = 0; i < 20; i++)
-			two.look({person(600.0f, 100.0f, 800.0f, 3), person(std::min(1100.0f, 700.0f + 40.0f * (float)i), 120.0f, 780.0f, 5)});
+			two.look({person(600.0f, 100.0f, 800.0f, 3),
+				  person(std::min(1100.0f, 700.0f + 40.0f * (float)i), 120.0f, 780.0f, 5)});
 		const bool both = two.pt.people() == 2 && fabsf(two.followed_x() - 600.0f) < 20.0f;
-		check(both, "someone stepping out from behind them is somebody else", num((float)two.pt.people()) + " people");
+		check(both, "someone stepping out from behind them is somebody else",
+		      num((float)two.pt.people()) + " people");
+	}
+
+	printf("== LOCKED, singers in a row right behind (29 Nov 2026): the follower is left alone\n");
+	{
+		// another person of their size within a quarter body height behind them, found in every look; the follower
+		// sits on the presenter all the time. It was started again at almost every look.
+		presenter_tracker pt;
+		pt.manual = true;
+		pt.pic_w = 1920.0f;
+		pt.pic_h = 1080.0f;
+		float f[4] = {0.0f, 0.0f, 0.0f, 0.0f}, x0, y0, x1, y1;
+		int starts = 0;
+		for (int i = 0; i < 40; i++) {
+			const double t = 10.0 + i * 0.133;
+			const pt_det me = person(600.0f, 200.0f, 700.0f, 3);
+			if (i == 3)
+				pt.request_lock(600.0f, 300.0f);
+			pt.update({me, person(740.0f, 160.0f, 690.0f, 5)}, t);
+			pt.follow_stop_wanted();
+			if (pt.follow_wanted(x0, y0, x1, y1)) {
+				f[0] = me.x0, f[1] = me.y0, f[2] = me.x1, f[3] = me.y1;
+				pt.follow_started();
+				starts++;
+			}
+			// its box takes in an arm on that side
+			for (int j = 1; j < 4; j++)
+				pt.follow_update(t + j / 30.0, f[0] + 20.0f, f[1], f[2] + 60.0f, f[3], 0.99f);
+		}
+		check(starts <= 2, "somebody stands behind them: the follower is not started again and again",
+		      num((float)starts) + " starts");
+	}
+
+	printf("== LOCKED: somebody goes out of sight behind them, then they turn to the side (29 Nov 2026)\n");
+	{
+		// The passer-by is carried on unseen where the presenter is. From the side the presenter's clothing matched
+		// the passer-by's better than their own from the front: the passer-by got the presenter's box, and the
+		// presenter the upper body of a guitarist behind.
+		presenter_tracker pt;
+		pt.manual = true;
+		pt.pic_w = 1920.0f;
+		pt.pic_h = 1080.0f;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0, worst = 0.0f;
+		for (int i = 0; i < 30; i++) {
+			const double t = 10.0 + i * 0.133;
+			std::vector<pt_det> d;
+			const bool side = i >= 20;
+			pt_det me = person(600.0f, 200.0f, 700.0f, 3);
+			if (side)
+				me = dressed(600.0f, 200.0f, 700.0f, 0.46f, 5);
+			d.push_back(me);
+			if (i < 16) // comes from the right and stops behind them
+				d.push_back(person(std::max(615.0f, 1050.0f - 40.0f * (float)i), 195.0f, 690.0f, 5));
+			if (side)
+				d.push_back(dressed(610.0f, 130.0f, 335.0f, 0.55f, 6));
+			if (i == 3)
+				pt.request_lock(600.0f, 300.0f);
+			pt.update(d, t);
+			if (side && pt.predict(t, x0, y0, x1, y1))
+				worst = std::max(worst, fabsf(y0 - 200.0f));
+		}
+		check(pt.state() == presenter_tracker::st_locked && worst < 30.0f,
+		      "they keep their own box, and nobody unseen gets it", num(worst) + " px off at worst");
 	}
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);

@@ -80,6 +80,7 @@ static const float SAME_BODY = 0.8f;
 // again for 12 s in plain view.)
 static const float APART = 0.5f;
 static const int APART_LOOKS = 2;
+static const float SITS = 0.5f; // overlap (of both together) of a box that is where somebody is expected
 // A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
 // often than more (a lectern, the picture's edge, a blurred move, a part of them taken for all of them). So a taller
 // box makes them taller as before, while a shorter one makes them shorter by SHRINK_S a second at most, and never one
@@ -194,6 +195,7 @@ void presenter_tracker::reset()
 	t_look = 0.0;
 	misses = 0;
 	misses_id = 0;
+	odd_clothes = false;
 }
 
 void presenter_tracker::ax_init(axis_s &a, float p, float r)
@@ -488,6 +490,23 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		if (sim >= SIM_SAME)
 			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) { return !twin(p); });
 	}
+	// A presenter the last look saw, and a box that is where they are (SITS): somebody no look has seen since cannot have
+	// it, however well the clothing fits. (29 Nov service: a passer-by went out of sight behind the presenter and was
+	// carried on there unseen. Four looks later the clothing of the presenter, now seen from the side, matched that one a
+	// little better: they got the presenter's box, and the presenter a guitarist's upper body.)
+	if (pr0 && misses == 0) {
+		int di = -1;
+		for (const pair_s &p : pairs)
+			if (tracks[p.ti].id == presenter_id) {
+				di = p.iou >= SITS ? p.di : -1;
+				break;
+			}
+		if (di >= 0)
+			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) {
+				return p.di != di || tracks[p.ti].id == presenter_id ||
+				       tracks[p.ti].t_seen >= pr0->t_seen;
+			});
+	}
 	float pr_look_sim = -1.0f; // how well the presenter's clothing matched where this look found him
 	bool pr_sure = false;      // ... and him for certain: SIM_SURE against his first view
 	for (size_t k = 0; k < pairs.size(); k++) {
@@ -538,9 +557,14 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 					tr.off_top += 0.3f * ((d.y0 - ftop) - tr.off_top);
 				}
 			}
-			// clothing that is clearly not the presenter's: the follower has slid onto someone else
-			if (tr.id == presenter_id && tr.n_sig > 0 && p.sim < 0.45f)
-				fol_stop = true;
+			// clothing that is clearly not the presenter's: the follower has slid onto someone else. Started again
+			// once, on this look's box; not at every look for as long as the clothing looks different (29 Nov
+			// service, the presenter in half shadow: a start a look for 4 s, on the same box each time)
+			if (tr.id == presenter_id && tr.n_sig > 0) {
+				if (p.sim < 0.45f && !odd_clothes)
+					fol_stop = true;
+				odd_clothes = p.sim < 0.45f;
+			}
 		} else if (again) {
 			ax_init(tr.cx, dcx, MEAS * tr.h);
 			ax_init(tr.top, d.y0, MEAS * tr.h);

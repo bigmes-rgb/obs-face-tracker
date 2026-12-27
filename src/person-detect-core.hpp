@@ -86,12 +86,21 @@ static inline bool pd_pose(ncnn::Net &net, const dlib::matrix<dlib::rgb_pixel> &
 	    (int)center.total() < f * f)
 		return false;
 
-	// 1. where the middle of the person is
+	// 1. where the middle of the person is: of everybody in the crop, whoever is strongest for how near they are to the
+	// middle of the box (the model's own recipe; without it, somebody passing close by was taken for them)
 	const float *ce = center;
+	const float gx = ((0.5f * (bx0 + bx1) - (float)cx0) * r + (float)px) / 4.0f;
+	const float gy = ((0.5f * (by0 + by1) - (float)cy0) * r + (float)py) / 4.0f;
 	int best = 0;
-	for (int i = 1; i < f * f; i++)
-		if (ce[i] > ce[best])
+	float best_c = -1.0f;
+	for (int i = 0; i < f * f; i++) {
+		const float dx = (float)(i % f) - gx, dy = (float)(i / f) - gy;
+		const float w = ce[i] / (sqrtf(dx * dx + dy * dy) + 1.8f);
+		if (w > best_c) {
+			best_c = w;
 			best = i;
+		}
+	}
 	const int cy = best / f, cx = best % f;
 	// 2. from there the model points roughly at each body point; 3. the exact spot is the strongest response near it.
 	// Both answers come as y, x of the first point, y, x of the second, ... (Read as all y, then all x until 27 Dec 2026:

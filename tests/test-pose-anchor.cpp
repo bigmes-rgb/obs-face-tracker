@@ -93,6 +93,25 @@ int main()
 		r.step(300.0f, 10.0f, b);
 		check(fabsf(r.top() - 60.0f) < 0.1f, "no face seen: the top moves as the follower's does", r.top());
 	}
+	{
+		// 29 Nov service, somebody walking behind the presenter: the follower's box jumped onto them in one picture
+		rig r;
+		r.step(300.0f, 50.0f, {300.0f, 50.0f});
+		r.step(302.0f, 50.0f, {302.0f, 50.0f});
+		float at[4];
+		const float jumped[4] = {222.0f - 60.0f, 50.0f, 222.0f + 60.0f, 350.0f};
+		r.a.look_at(jumped, at);
+		check(fabsf(0.5f * (at[0] + at[2]) - 302.0f) < 0.1f,
+		      "the follower jumps 80 px onto a passer-by: the pose is looked for where they were",
+		      0.5f * (at[0] + at[2]));
+		const bool used = r.step(222.0f, 50.0f, {304.0f, 50.0f});
+		check(used && fabsf(r.x() - 304.0f) < 0.1f, "... found there, the box stays on them", r.x());
+		check(!r.a.left(jumped), "... 80 px off: the follower may come back by itself", 304.0f - 222.0f);
+		const float far_off[4] = {200.0f - 60.0f, 50.0f, 200.0f + 60.0f, 350.0f};
+		r.step(200.0f, 50.0f, {305.0f, 50.0f});
+		check(r.a.left(far_off) && fabsf(r.x() - 305.0f) < 0.1f,
+		      "... 105 px off: it is to be started again on them", r.x());
+	}
 	printf("== What a pose may not do\n");
 	{
 		rig r;

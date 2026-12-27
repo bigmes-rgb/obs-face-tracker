@@ -242,8 +242,13 @@ void follower_thread::loop()
 				ok = bf->follow((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
 						(int)img.nc() * 3, r.x0, r.y0, r.x1, r.y1, r.score);
 				float b[4] = {r.x0, r.y0, r.x1, r.y1};
-				if (ok && with_pose)
-					follow_body(pose, img, body, b);
+				const float raw[4] = {r.x0, r.y0, r.x1, r.y1};
+				if (ok && with_pose && follow_body(pose, img, body, b) && body.left(raw)) {
+					body.fresh(raw, b);
+					bf->start((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
+						  (int)img.nc() * 3, b[0], b[1], b[2], b[3]);
+					body.start();
+				}
 				r.x0 = b[0] * s;
 				r.y0 = b[1] * s;
 				r.x1 = b[2] * s;

@@ -472,8 +472,12 @@ int main(int argc, char **argv)
 #endif
 			if (fp && fol.follow((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, a, b, c, d, sc)) {
 				float r[4] = {a, b, c, d};
-				if (fol_pose)
-					follow_body(pose, *fp, body, r);
+				const float raw_box[4] = {a, b, c, d};
+				if (fol_pose && follow_body(pose, *fp, body, r) && body.left(raw_box)) {
+					body.fresh(raw_box, r);
+					fol.start((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, r[0], r[1], r[2], r[3]);
+					body.start();
+				}
 				a = r[0], b = r[1], c = r[2], d = r[3];
 				ms_fol += ms_now() - m0;
 				n_fol++;

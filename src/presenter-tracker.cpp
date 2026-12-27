@@ -18,6 +18,9 @@ static const float MEAS = 0.03f; // detector box noise, body heights
 // Noise of the shoulder/hip middle from the pose model, body heights. Measured on service footage: 0.007 against
 // 0.010 for the box centre; 0.03 gave the best balance of steadiness and response (tools/core_compare.py).
 static const float CORE_MEAS = 0.03f;
+// How fast a look corrects where the body core sits in the follower's box: slowly, now that this box itself goes with the
+// core (pose-anchor.hpp) and the rest is noise.
+static const float CORE_LEARN = 0.1f;
 static const float CORE_KEEP = 0.6f;   // s. The core stands for the body this long after it was last measured
 static const float FOL_MEAS = 0.015f;  // follower box noise, body heights (0.3-0.4 % of the width on service footage)
 static const float FOL_JUMP = 0.35f;   // body heights: a follower result this far from the prediction is a jump
@@ -572,7 +575,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 								const float o = cx - fcx;
 								tr.off_core =
 									tr.core_off_ok
-										? tr.off_core + 0.3f * (o - tr.off_core)
+										? tr.off_core +
+											  CORE_LEARN * (o - tr.off_core)
 										: o;
 								tr.core_off_ok = true;
 							}

@@ -75,6 +75,7 @@ public: // properties
 	// The follower: NanoTrack on every frame between looks, so the camera knows where the presenter is now.
 	bool follow_on = true;
 	follower_thread *follow = nullptr;
+	bool follow_pose = false;                // it has been given the pose model
 	std::shared_ptr<texture_object> det_tex; // the picture now (or last) in the detector, to start the follower on
 	double det_tex_t = 0.0;
 	const texture_object *follow_offered = nullptr;

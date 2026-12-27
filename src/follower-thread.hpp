@@ -1,6 +1,8 @@
 #pragma once
 // Runs the body follower (NanoTrack) on its own thread, on the newest picture each time it is free, so the video
 // and the detector never wait for it. Pictures and boxes are in full-size picture pixels.
+// With the pose model (set_pose), each box is put where the body is in that picture (pose-anchor.hpp), and pictures are
+// taken 15 times a second instead of 30: measured on service footage, that is far steadier than 30 bare boxes a second.
 
 #include <memory>
 #include <string>
@@ -24,6 +26,8 @@ public:
 	~follower_thread();
 
 	void set_models(const std::string &bp, const std::string &bb, const std::string &hp, const std::string &hb);
+	// The body pose model as well; empty names: without it. Takes effect at the next start on a box.
+	void set_pose(const std::string &param, const std::string &bin);
 	bool model_error();
 
 	// Hand over a new picture if the follower is free (returns false if it is still busy with the last one).
@@ -44,8 +48,9 @@ private:
 	pthread_cond_t cond;
 	bool quit = false;
 	body_follower *bf;
-	std::string model[4];
-	bool model_changed = false, model_bad = false;
+	std::string model[4], pose_model[2];
+	bool model_changed = false, model_bad = false, pose_changed = false, pose_ok = false;
+	double taken_t = 0.0; // the last picture taken
 	std::shared_ptr<texture_object> frame;
 	double frame_t = 0.0;
 	bool frame_new = false;

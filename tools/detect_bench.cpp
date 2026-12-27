@@ -13,6 +13,7 @@
 //   look_ms    how long the detector takes, simulated; pipe_ms: a picture's way to the detector
 //   interval   s between the starts of two looks, at least
 //   follow     1 | 0: the follower between looks
+//   fol_pose   1: the follower's box is put on the body by the pose model, 15 times a second; 0: bare boxes, 30 a second
 //   manual     1: LOCK on the presenter at the start; 0: automatic
 //   cam        1: the tracker is told how the camera turned
 //   crop_h     use only the top rows of the picture
@@ -22,6 +23,7 @@
 #include "person-detect-core.hpp"
 #include "presenter-tracker.hpp"
 #include "body-follower.hpp"
+#include "follow-body.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -140,7 +142,7 @@ int main(int argc, char **argv)
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {{"model", "tiny"}, {"look_ms", "125"}, {"pipe_ms", "33"}, {"follow", "1"},
 						  {"manual", "1"},   {"cam", "1"},	 {"crop_h", "0"},   {"interval", "0.1"},
-						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}};
+						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}, {"fol_pose", "1"}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -233,6 +235,9 @@ int main(int argc, char **argv)
 		return nullptr;
 	};
 
+	const bool fol_pose = opt["fol_pose"] == "1";
+	pose_anchor body;
+	long fol_taken = -9; // the last picture the follower took
 	double ms_det = 0, ms_pose = 0, ms_fol = 0;
 	long n_det = 0, n_pose = 0, n_fol = 0;
 	long look = -1;       // the picture the detector works on
@@ -358,6 +363,7 @@ int main(int argc, char **argv)
 				if (pt.follow_wanted(x0, y0, x1, y1)) {
 					fol.start((const unsigned char *)&(*lp)(0, 0), W, H, W * 3, x0, y0, x1, y1);
 					pt.follow_started();
+					body.start();
 					fol_pic = -1;
 				}
 			}
@@ -382,6 +388,10 @@ int main(int argc, char **argv)
 			float a, b, c, d, sc;
 			const double m0 = ms_now();
 			if (fp && fol.follow((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, a, b, c, d, sc)) {
+				float r[4] = {a, b, c, d};
+				if (fol_pose)
+					follow_body(pose, *fp, body, r);
+				a = r[0], b = r[1], c = r[2], d = r[3];
 				ms_fol += ms_now() - m0;
 				n_fol++;
 				const bool used = pt.follow_update(fol_pic / fps, a, b, c, d, sc);
@@ -389,8 +399,8 @@ int main(int argc, char **argv)
 			}
 			fol_pic = -1;
 		}
-		if (use_follow && pt.following() && fol.started() && pic(i))
-			fol_pic = i;
+		if (use_follow && pt.following() && fol.started() && pic(i) && (!fol_pose || i - fol_taken >= 2))
+			fol_pic = fol_taken = i;
 
 		// ---- what the camera is steered by
 		std::vector<presenter_tracker::measurement> ms;

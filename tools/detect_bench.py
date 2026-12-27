@@ -104,14 +104,14 @@ def build():
         sys.exit('ncnn not found in %s (NCNN_DIR)' % NCNN)
     objs, jobs = [], []
     for s in SRC:
-        o = '%s.%s.o' % (out, os.path.basename(s))
+        o = '%s.%d.%s.o' % (out, os.getpid(), os.path.basename(s))
         objs.append(o)
         jobs.append(subprocess.Popen(['g++', '-O2', '-std=c++17', '-c', '-Isrc', '-Idlib',
                                       '-I' + os.path.join(NCNN, 'include', 'ncnn'), s, '-o', o], cwd=ROOT))
     if any(j.wait() for j in jobs):
         sys.exit('build failed')
-    subprocess.check_call(['g++'] + objs + lib + ['-lpthread', '-o', out + '.new'])
-    os.replace(out + '.new', out)
+    subprocess.check_call(['g++'] + objs + lib + ['-lpthread', '-o', '%s.%d' % (out, os.getpid())])
+    os.replace('%s.%d' % (out, os.getpid()), out)
     for o in objs:
         os.remove(o)
     return out
@@ -432,6 +432,7 @@ ROWS = [  # key, words, unit, better (-1 lower, +1 higher), the smallest change 
     ('age', 'a look is this old', 'ms', -1, 3),
     ('ms', 'detector + pose', 'ms, 1 thread', -1, 2),
     ('ms_fol', 'follower', 'ms, 1 thread', -1, 0.2),
+    ('fol_load', '  ... of one core', '%', -1, 2.0),
 ]
 
 
@@ -470,6 +471,7 @@ def score(ms):
     w = lambda i: float((c[:, i] * c[:, i + 1]).sum() / c[:, i + 1].sum()) if c[:, i + 1].sum() else np.nan
     s['ms'] = w(0) + w(2)
     s['ms_fol'] = w(4)
+    s['fol_load'] = float((c[:, 4] * c[:, 5]).sum()) / 1000 / (mins * 60) * 100
     return {k: float(x) for k, x in s.items()}
 
 

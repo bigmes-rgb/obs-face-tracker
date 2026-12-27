@@ -590,6 +590,14 @@ void face_tracker_manager::stage_to_follower()
 	}
 	if (presenter.following() && follow_latency > 0.0f)
 		look_latency = follow_latency;
+	if (follow_pose != pose_on) {
+		follow_pose = pose_on;
+		char *fp = pose_on ? obs_module_file(DIR_POSE "/movenet_lightning.param") : nullptr;
+		char *fb = pose_on ? obs_module_file(DIR_POSE "/movenet_lightning.bin") : nullptr;
+		follow->set_pose(fp && fb ? fp : "", fp && fb ? fb : "");
+		bfree(fp);
+		bfree(fb);
+	}
 	if (!follow_on || !follow->following())
 		return;
 	auto cvtex = get_cvtex();
@@ -720,6 +728,7 @@ static void update_detector(face_tracker_manager *ftm, enum face_tracker_manager
 #ifdef WITH_NCNN
 	delete ftm->follow;
 	ftm->follow = nullptr;
+	ftm->follow_pose = false;
 	if (detector_engine == face_tracker_manager::engine_person) {
 		char *f[4] = {obs_module_file(DIR_FOLLOW "/nanotrack_backbone.param"),
 			      obs_module_file(DIR_FOLLOW "/nanotrack_backbone.bin"),

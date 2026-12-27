@@ -296,6 +296,24 @@ static void scenarios(const config &c, const char *label, bool strict)
 		      "small step inside the box: worst camera travel (share of width)", worst,
 		      strict ? "<= 0.05" : "<= 0.10");
 	}
+	if (strict) {
+		// a lean or a shift of his weight that does leave the comfort box: the camera goes along gently (27 Dec 2026:
+		// 114 of 198 moves of a sermon were such shifts, each with a move as quick as for a walk)
+		stage_path p = move(0.11f, 2.0f, 2.7f, 10.0f);
+		float peak = 0.0f, off = 0.0f;
+		for (unsigned sd = 1; sd <= 10; sd++) {
+			config cs = c;
+			cs.seed = sd;
+			trace tr = run(p, cs, set);
+			for (size_t i = 0; i < tr.t.size(); i++)
+				if (tr.t[i] > 2.0 && tr.t[i] < 4.5)
+					peak = std::max(peak, std::fabs((float)tr.vcam[i]) / tr.width_deg);
+			off = std::max(off, scen_measure(p, tr, 2.0f, 2.7f).final_off);
+		}
+		check(peak <= 0.13f, "a lean out of the box: camera's top speed (widths / s)", peak, "<= 0.13");
+		check(off <= 0.10f, "...and he is inside the comfort box afterwards (share of width off)", off,
+		      "<= 0.10");
+	}
 	{
 		// sway: +/- 2.5 % of the width at 0.5 Hz, and gesturing noise
 		stage_path p;

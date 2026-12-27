@@ -818,6 +818,46 @@ int main()
 		      ok ? num(0.5f * (x0 + x1)) + ", " + num(y1 - y0) + " px tall" : "nobody");
 	}
 
+	printf("turned to one side: the camera aims at the middle of what one sees\n");
+	// 27 Dec 2026, a preacher at the podium for 30 minutes: against the middle of his box, the model's shoulders were
+	// 5.7 % of the picture's width to the right, his hips 0.7 %, his face 2.5 % to the left. The aim (the middle of
+	// shoulders and hips) was 3.3 % to the right of him, and he stood that much left of the picture's middle.
+	{
+		presenter_tracker pt;
+		pt.manual = true;
+		pt.request_lock(640.0f, 250.0f);
+		double t = 0.0;
+		float aim = 0.0f, before_arm = 0.0f, jump = 0.0f;
+		for (int i = 0; i < 60; i++) {
+			t += 0.3;
+			pt_det d = person_kp(640.0f, 60.0f, 650.0f, 1);
+			for (int k : {5, 6})
+				d.kp[k][0] += 73.0f;
+			for (int k : {11, 12})
+				d.kp[k][0] += 9.0f;
+			for (int k = 0; k < 5; k++) {
+				d.kp[k][0] = 640.0f - 32.0f + 8.0f * (float)(k - 2);
+				d.kp[k][1] = 60.0f + 0.08f * 650.0f;
+				d.kp[k][2] = 0.9f;
+			}
+			if (i >= 40) // an arm goes out: the box grows, he does not move
+				d.x1 += 150.0f;
+			pt.update({d}, t);
+			std::vector<presenter_tracker::measurement> ms;
+			pt.take_measurements(ms);
+			if (!ms.empty())
+				aim = ms.back().x;
+			if (i == 39)
+				before_arm = aim;
+			if (i >= 40)
+				jump = std::max(jump, fabsf(aim - before_arm));
+		}
+		check(fabsf(before_arm - 640.0f) < 0.012f * 1280.0f,
+		      "the aim is on the middle of him (within 1.2 % of the width)",
+		      num((before_arm - 640.0f) / 12.8f) + " %");
+		check(jump < 0.003f * 1280.0f, "an arm going out does not move it", num(jump) + " px");
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

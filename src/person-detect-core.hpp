@@ -93,10 +93,13 @@ static inline bool pd_pose(ncnn::Net &net, const dlib::matrix<dlib::rgb_pixel> &
 		if (ce[i] > ce[best])
 			best = i;
 	const int cy = best / f, cx = best % f;
-	// 2. from there the model points roughly at each body point; 3. the exact spot is the strongest response near it
+	// 2. from there the model points roughly at each body point; 3. the exact spot is the strongest response near it.
+	// Both answers come as y, x of the first point, y, x of the second, ... (Read as all y, then all x until 27 Dec 2026:
+	// every point got another point's correction, up to 5 cells, and the body's middle sat 5 to 10 % of the body's height
+	// to the right of where it is.)
 	const float *rg = regress.channel(cy).row(cx);
 	for (int k = 0; k < PT_KP; k++) {
-		const float ry = rg[k] + (float)cy, rx = rg[k + PT_KP] + (float)cx;
+		const float ry = rg[2 * k] + (float)cy, rx = rg[2 * k + 1] + (float)cx;
 		float best_w = -1.0f;
 		int ky = 0, kx = 0;
 		for (int y = 0; y < f; y++) {
@@ -112,8 +115,8 @@ static inline bool pd_pose(ncnn::Net &net, const dlib::matrix<dlib::rgb_pixel> &
 			}
 		}
 		const float *of = offset.channel(ky).row(kx);
-		const float yy = ((float)ky + of[k]) / (float)f * PD_POSE_SIZE;
-		const float xx = ((float)kx + of[k + PT_KP]) / (float)f * PD_POSE_SIZE;
+		const float yy = ((float)ky + of[2 * k]) / (float)f * PD_POSE_SIZE;
+		const float xx = ((float)kx + of[2 * k + 1]) / (float)f * PD_POSE_SIZE;
 		kp[k][0] = (xx - (float)px) / r + (float)cx0;
 		kp[k][1] = (yy - (float)py) / r + (float)cy0;
 		kp[k][2] = heat.channel(ky).row(kx)[k];

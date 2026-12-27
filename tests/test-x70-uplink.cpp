@@ -7,6 +7,7 @@
 // Build: g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-x70-uplink.cpp src/x70-uplink.cpp -o test-x70-uplink
 // Run:   ./test-x70-uplink tools/telemetry-server/x70_telemetry.py <a free port>
 
+#include "../src/x70-auto-record.hpp"
 #include "x70-uplink.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -281,6 +282,100 @@ int main(int argc, char **argv)
 		rounds(e, now, 60);
 		CHECK(slurp(got + "session 2026-12-13 12-18-18.csv") == slurp(a),
 		      "the session log differs after catching up");
+	}
+
+	printf("A recording's pictures: once finished, after the logs, byte for byte, within the live pace\n");
+	{
+		// as the recorder leaves it: the length in the head only when it is finished
+		auto video = [&](const std::string &p, uint32_t len, bool finished) {
+			std::string v = "RIFF" + std::string(4, '\0') + "AVI ";
+			for (uint32_t i = (uint32_t)v.size(); i < len; i++)
+				v += (char)((i * 2654435761u) >> 24);
+			const uint32_t n = finished ? len - 8 : 0;
+			for (int i = 0; i < 4; i++)
+				v[4 + i] = (char)(n >> (8 * i));
+			std::ofstream(p, std::ios::binary | std::ios::trunc) << v;
+		};
+		fs::create_directories(root + "/pc/rec");
+		const std::string v1 = root + "/pc/rec/x70-rec-20261227-140000.avi",
+				  l1 = root + "/pc/rec/x70-rec-20261227-140000.csv",
+				  on = got + "x70-rec-20261227-140000";
+		engine e(root + "/state", curl_post);
+		e.watch(root + "/pc/rec", {".csv", ".avi"});
+		e.set_live(true);
+		video(v1, 900000, false);
+		grow(l1, 5000, seed);
+		for (int i = 0; i < 12; i++, now += 5.0)
+			e.step(now);
+		CHECK(slurp(on + ".csv") == slurp(l1), "the recording's numbers did not arrive");
+		CHECK(!fs::exists(on + ".avi"), "pictures were sent while the recording was still running");
+		int lvl = 0;
+		CHECK(e.status(lvl).rfind("Up to date", 0) == 0, "status while recording: %s", e.status(lvl).c_str());
+		video(v1, 900000, true);
+		grow(l1, 600000, seed); // the logs have more to send too
+		bool first = true, slow = true;
+		for (int i = 0; i < 24; i++, now += 5.0) {
+			const long long before = posted;
+			e.step(now);
+			slow = slow && posted - before <= 10 * LIVE_BYTES_PER_S;
+			if (fs::exists(on + ".avi") && slurp(on + ".csv") != slurp(l1))
+				first = false;
+		}
+		CHECK(first, "pictures went before the logs were there");
+		CHECK(slow, "more than the live allowance in one step");
+		CHECK(slurp(on + ".avi") == slurp(v1), "the pictures differ on the server");
+		const int asked = requests;
+		for (int i = 0; i < 6; i++, now += 5.0)
+			e.step(now);
+		CHECK(requests == asked, "%d requests with nothing new to send", requests - asked);
+		// far more than one service: the rest stays on this PC (sparse files: nothing is read)
+		auto big = [&](const std::string &p, uint64_t len) {
+			video(p, 100, true);
+			fs::resize_file(p, len);
+			const uint32_t n = (uint32_t)(len - 8);
+			std::fstream f(p, std::ios::binary | std::ios::in | std::ios::out);
+			f.seekp(4);
+			for (int i = 0; i < 4; i++)
+				f.put((char)(n >> (8 * i)));
+		};
+		big(root + "/pc/rec/x70-rec-20261227-150000.avi", (uint64_t)VIDEO_MAX);
+		for (int i = 0; i < 6; i++, now += 5.0)
+			e.step(now);
+		CHECK(!fs::exists(got + "x70-rec-20261227-150000.avi"), "more pictures than allowed were sent");
+		CHECK(e.status(lvl).rfind("Up to date", 0) == 0, "status: %s", e.status(lvl).c_str());
+	}
+
+	printf("Record starts by itself: when, how often, and never without the logs being sent\n");
+	{
+		x70::auto_record r;
+		double t = 0.0;
+		auto go = [&](double s, bool ok, int st, bool rec) { // the reasons given in s seconds
+			int n = 0;
+			for (const double end = t + s; t < end; t += 0.25)
+				n += r.step(t, ok, st, rec) != nullptr;
+			return n;
+		};
+		CHECK(go(3600, false, 11, false) == 0, "started while OBS is not live or no logs are sent");
+		CHECK(go(3600, true, 22, false) == 0 && go(600, true, 39, false) == 0 && go(600, true, 21, false) == 0,
+		      "started with nobody followed");
+		CHECK(go(100, true, 10, false) == 0, "started before two minutes of following");
+		CHECK(go(25, true, 11, false) == 1, "did not start after two minutes of following");
+		CHECK(go(300, true, 11, true) == 0 && go(200, true, 21, false) == 0, "started again too soon");
+		CHECK(go(200, true, 11, false) == 0 && go(1, true, 21, false) == 0,
+		      "started for a moment out of sight");
+		CHECK(go(5, true, 21, false) == 1, "did not start when the person went out of sight");
+		CHECK(go(300, true, 11, true) == 0 && go(1100, true, 11, false) == 0 && go(120, true, 11, false) == 1,
+		      "not 25 minutes after the last one");
+		int n = 3;
+		for (int i = 0; i < 40; i++)
+			n += go(700, true, 11, false) + go(5, true, 21, false);
+		CHECK(n == x70::auto_record::MOST, "%d recordings in one service", n);
+		go(60, false, 11, false);
+		CHECK(go(130, true, 11, false) == 1, "the next service did not start afresh");
+		// someone presses Record: not a second one right after it
+		go(60, false, 11, false);
+		CHECK(go(60, true, 11, false) == 0 && go(300, true, 11, true) == 0 && go(290, true, 11, false) == 0,
+		      "started right after a recording someone made");
 	}
 
 	printf("A new PC: nobody types a key; the server accepts the PC by its code\n");

@@ -34,6 +34,23 @@ static std::string from_path(const fs::path &p)
 }
 static const int FILE_AGE_DAYS = 4; // older files stay on this PC
 
+static bool is_video(const std::string &name)
+{
+	return name.size() > 4 && name.compare(name.size() - 4, 4, ".avi") == 0;
+}
+
+// The recorder writes the file's length into its head when it finishes (flight_recorder::avi_end()). Until then the
+// head still changes, and the server only ever adds to the end of what it has.
+static bool video_finished(std::ifstream &in, int64_t size)
+{
+	unsigned char b[8] = {0};
+	in.seekg(0);
+	if (!in.read((char *)b, 8))
+		return false;
+	const int64_t says = (int64_t)b[4] | (int64_t)b[5] << 8 | (int64_t)b[6] << 16 | (int64_t)b[7] << 24;
+	return size > 8 && memcmp(b, "RIFF", 4) == 0 && says == size - 8;
+}
+
 bool url_ok(const std::string &u)
 {
 	const bool https = u.rfind("https://", 0) == 0;
@@ -266,6 +283,7 @@ void engine::scan()
 					f.name.erase(0, f.name.size() - 120);
 				if (!isalnum((unsigned char)f.name[0]))
 					f.name[0] = 'x';
+				f.video = is_video(name);
 			}
 			// The size from the file itself, not from the folder's list: on Windows the list keeps the size a file
 			// had when it was opened until it is closed, so a log OBS is still writing reads as empty there.
@@ -273,6 +291,17 @@ void engine::scan()
 			const std::streamoff sz = in ? (std::streamoff)in.tellg() : (std::streamoff)-1;
 			if (sz >= 0)
 				f.size = (int64_t)sz;
+			if (f.video && f.waits()) {
+				f.whole = sz >= 0 && video_finished(in, f.size) ? f.whole + 1 : 0;
+				if (!f.waits()) {
+					int64_t all = 0;
+					for (const auto &o : files)
+						all += o.second.video && !o.second.waits() && !o.second.skip
+							       ? o.second.size
+							       : 0;
+					f.skip = all > VIDEO_MAX;
+				}
+			}
 		}
 	}
 }
@@ -396,12 +425,15 @@ double engine::step(double now)
 			ok = false;
 		}
 	}
-	// then the files: the ones with the least to send first, so the small event logs are never behind the big one
+	// then the files: the ones with the least to send first, so the small event logs are never behind the big one,
+	// and a recording's pictures after every log
 	std::vector<file *> order;
 	for (auto &f : files)
-		if (!f.second.skip && (f.second.sent < 0 || f.second.sent < f.second.size))
+		if (!f.second.skip && !f.second.waits() && (f.second.sent < 0 || f.second.sent < f.second.size))
 			order.push_back(&f.second);
 	std::sort(order.begin(), order.end(), [](const file *a, const file *b) {
+		if (a->video != b->video)
+			return b->video;
 		return a->size - std::max<int64_t>(0, a->sent) < b->size - std::max<int64_t>(0, b->sent);
 	});
 	for (file *f : order) {
@@ -422,7 +454,7 @@ double engine::step(double now)
 	bool known = true;
 	int count = 0;
 	for (const auto &f : files) {
-		if (f.second.skip)
+		if (f.second.skip || f.second.waits())
 			continue;
 		count++;
 		if (f.second.sent < 0)

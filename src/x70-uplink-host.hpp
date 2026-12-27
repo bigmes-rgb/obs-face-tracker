@@ -17,6 +17,8 @@ struct view
 };
 
 view host_view();
+// OBS is live and the logs are being sent. Cheap: asked every video frame.
+bool host_service();
 void host_save(bool on, const std::string &url, const std::string &device);
 void host_watch(const std::string &dir, const std::vector<std::string> &endings, const std::string &prefix = "");
 void host_event(const std::string &kind, const std::string &text);

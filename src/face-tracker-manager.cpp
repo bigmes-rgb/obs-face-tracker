@@ -418,7 +418,7 @@ inline void face_tracker_manager::stage_to_detector()
 			det_tex_t = presenter_det_time;
 			if (auto *d = dynamic_cast<face_detector_person *>(detect)) {
 				d->set_time(presenter_det_time);
-				d->set_recorder(&rec);
+				d->set_recorder(&rec, &live);
 				// body pose of the presenter, where they are expected in this picture
 				float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
 				const bool have = presenter.predict(presenter_det_time, hx0, hy0, hx1, hy1);

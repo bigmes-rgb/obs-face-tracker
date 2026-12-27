@@ -33,6 +33,11 @@ public:
 	// Call now and then: stops by itself when the time is up.
 	void poll(double now);
 
+	// Shrinks by a whole number to about "want" wide (plain averaging: cheap and clean) and packs it as a JPEG.
+	static bool small_jpeg(const unsigned char *rgb, int w, int h, int stride, int want, int quality,
+			       std::vector<unsigned char> &small, std::vector<unsigned char> &jpg, int &ow, int &oh);
+	static void make_dir(const std::string &dir);
+
 	static const char *tick_columns();
 	static const char *det_columns();
 

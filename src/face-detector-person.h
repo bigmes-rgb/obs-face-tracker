@@ -22,7 +22,7 @@ public:
 	void set_pose(const char *param_file, const char *bin_file, bool on, float x0, float y0, float x1, float y1);
 	int last_pose_ms();
 	// While a recording runs, every analysed picture and its detections go to the recorder.
-	void set_recorder(flight_recorder *r);
+	void set_recorder(flight_recorder *r, class live_pictures *l = nullptr);
 	void set_time(double t); // when the picture handed over with set_texture was taken, in seconds
 	// How fast the background slid across the picture between the last two analysed pictures (px/s). This is the
 	// camera's own movement. False when it could not be measured.

@@ -109,8 +109,9 @@ struct host
 	std::mutex m;
 	std::condition_variable cv;
 	bool stop = false;
-	std::string head;        // the head's address
-	std::string head_report; // a report is wanted, and why ("" no)
+	std::atomic<bool> service{false}; // OBS is live and the logs are being sent
+	std::string head;                 // the head's address
+	std::string head_report;          // a report is wanted, and why ("" no)
 };
 host *h = nullptr;
 
@@ -165,6 +166,7 @@ void run()
 			write_head_report(addr, why);
 			last_report = now;
 		}
+		h->service = h->e->get().on && (obs_frontend_streaming_active() || obs_frontend_recording_active());
 		const double wait = h->e->step(now);
 		lk.lock();
 		h->cv.wait_for(lk, std::chrono::duration<double>(wait),
@@ -199,6 +201,11 @@ void on_frontend(enum obs_frontend_event ev, void *)
 }
 
 } // namespace
+
+bool host_service()
+{
+	return h && h->service;
+}
 
 view host_view()
 {

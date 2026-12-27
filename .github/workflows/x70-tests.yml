@@ -236,3 +236,26 @@ jobs:
           else
             echo "this head firmware does not show the tracker's status yet: nothing to compare"
           fi
+
+  # The network code of the second line to the head differs on Windows (it finds the head in Windows' own table of
+  # connections): run there too, against the pretend head on the head's ports.
+  windows_line:
+    name: The second line to the head, on Windows
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Against the pretend head
+        shell: bash
+        run: |
+          set -e
+          g++ --version | head -1
+          g++ -O2 -std=c++17 -Wall -Itests/win-stub tests/test-x70-fast-line-win.cpp src/x70-fast-line.cpp -o line-win.exe -static -lws2_32 -liphlpapi
+          python tests/pretend-head.py --port 5678 --udp-port 52381 --log head-win.log > head-win.txt 2>&1 & HP=$!
+          sleep 2
+          rc=0; ./line-win.exe 10 || rc=$?
+          kill $HP || true
+          tail -3 head-win.txt head-win.log || true
+          exit $rc

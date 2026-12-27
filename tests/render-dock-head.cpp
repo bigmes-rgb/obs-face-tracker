@@ -135,6 +135,9 @@ int main(int argc, char **argv)
 		add("16-update-problem", step::problem, "Check for updates", "no internet");
 		add("17-update-done-setup", step::updated, "Check for updates");
 		states.back().setup_open = true;
+		add("18-plugin-armed", step::updated, "Check for updates");
+		states.back().up.own = x70update::part::armed;
+		states.back().up.own_target = 192;
 	}
 	for (auto &st : states) {
 		QWidget dock;
@@ -171,7 +174,8 @@ int main(int argc, char **argv)
 		if (st.up.tracking) {
 			const auto w = x70update::say_it(st.up);
 			tools->set_update_line(QString::fromUtf8(w.line.c_str()), w.level, "",
-					       QString::fromUtf8(w.plugin.c_str()));
+					       QString::fromUtf8(w.plugin.c_str()), w.plugin_level,
+					       QString::fromUtf8(w.plugin_button.c_str()));
 		} else {
 			tools->updateLabel->set_full(st.bottom);
 		}

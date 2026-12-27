@@ -193,7 +193,7 @@ int main(int argc, char **argv)
 		      "the status line: both builds", line);
 		check(has(line, "camera link, dock and detector are still build 100"),
 		      "the status line: what is still the plugin's build", "");
-		check_words("Tracking 102", 0, "Dock and detector: 100, 102 needs the installer");
+		check_words("Tracking 102", 0, "Plugin 100, newer: 102");
 		x70brain::clean_exit();
 		check(!exists(d + "/running-102"), "OBS closes cleanly: running-102 is gone", "");
 	});
@@ -224,7 +224,7 @@ int main(int argc, char **argv)
 		check(x70update::available() == 102 && !x70update::available_not_closed_cleanly(),
 		      "build 102 is offered (the button: Update tracking)", std::to_string(x70update::available()));
 		check(!exists(d + "/" + lib_name(102)), "nothing was downloaded", "");
-		check_words("Tracking 102 is ready", 2, "Dock and detector: 100");
+		check_words("Tracking 102 is ready", 2, "Plugin 100, newer: 102");
 		const std::string line = x70update::status_line();
 		check(has(line, "tracking build 102 is available") &&
 			      has(line, "not switched to while OBS is streaming"),
@@ -268,7 +268,7 @@ int main(int argc, char **argv)
 			 wait_done();
 			 check(x70brain::current()->build == 102, "Update tracking: build 102 is in use",
 			       x70brain::current()->name);
-			 check_words("\xe2\x9c\x93 Updated to 102 at ", 1, "Dock and detector: 100");
+			 check_words("\xe2\x9c\x93 Updated to 102 at ", 1, "Plugin 100, newer: 102");
 			 check(x70update::available() == 0, "nothing more is offered",
 			       std::to_string(x70update::available()));
 			 const std::string line = x70update::status_line();
@@ -301,7 +301,7 @@ int main(int argc, char **argv)
 		wait_done();
 		check(has(x70update::status_line(), "up to date (build 102)"), "a second check: up to date",
 		      x70update::status_line());
-		check_words("\xe2\x9c\x93 Up to date: tracking 102", 1, "Dock and detector: 100");
+		check_words("\xe2\x9c\x93 Up to date: tracking 102", 1, "Plugin 100, newer: 102");
 	});
 
 	run_case("A download that does not match its checksum", []() {
@@ -315,7 +315,60 @@ int main(int argc, char **argv)
 		      "nothing is left in the folder", "");
 		check(has(x70update::status_line(), "did not match its checksum"), "the status line says so",
 		      x70update::status_line());
-		check_words("Not updated: ", 3, "Dock and detector: 100");
+		check_words("Not updated: ", 3, "Plugin 100, newer: 102");
+	});
+
+	// the plugin's own part: fetched, checked, and run once OBS closes (a stand-in installer notes how it was started)
+	const auto plugin_release = [](const std::string &digest) {
+		const std::string base = "https://github.com/" X70_UPDATE_REPO "/releases/download/x70-103/";
+		write_file(work + "/release.json",
+			   "{\"tag_name\": \"x70-103\", \"assets\": [{\"name\": \"FaceTracker-X70-for-OBS-33.exe\", "
+			   "\"browser_download_url\": \"" +
+				   base + "FaceTracker-X70-for-OBS-33.exe\", \"digest\": \"" + digest + "\"}]}\n");
+	};
+	const std::string setup = work + "/setup.sh";
+	write_file(setup, "#!/bin/sh\necho \"$*\" > \"$FAKE_DIR/setup.log\"\n");
+	setenv("FAKE_LIB", setup.c_str(), 1);
+	run_case("Install when OBS closes", [&]() {
+		const std::string d = brains("plugin-part");
+		plugin_release("sha256:" + sha256::of_file(setup));
+		x70update::plugin_button();
+		wait_done();
+		x70update::words w = x70update::current_words();
+		check(w.plugin == "\xe2\x9c\x93 Plugin 103 installs when you close OBS" && w.plugin_button == "Cancel",
+		      "fetched: it waits for OBS to close", w.plugin);
+		check(!exists(work + "/setup.log"), "nothing runs while OBS runs", "");
+		chmod((d + "/plugin-installer.exe").c_str(), 0755);
+		x70update::shutdown();
+		x70update::run_installer();
+		const std::string how = read_file(work + "/setup.log");
+		check(how == "/SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=" + std::to_string((long)getpid()) + "\n",
+		      "OBS closes: it runs, and waits for this OBS to be gone", how);
+	});
+	run_case("Install when OBS closes, then Cancel", [&]() {
+		unlink((work + "/setup.log").c_str());
+		brains("plugin-cancel");
+		x70update::plugin_button();
+		wait_done();
+		x70update::plugin_button();
+		x70update::run_installer();
+		check(!exists(work + "/setup.log"), "OBS closes: nothing runs", "");
+		check(x70update::current_words().plugin_button != "Cancel", "and it is offered again", "");
+	});
+	run_case("The plugin's installer damaged, and changed after it was fetched", [&]() {
+		const std::string d = brains("plugin-bad");
+		plugin_release("sha256:" + std::string(64, '0'));
+		x70update::plugin_button();
+		wait_done();
+		check(x70update::current_words().plugin_level == 3 && !exists(d + "/plugin-installer.exe"),
+		      "a wrong checksum: not used, and it says so", x70update::current_words().plugin);
+		plugin_release("sha256:" + sha256::of_file(setup));
+		x70update::plugin_button();
+		wait_done();
+		write_file(d + "/plugin-installer.exe", "#!/bin/sh\necho changed > \"$FAKE_DIR/setup.log\"\n");
+		chmod((d + "/plugin-installer.exe").c_str(), 0755);
+		x70update::run_installer();
+		check(!exists(work + "/setup.log"), "changed since: OBS closes, nothing runs", "");
 	});
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);

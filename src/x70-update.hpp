@@ -34,6 +34,12 @@ words current_words();
 // The long line, for tooltips and the log: the plugin's own build and the tracking build in use, then what the
 // last check found ("Plugin build 100 · tracking build 102 (downloaded): ...").
 std::string status_line();
+// The plugin's own part: fetch the newest installer now, check it, and run it by itself when OBS closes (Windows asks
+// for permission then). Pressed again while it waits: do not run it.
+void plugin_button();
+// OBS is closing, after everything else: start the installer that waits, if any. It waits for OBS to be gone
+// (installer/installer-Windows.iss.in, /WAITPID).
+void run_installer();
 // The plugin is unloading: wait for a running check.
 void shutdown();
 

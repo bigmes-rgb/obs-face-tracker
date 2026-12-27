@@ -18,6 +18,7 @@ struct x70_head_hooks
 	std::function<std::string()> address;         // the head's address from the selected filter ("" none)
 	std::function<void()> open_tracking_settings; // the Face Tracker filter's own window
 	std::function<x70update::words()> tracking;   // how the tracking's last update went, the plugin's own part
+	std::function<void()> plugin_update;          // its button: install when OBS closes, or not after all
 	std::function<std::string()> tracking_line;   // the long story of both, for the tooltip
 	std::function<void()> update_tracking;        // fetch the newest tracking core now
 	std::function<bool()> tracking_busy;          // ... while it runs

@@ -161,6 +161,7 @@ static x70_head_hooks window_hooks()
 		if (parent)
 			obs_frontend_open_source_filters(parent);
 	};
+	h.plugin_update = []() { x70update::plugin_button(); };
 	h.tracking = []() { return x70update::current_words(); };
 	h.tracking_line = []() { return x70update::status_line(); };
 	// "Update tracking now" (the window asks first while OBS is live): a person asked for this switch
@@ -583,6 +584,10 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	mainLayout->addWidget(tools);
 	updateButton->setText(obs_module_text("Check for updates"));
 	connect(updateButton, &QPushButton::clicked, this, [this]() { updateAll(); });
+	connect(tools->pluginButton, &QPushButton::clicked, this, [this]() {
+		x70update::plugin_button();
+		updateStatus();
+	});
 	connect(notrackButton,
 #if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
 		&QCheckBox::stateChanged,
@@ -1007,7 +1012,8 @@ void FTDock::updateHead(const std::string &address, int reversed)
 			line = QString("Head %1 is ready").arg(s.lat) + "  \xc2\xb7  " + line, level = 2;
 	}
 	tools->set_update_line(line, level, wrapped_tip(QString::fromUtf8(x70update::status_line().c_str())),
-			       QString::fromUtf8(uw.plugin.c_str()));
+			       QString::fromUtf8(uw.plugin.c_str()), uw.plugin_level,
+			       QString::fromUtf8(uw.plugin_button.c_str()));
 	// pressed while OBS is live and a newer tracking was found: ask now, not after a second press
 	if (head->ask_when_ready && !x70update::busy()) {
 		head->ask_when_ready = false;

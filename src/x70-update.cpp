@@ -11,6 +11,12 @@
 #include <obs-module.h>
 #include <util/pipe.h>
 #include <util/platform.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <unistd.h>
+#endif
 #include "sha256.hpp"
 #include "x70-brain-host.hpp"
 
@@ -27,6 +33,8 @@ std::thread worker;
 std::atomic<bool> running{false};
 std::atomic<int> newer{0}; // available()
 facts state;               // for the dock's words (x70-update-words.hpp); under mtx
+std::string installer;     // the plugin's installer that runs when OBS closes, "" none; under mtx
+std::string installer_sum; // its checksum, looked at again before it runs; under mtx
 
 void now_at(step at, int target = 0, const char *problem = "")
 {
@@ -108,6 +116,83 @@ std::vector<std::string> with_stall_limits(std::vector<std::string> args)
 {
 	args.insert(args.begin(), stall_limits.begin(), stall_limits.end());
 	return args;
+}
+
+const char *installer_name = "FaceTracker-X70-for-OBS-33.exe";
+
+void own_at(part p, int target)
+{
+	std::lock_guard<std::mutex> lk(mtx);
+	state.own = p;
+	state.own_target = target;
+}
+
+// The newest release's installer, fetched and checked as the tracking is.
+void fetch_installer()
+{
+	const auto fail = [](const char *why) {
+		own_at(part::problem, 0);
+		blog(LOG_WARNING, "[face-tracker] plugin installer: %s", why);
+	};
+	own_at(part::loading, x70brain::current()->build);
+	std::string json;
+	if (!curl(with_stall_limits({"-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H",
+				     "User-Agent: obs-face-tracker-x70",
+				     "https://api.github.com/repos/" X70_UPDATE_REPO "/releases/latest"}),
+		  json))
+		return fail("could not reach GitHub");
+	obs_data_t *d = obs_data_create_from_json(json.c_str());
+	if (!d)
+		return fail("GitHub's answer could not be read");
+	const std::string tag = obs_data_get_string(d, "tag_name");
+	const int build = tag.rfind("x70-", 0) == 0 ? atoi(tag.c_str() + 4) : 0;
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		state.latest = build;
+	}
+	std::string url, digest;
+	obs_data_array_t *assets = obs_data_get_array(d, "assets");
+	const size_t n = assets ? obs_data_array_count(assets) : 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *a = obs_data_array_item(assets, i);
+		if (std::string(obs_data_get_string(a, "name")) == installer_name) {
+			url = obs_data_get_string(a, "browser_download_url");
+			digest = obs_data_get_string(a, "digest");
+		}
+		obs_data_release(a);
+	}
+	obs_data_array_release(assets);
+	obs_data_release(d);
+	if (build <= x70brain::builtin()->build)
+		return own_at(part::none, 0); // nothing newer
+	if (!url_ok(url) || digest.rfind("sha256:", 0) != 0)
+		return fail("no installer with a checksum in the newest release");
+	own_at(part::loading, build);
+	const std::string dir = x70brain::library_dir();
+	os_mkdirs(dir.c_str());
+	const std::string path = dir + "/plugin-installer.exe", part_path = path + ".part";
+	std::string ignored;
+	if (!curl(with_stall_limits({"-fsSL", "--max-time", "900", "-o", part_path, url}), ignored)) {
+		os_unlink(part_path.c_str());
+		return fail("the download failed");
+	}
+	if (sha256::of_file(part_path) != digest.substr(7)) {
+		os_unlink(part_path.c_str());
+		return fail("the download did not match its checksum; not used");
+	}
+	if (os_file_exists(path.c_str()))
+		os_unlink(path.c_str());
+	if (os_rename(part_path.c_str(), path.c_str()) != 0) {
+		os_unlink(part_path.c_str());
+		return fail("it could not be stored");
+	}
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		installer = path;
+		installer_sum = digest.substr(7);
+	}
+	own_at(part::armed, build);
+	blog(LOG_INFO, "[face-tracker] plugin installer: build %d is here and runs when OBS closes", build);
 }
 
 void run(what w)
@@ -262,6 +347,76 @@ void start(what w)
 	});
 }
 
+void plugin_button()
+{
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		if (!installer.empty()) { // it waits: not after all
+			installer.clear();
+			state.own = part::none;
+			blog(LOG_INFO, "[face-tracker] plugin installer: cancelled");
+			return;
+		}
+	}
+	bool expected = false;
+	if (!running.compare_exchange_strong(expected, true))
+		return;
+	if (worker.joinable())
+		worker.join();
+	worker = std::thread([]() {
+		fetch_installer();
+		running = false;
+	});
+}
+
+void run_installer()
+{
+	std::string path, sum;
+	{
+		std::lock_guard<std::mutex> lk(mtx);
+		path.swap(installer);
+		sum = installer_sum;
+	}
+	if (path.empty())
+		return;
+	if (sha256::of_file(path) != sum) {
+		blog(LOG_WARNING, "[face-tracker] plugin installer: changed since it was fetched; not used");
+		return;
+	}
+#ifdef _WIN32
+	char args[96];
+	// a window with its progress, no questions; it waits for this OBS to be gone first
+	snprintf(args, sizeof args, "/SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=%lu", GetCurrentProcessId());
+	for (char &c : path)
+		if (c == '/')
+			c = '\\';
+	wchar_t *wpath = nullptr;
+	os_utf8_to_wcs_ptr(path.c_str(), 0, &wpath);
+	wchar_t wargs[96];
+	size_t i = 0;
+	for (; args[i]; i++)
+		wargs[i] = (wchar_t)args[i];
+	wargs[i] = 0;
+	SHELLEXECUTEINFOW e = {};
+	e.cbSize = sizeof e;
+	e.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+	e.lpVerb = L"runas"; // Windows asks for permission: the plugin's folder belongs to all users
+	e.lpFile = wpath;
+	e.lpParameters = wargs;
+	e.nShow = SW_SHOWNORMAL;
+	const bool ok = wpath && ShellExecuteExW(&e);
+	blog(ok ? LOG_INFO : LOG_WARNING, "[face-tracker] plugin installer: %s",
+	     ok ? "started, OBS is closing" : "not started (permission not given?); the plugin stays as it is");
+	bfree(wpath);
+#else
+	// (tests: a stand-in installer that notes how it was started)
+	const std::string cmd = "'" + path + "' /SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=" +
+				std::to_string((long)getpid());
+	if (system(cmd.c_str()) != 0)
+		blog(LOG_WARNING, "[face-tracker] plugin installer: not started");
+#endif
+}
+
 bool busy()
 {
 	return running;
@@ -324,6 +479,11 @@ void shutdown()
 extern "C" void x70_update_shutdown(void)
 {
 	x70update::shutdown();
+}
+
+extern "C" void x70_update_run_installer(void)
+{
+	x70update::run_installer();
 }
 
 // The plugin's own build (the release's x70-<build>), for the OBS log at start.

@@ -196,6 +196,24 @@ jobs:
       - name: Package plugin
         run: ci/windows/package-windows.cmd ${{ matrix.obs }} ${{ matrix.arch }}
 
+      # "Install when OBS closes" (src/x70-update.cpp): the installer waits for the process it is told about, then
+      # installs without a question.
+      - name: The installer waits for OBS to close
+        timeout-minutes: 3
+        run: |
+          $setup = (Get-ChildItem package/*Installer.exe | Select-Object -First 1).FullName
+          $dll = "$env:ProgramData\obs-studio\plugins\obs-face-tracker\bin\64bit\obs-face-tracker.dll"
+          if (Test-Path $dll) { throw "already installed" }
+          $obs = Start-Process ping -ArgumentList '-n 13 127.0.0.1' -PassThru -WindowStyle Hidden
+          $s = Start-Process $setup -ArgumentList "/SILENT /SUPPRESSMSGBOXES /NORESTART /WAITPID=$($obs.Id)" -PassThru
+          Start-Sleep 7
+          if (Test-Path $dll) { throw "it did not wait" }
+          if ($obs.HasExited) { throw "the pretend OBS ended too early for this test" }
+          if (-not $s.WaitForExit(90000)) { throw "it did not finish" }
+          Get-ChildItem "$env:ProgramData\obs-studio\plugins" -Recurse -Filter *.dll | Select-Object FullName, Length
+          if (-not (Test-Path $dll)) { throw "not installed" }
+          Remove-Item "$env:ProgramData\obs-studio\plugins\obs-face-tracker" -Recurse -Force
+
       # The tracking core on its own, for "Update tracking now" (src/x70-brain.hpp): a running plugin downloads it.
       - name: Add the tracking core
         shell: bash

@@ -62,7 +62,7 @@ public:
 	QPushButton *enable, *props;
 	QCheckBox *notrack;
 	X70ElidedLabel *updateLabel, *pluginLabel;
-	QPushButton *updateButton;
+	QPushButton *updateButton, *pluginButton;
 
 	explicit X70DockTools(QWidget *parent = nullptr) : QWidget(parent)
 	{
@@ -143,11 +143,21 @@ public:
 		f->addWidget(updateButton, 0);
 		v->addWidget(footer);
 		// the plugin's own part, on a line of its own (never in front of the tracking's result), under Setup
-		pluginLabel = new X70ElidedLabel(this);
+		pluginRow = new QWidget(this);
+		auto *pr = new QHBoxLayout(pluginRow);
+		pr->setContentsMargins(2, 0, 0, 0);
+		pr->setSpacing(8);
+		pluginLabel = new X70ElidedLabel(pluginRow);
 		pluginLabel->setStyleSheet("color:#8e98a7");
-		pluginLabel->setContentsMargins(2, 0, 0, 0);
 		small(pluginLabel, 0.88);
-		v->addWidget(pluginLabel);
+		pluginButton = small(new QPushButton(pluginRow));
+		pluginButton->setToolTip(wrapped_tip(
+			"The dock, the camera link and the detector can only be replaced while OBS is closed. This "
+			"fetches their installer now and runs it by itself when you close OBS; Windows asks for "
+			"permission once. The tracking itself updates while OBS runs, with the button above."));
+		pr->addWidget(pluginLabel, 1);
+		pr->addWidget(pluginButton, 0);
+		v->addWidget(pluginRow);
 
 		layout_now();
 	}
@@ -170,7 +180,8 @@ public:
 	}
 	// the update line: the result, in the colour of the answer (0 quiet, 1 good, 2 wait or something to do, 3 did not
 	// work), all of it in the tooltip; and the plugin's own part ("" none)
-	void set_update_line(const QString &line, int level, const QString &tip, const QString &plugin)
+	void set_update_line(const QString &line, int level, const QString &tip, const QString &plugin,
+			     int plugin_level = 0, const QString &plugin_button = QString())
 	{
 		static const char *colour[] = {"#8e98a7", "#8fd19e", "#e6c27a", "#f19a92"};
 		const QString st = QString("color:%1").arg(colour[level < 0 || level > 3 ? 0 : level]);
@@ -179,9 +190,17 @@ public:
 		updateLabel->set_full(line);
 		if (updateLabel->toolTip() != tip)
 			updateLabel->setToolTip(tip);
+		const QString ps =
+			QString("color:%1").arg(colour[plugin_level < 0 || plugin_level > 3 ? 0 : plugin_level]);
+		if (pluginLabel->styleSheet() != ps)
+			pluginLabel->setStyleSheet(ps);
 		pluginLabel->set_full(plugin);
+		if (pluginButton->text() != plugin_button)
+			pluginButton->setText(plugin_button);
+		pluginButton->setVisible(!plugin_button.isEmpty());
 		has_plugin_ = !plugin.isEmpty();
-		pluginLabel->setVisible(x70_ && has_plugin_ && setup_open());
+		plugin_news_ = plugin_level != 0;
+		pluginRow->setVisible(x70_ && has_plugin_ && (plugin_news_ || setup_open()));
 	}
 	// the update button in its accent (a newer build ready, or an update running), or plain
 	void set_update_accent(bool on)
@@ -226,9 +245,9 @@ public:
 	}
 
 private:
-	QWidget *toolsRow, *panel, *footer;
+	QWidget *toolsRow, *panel, *footer, *pluginRow;
 	QLabel *answer;
-	bool open_ = false, x70_ = false, news_ = false, has_plugin_ = false;
+	bool open_ = false, x70_ = false, news_ = false, has_plugin_ = false, plugin_news_ = false;
 
 	template<class W> static W *small(W *w, double k = 0.92)
 	{
@@ -247,6 +266,6 @@ private:
 		setup->setText(QString::fromUtf8(open ? "Setup \xe2\x96\xb4" : "Setup \xe2\x96\xbe")); // up / down
 		panel->setVisible(open);
 		footer->setVisible(x70_ && (news_ || open));
-		pluginLabel->setVisible(x70_ && has_plugin_ && open);
+		pluginRow->setVisible(x70_ && has_plugin_ && (plugin_news_ || open));
 	}
 };

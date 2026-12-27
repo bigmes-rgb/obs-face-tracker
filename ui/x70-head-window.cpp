@@ -619,6 +619,8 @@ private:
 	QProgressBar *up_bar;
 	QPushButton *up_close;
 	QLabel *core_line, *core_plugin;
+	QPushButton *core_plugin_button;
+	QWidget *core_plugin_row;
 	QPushButton *core_update;
 
 	// system
@@ -2570,11 +2572,20 @@ QWidget *HeadWindow::build_software()
 					"Tracking pauses for a moment and picks the presenter up again. While OBS "
 					"streams or records, it asks first.");
 		c->body->addWidget(core_line);
-		c->body->addWidget(core_plugin);
 		auto *inst = button("Plugin installer on GitHub", c, "link");
 		inst->setToolTip("For a newer plugin build (the camera link, the detector, the dock, this window): "
 				 "close OBS, run the installer, open OBS.");
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
+		core_plugin_button = button("", c);
+		core_plugin_button->setToolTip("The dock, the camera link and the detector can only be replaced while OBS is "
+					       "closed. This fetches their installer now and runs it by itself when you "
+					       "close OBS; Windows asks for permission once.");
+		QObject::connect(core_plugin_button, &QPushButton::clicked, [this]() {
+			if (hooks.plugin_update)
+				hooks.plugin_update();
+		});
+		core_plugin_row = hbox(c, {core_plugin, nullptr, core_plugin_button});
+		c->body->addWidget(core_plugin_row);
 		QObject::connect(core_update, &QPushButton::clicked, [this]() {
 			if (!hooks.update_tracking)
 				return;
@@ -2680,7 +2691,12 @@ void HeadWindow::refresh_software()
 	core_line->setText(cw.line.empty() ? "The tracking build in use shows here." : qs(cw.line));
 	core_line->setToolTip(hooks.tracking_line ? wrapped_tip(qs(hooks.tracking_line())) : QString());
 	core_plugin->setText(qs(cw.plugin));
-	core_plugin->setVisible(!cw.plugin.empty());
+	const QString plugin_style = core_colour[cw.plugin_level < 0 || cw.plugin_level > 3 ? 0 : cw.plugin_level];
+	if (core_plugin->styleSheet() != plugin_style)
+		core_plugin->setStyleSheet(plugin_style);
+	core_plugin_button->setText(qs(cw.plugin_button));
+	core_plugin_button->setVisible(!cw.plugin_button.empty());
+	core_plugin_row->setVisible(!cw.plugin.empty());
 	const bool busy = hooks.tracking_busy && hooks.tracking_busy();
 	core_update->setEnabled(!busy && hooks.update_tracking);
 	core_update->setText(cw.loading ? "Updating..." : busy ? "Checking..." : "Update tracking now");

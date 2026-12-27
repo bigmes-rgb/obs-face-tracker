@@ -23,6 +23,7 @@ ap.add_argument('--outage', default='',
 ap.add_argument('--refuse', default='',
                 help='S:D - from S seconds after the first connection, take no new connection for D seconds (the '
                      'head busy with the one it has, or Wi-Fi too slow to connect); the connection it has stays open')
+ap.add_argument('--udp-port', type=int, default=0, help='also answer VISCA over IP (UDP) here, as the head does on 52381')
 args = ap.parse_args()
 outage = [float(v) for v in args.outage.split(':')] if args.outage else None
 refuse = [float(v) for v in args.refuse.split(':')] if args.refuse else None
@@ -169,6 +170,17 @@ def listen():
     s.bind(('127.0.0.1', args.port)); s.listen(2); s.settimeout(0.1)
     return s
 srv = listen()
+def udp():  # an 8-byte header (type, length, the sender's number) and the message; one datagram back per answer
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(('127.0.0.1', args.udp_port))
+    while True:
+        pk, who = u.recvfrom(64)
+        if len(pk) < 9 or len(pk) > 40 or in_outage(): continue
+        r = handle(pk[8:])
+        time.sleep(random.uniform(dlo, dhi) / 1000.0)
+        while r:
+            i = r.index(0xFF); one = r[:i + 1]; r = r[i + 1:]
+            u.sendto(bytes([0x01, 0x11, 0, len(one)]) + pk[4:8] + one, who)
+if args.udp_port: threading.Thread(target=udp, daemon=True).start()
 print('pretend head on port %d (%s)' % (args.port, 'legacy' if args.legacy else 'protocol 2'), flush=True)
 def status():
     while True:

@@ -92,6 +92,7 @@ set(PLUGIN_SOURCES
 	src/x70-calibration.cpp
 	src/x70-status.cpp
 	src/x70-v2.cpp
+	src/x70-fast-line.cpp
 	src/x70-telemetry.cpp
 	src/x70-brain-core.cpp
 	src/x70-brain-host.cpp
@@ -144,7 +145,7 @@ add_library(${PROJECT_NAME} MODULE ${PLUGIN_SOURCES})
 
 # the X70 Head window and the shake test talk to the head's web interface (x70-head-link.cpp)
 if (OS_WINDOWS)
-	set(plugin_additional_libs ${plugin_additional_libs} ws2_32)
+	set(plugin_additional_libs ${plugin_additional_libs} ws2_32 iphlpapi)
 endif()
 
 if (WITH_DOCK)
@@ -238,6 +239,7 @@ add_library(x70-brain MODULE
 	src/x70-calibration.cpp
 	src/x70-status.cpp
 	src/x70-v2.cpp
+	src/x70-fast-line.cpp
 	src/x70-telemetry.cpp
 )
 target_compile_definitions(x70-brain PRIVATE X70_BRAIN_LIBRARY)
@@ -246,7 +248,7 @@ target_link_libraries(x70-brain Threads::Threads OBS::libobs)
 # only the entry point is visible, so its own code is always the code it runs
 set_target_properties(x70-brain PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 if(OS_WINDOWS)
-	target_link_libraries(x70-brain OBS::w32-pthreads)
+	target_link_libraries(x70-brain OBS::w32-pthreads ws2_32 iphlpapi)
 endif()
 if(OS_MACOS)
 	set_target_properties(x70-brain PROPERTIES SUFFIX ".dylib")

@@ -6,15 +6,22 @@
   python3 tools/detect_bench.py run --set dev --against before
   python3 tools/detect_bench.py run --set held --against before_held   # held-back clips: final checks only
   python3 tools/detect_bench.py faults --set dev              # the worst moments, with times in the video
+  python3 tools/detect_bench.py loop --set dev                # the closed loop: detection turns a simulated camera
 
 It runs the plugin's own detector, pose, presenter tracker and follower (tools/detect_bench.cpp) over the clips and
 compares them with a reference made offline by much larger models (tools/detect_reference.py says how, and how good).
+
+loop: the plugin's own detection and camera control turn a simulated X70 head over the still, wide recordings, and the
+pictures are what that camera would have seen (tools/closed_loop.hpp). Scored by what the viewer sees, next to the same
+camera control given the reference's body in place of the detection ("perfect eyes"): the difference is what detection
+costs. About a minute and a half for the 6 development clips.
 
 Set up once (the video is not in the repository):
   BENCH_DIR   a folder with a.mp4 and b.mp4 (the recordings of 28 and 29 Nov 2026, 640x360, 30 pictures a second), and
               room for the reference and the results
   NCNN_DIR    where ncnn 20250503 is installed (built with the options of cmake/ncnn.cmake; add -DNCNN_AVX512=OFF to
               time it as the church PC would run it, which has AVX2 only)
+  loop also needs the OBS headers (Debian and Ubuntu: libobs-dev; elsewhere OBS_INCLUDE)
 Python: numpy.
 """
 import argparse
@@ -24,6 +31,8 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -87,12 +96,28 @@ def clip_names(which):
 
 # ---- build and run --------------------------------------------------------------------------------------------------
 SRC = ['tools/detect_bench.cpp', 'src/presenter-tracker.cpp', 'src/body-follower.cpp']
+# the closed loop also has the plugin's camera control, with the stand-ins for OBS of its own test
+LOOP_SRC = ['src/x70-v2.cpp', 'src/x70-telemetry.cpp', 'src/x70-stage-estimator.cpp', 'src/x70-framing-law.cpp',
+            'src/x70-calibration.cpp', 'src/x70-status.cpp', 'src/ptz-backend.cpp', 'tests/obs-stubs-v2.cpp']
 
 
-def build():
+def build(loop=False):
     """One program per version of the code: kept while the code does not change, and runs may overlap."""
-    m = hashlib.sha256()
-    for f in SRC + sorted(os.path.relpath(h, ROOT) for h in glob.glob(os.path.join(ROOT, 'src', '*.hpp'))):
+    m = hashlib.sha256(b'loop' if loop else b'')
+    src, inc = SRC + (LOOP_SRC if loop else []), []
+    if loop:
+        obs = os.environ.get('OBS_INCLUDE', '/usr/include/obs')  # Debian and Ubuntu: package libobs-dev
+        stub = os.path.join(BENCH, 'build', 'stub')
+        os.makedirs(stub, exist_ok=True)
+        with open(os.path.join(stub, 'obsconfig.h'), 'w') as f:
+            f.write('#pragma once\n' + ''.join('#define OBS_%s ""\n' % n for n in (
+                'DATA_PATH', 'PLUGIN_PATH', 'PLUGIN_DESTINATION')) + '#define OBS_RELEASE_CANDIDATE 0\n#define OBS_BETA 0\n')
+        with open(os.path.join(ROOT, 'src', 'plugin-macros.h.in')) as g:
+            text = re.sub(r'^#cmakedefine (\w+).*', r'#define \1 1', g.read(), flags=re.M)
+        with open(os.path.join(stub, 'plugin-macros.generated.h'), 'w') as f:
+            f.write(text)
+        inc = ['-DWITH_LOOP', '-I' + stub, '-I' + obs]
+    for f in src + (['tools/closed_loop.hpp'] if loop else []) + sorted(os.path.relpath(h, ROOT) for h in glob.glob(os.path.join(ROOT, 'src', '*.hpp'))):
         with open(os.path.join(ROOT, f), 'rb') as h:
             m.update(h.read())
     out = os.path.join(BENCH, 'build', 'detect_bench-' + m.hexdigest()[:12])
@@ -103,10 +128,10 @@ def build():
     if not lib:
         sys.exit('ncnn not found in %s (NCNN_DIR)' % NCNN)
     objs, jobs = [], []
-    for s in SRC:
+    for s in src:
         o = '%s.%d.%s.o' % (out, os.getpid(), os.path.basename(s))
         objs.append(o)
-        jobs.append(subprocess.Popen(['g++', '-O2', '-std=c++17', '-c', '-Isrc', '-Idlib',
+        jobs.append(subprocess.Popen(['g++', '-O2', '-std=c++17', '-c', '-Isrc', '-Idlib'] + inc + [
                                       '-I' + os.path.join(NCNN, 'include', 'ncnn'), s, '-o', o], cwd=ROOT))
     if any(j.wait() for j in jobs):
         sys.exit('build failed')
@@ -182,10 +207,10 @@ def run(names, opts, use_cache, jobs):
 
 
 def parse(txt):
-    r = {'T': [], 'M': [], 'L': [], 'F': [], 'E': [], 'C': None}
+    r = {'T': [], 'M': [], 'L': [], 'F': [], 'W': [], 'E': [], 'C': None}
     for line in txt.splitlines():
         k = line[:1]
-        if k in 'TMF' and line[1:2] == ' ':
+        if k in 'TMFW' and line[1:2] == ' ':
             r[k].append([float(v) for v in line[2:].split()])
         elif k == 'L':
             p = line[2:].split('|')
@@ -195,8 +220,8 @@ def parse(txt):
             r['E'].append(line[2:])
         elif k == 'C':
             r['C'] = [float(v) for v in line[2:].split()]
-    for k in 'TMF':
-        r[k] = np.array(r[k]) if r[k] else np.zeros((0, {'T': 14, 'M': 6, 'F': 7}[k]))
+    for k in 'TMFW':
+        r[k] = np.array(r[k]) if r[k] else np.zeros((0, {'T': 14, 'M': 6, 'F': 7, 'W': 9}[k]))
     return r
 
 
@@ -228,6 +253,20 @@ def make_virtual(name):
         px = wx[f] + WIN_W / 2
         py = wy[f] + 0.24 * win_h
     np.savetxt(out + '_win.txt', np.c_[wx, wy], fmt='%.3f')
+    cx, cy = through_window(name, wx, wy, out + '.csv')
+    with open(out + '_cam.csv', 'w') as f:
+        for j, c in enumerate(cam):
+            f.write('%d,%.3f,%.3f' % (j, cx[j], cy[j]))
+            f.write(',%.1f,%.1f\n' % ((float(c[3]) - wx[j]) * k, (float(c[4]) - wy[j]) * k) if len(c) > 3 else '\n')
+
+
+def through_window(name, wx, wy, out):
+    """The reference of the wide picture as seen in a window with its top left corner at wx, wy; returns how the
+    background moves from frame to frame there."""
+    src = os.path.join(BENCH, 'ref', name[:3])
+    d = np.genfromtxt(src + '.csv', delimiter=',', names=True)[:len(wx)]
+    cam = np.array([[float(v) for v in l.split(',')[1:3]] for l in open(src + '_cam.csv').read().split()])[:len(wx)]
+    k, n = W / WIN_W, len(wx)
     dx, dy = np.diff(wx, prepend=wx[0]), np.diff(wy, prepend=wy[0])
     sx, sy = (lambda v: (v - wx) * k), (lambda v: (v - wy) * k)
     x0, x1 = np.clip(sx(d['x0']), 0, W), np.clip(sx(d['x1']), 0, W)
@@ -236,24 +275,21 @@ def make_virtual(name):
     inside = (cx > 0) & (cx < W) & (fy > 0) & (fy < H)
     g = lambda v: '' if np.isnan(v) else '%.2f' % v
     v_cam = d['v_cam'] * k + np.gradient(np.convolve(np.pad(wx, 2, 'edge'), np.ones(5) / 5, 'valid')) * FPS / WIN_W
-    with open(out + '.csv', 'w') as f:
+    with open(out, 'w') as f:
         f.write('frame,core_x,face_y,x0,y0,x1,y1,there,gone,arms_up,v_cam,v_stage\n')
         for j in range(n):
             f.write(','.join([str(j)] + [g(v[j]) for v in (cx, fy, x0, y0, x1, y1)] + [
                 str(int(d['there'][j] > 0 and inside[j])), str(int(d['gone'][j])), str(int(d['arms_up'][j])),
                 '%.4f' % v_cam[j], g(d['v_stage'][j])]) + '\n')
-    with open(out + '_cam.csv', 'w') as f:
-        for j, c in enumerate(cam):
-            f.write('%d,%.3f,%.3f' % (j, (float(c[1]) - dx[j]) * k, (float(c[2]) - dy[j]) * k))
-            f.write(',%.1f,%.1f\n' % ((float(c[3]) - wx[j]) * k, (float(c[4]) - wy[j]) * k) if len(c) > 3 else '\n')
+    return (cam[:, 0] - dx) * k, (cam[:, 1] - dy) * k
 
 
 # ---- the reference --------------------------------------------------------------------------------------------------
 class Ref:
     """Per frame: core x, face y, shoulders y, the box, whether they are in the picture, and what they are doing."""
 
-    def __init__(self, name):
-        d = np.genfromtxt(os.path.join(BENCH, 'ref', name + '.csv'), delimiter=',', names=True)
+    def __init__(self, name, path=None):
+        d = np.genfromtxt(path or os.path.join(BENCH, 'ref', name + '.csv'), delimiter=',', names=True)
         self.n = len(d)
         self.core, self.face = d['core_x'], d['face_y']
         self.box = np.stack([d['x0'], d['y0'], d['x1'], d['y1']], 1)
@@ -288,8 +324,8 @@ def pct(e, q):
 # ---- scores ---------------------------------------------------------------------------------------------------------
 def measure(name, r, ref):
     """The raw errors of one clip; score() puts the clips together. Sideways errors are in % of the picture's width,
-    up and down in % of its height (360, the whole picture). A constant offset between the two models' idea of the
-    body's middle is not an error the camera sees, so each clip's median is taken out of sideways and face errors."""
+    up and down in % of its height (360, the whole picture). Each clip's constant offset is taken out of the sideways
+    errors and told on its own (bias): it puts the picture off for good, but does not move the camera."""
     o = {}
     # looks
     fr = np.array([l[0] for l in r['L']], int)
@@ -348,8 +384,10 @@ def measure(name, r, ref):
     bw = ref.box[f, 2] - ref.box[f, 0]
     off = (M[:, 2] < ref.box[f, 0] - 0.25 * bw) | (M[:, 2] > ref.box[f, 2] + 0.25 * bw)
     good = ~off
+    o['bias'] = float(np.median(ex[good])) if good.any() else np.nan
+    o['bias_y'] = float(np.median(ey[good])) if good.any() else np.nan
     if good.any():
-        ex -= np.median(ex[good])
+        ex -= o['bias']
     o['m_t'], o['m_x'], o['m_y'], o['m_off'] = M[:, 1], ex, ey, off
     o['m_f'], o['m_precise'] = f, M[:, 5] > 0
     o['m_walk'], o['m_cam'], o['m_arms'] = ref.walk[f], ref.cam_moves[f], ref.arms[f]
@@ -412,7 +450,9 @@ ROWS = [  # key, words, unit, better (-1 lower, +1 higher), the smallest change 
     ('look_core', 'look: sideways noise', '% width', -1, 0.05),
     ('look_core95', 'look: sideways error, 95 %', '% width', -1, 0.2),
     ('look_h', 'look: box height jumps over 15 %', '% of looks', -1, 0.5),
-    ('m_x_sd', 'camera gets: sideways noise', '% width', -1, 0.05),
+    ('bias', 'camera gets: beside their middle all along', '% width', -1, 0.3),
+    ('bias_y', '  ... above or below their face', '% height', -1, 0.3),
+    ('m_x_sd', 'sideways noise', '% width', -1, 0.05),
     ('m_stand95', '  standing, camera still, 95 %', '% width', -1, 0.1),
     ('m_walk95', '  walking, 95 %', '% width', -1, 0.2),
     ('m_cam95', '  camera turning, 95 %', '% width', -1, 0.2),
@@ -447,6 +487,8 @@ def score(ms):
     s['look_core95'] = pct(cat('look_core'), 95)
     s['look_h'] = 100 * np.mean(cat('look_h') > np.log(1.15))
     on = lambda o: ~o['m_off']
+    s['bias'] = np.nanmean([abs(o['bias']) for o in v])
+    s['bias_y'] = np.nanmean([abs(o['bias_y']) for o in v])
     s['m_x_sd'] = rsd(cat('m_x', on))
     s['m_stand95'] = pct(cat('m_x', lambda o: on(o) & ~o['m_walk'] & ~o['m_cam']), 95)
     s['m_walk95'] = pct(cat('m_x', lambda o: on(o) & o['m_walk']), 95)
@@ -526,9 +568,118 @@ def faults(ms, top):
               (clock(r[1], r[2]), r[1], r[2], r[3], r[4], '' if np.isnan(r[5]) else 'worst %+.1f %%' % r[5]))
 
 
+# ---- the closed loop -------------------------------------------------------------------------------------------------
+# The plugin's detection turns a simulated X70 head, which moves the window over the wide picture (tools/closed_loop.hpp).
+# Scored by what the viewer sees, against the same camera control given the reference's body instead (perfect eyes).
+LOOP_ROWS = [
+    ('x95', 'off the middle, 95 % of the time under', '% width', 0.3),
+    ('far', '  more than 20 % of the width off', '% of time', 0.3),
+    ('y95', 'face off its height, 95 % under', '% height', 0.5),
+    ('out', 'face out of the picture', '% of time', 0.1),
+    ('path95', 'picture off where perfect eyes put it, 95 %', '% width', 0.3),
+    ('still', 'camera pans while they stand', '% of that time', 1.0),
+    ('back', 'turns back within 2 s', 'a minute', 0.3),
+    ('tilts', 'tilt moves', 'a minute', 0.5),
+]
+
+
+def loop_clip(a):
+    exe, name, eyes, opts, tag = a
+    name = name[:3]
+    rec, start, dur, _ = recording(name)
+    out = os.path.join(BENCH, 'loop', '%s-%s-%s' % (tag, name, eyes))
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    with open(os.path.join(out, 'x70-learned.txt'), 'w') as f:
+        f.write('tilt_k 1.0 1 1\n')  # as after the first tilt moves of any service
+    ref = os.path.join(BENCH, 'ref', name)
+    args = [exe, str(W), str(H), os.path.join(ROOT, 'data'), ref + '_cam.csv', 'crop_h=%d' % CROP_H, 'win_w=%g' % WIN_W,
+            'loop=' + eyes, 'truth=' + ref + '.csv', 'session=' + out] + ['%s=%s' % kv for kv in opts.items()]
+    ff = subprocess.Popen(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(start), '-t', str(dur), '-i',
+                           os.path.join(BENCH, rec + '.mp4'), '-an', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                          stdout=subprocess.PIPE)
+    r = subprocess.run(args, stdin=ff.stdout, stdout=subprocess.PIPE, check=True)
+    ff.wait()
+    with open(os.path.join(out, 'out.txt'), 'wb') as f:
+        f.write(r.stdout)
+    return name, eyes, parse(r.stdout.decode()), out
+
+
+def loop_measure(name, r, perfect, out):
+    w, v = r['W'], perfect['W']
+    wide = Ref(name)
+    n = min(len(w), len(v), wide.n)
+    w, v = w[:n], v[:n]
+    win_h = WIN_W * H / W
+    o = {}
+    t = np.arange(n) / FPS
+    seen = wide.there[:n] & ~np.isnan(wide.core[:n]) & ~np.isnan(wide.face[:n]) & (t > 1.5)
+    wall_y = w[:, 2] > CROP_H - win_h - 0.5  # the banner stops the camera: that is not the plugin's doing
+    x = (wide.core[:n] - w[:, 1]) / WIN_W - 0.5
+    y = (wide.face[:n] - w[:, 2]) / win_h - 0.25
+    o['x'], o['y'] = 100 * x[seen], 100 * y[seen & ~wall_y]
+    o['out'] = ((np.abs(x) > 0.5) | (y < -0.25) | (y > 0.75))[seen]
+    o['path'] = 100 * ((w[:, 1] - v[:, 1]) / WIN_W)[seen]
+    vp = w[:, 5] / 13.0  # widths a second
+    calm = seen & ~wide.walk[:n]
+    o['still'] = (np.abs(vp) > 0.01)[calm]
+    s, last, back = np.sign(np.where(np.abs(vp) > 0.01, vp, 0)), (0, -9.0), 0
+    for i in np.nonzero(s)[0]:
+        if last[0] and s[i] != last[0] and t[i] - last[1] < 2.0:
+            back += 1
+        last = (s[i], t[i])
+    o['back'] = back
+    m = np.abs(w[:, 6]) > 0.1
+    o['tilts'] = int((m[1:] & ~m[:-1]).sum())
+    o['minutes'] = n / FPS / 60
+    return o
+
+
+def loop_score(v):
+    v = list(v)
+    cat = lambda k: np.concatenate([o[k] for o in v])
+    mins = sum(o['minutes'] for o in v)
+    return {k: float(x) for k, x in dict(
+        x95=pct(cat('x'), 95), far=100 * np.mean(np.abs(cat('x')) > 20), y95=pct(cat('y'), 95),
+        out=100 * cat('out').mean(), path95=pct(cat('path'), 95), still=100 * cat('still').mean(),
+        back=sum(o['back'] for o in v) / mins, tilts=sum(o['tilts'] for o in v) / mins).items()}
+
+
+def closed_loop(names, opts, jobs, save, against, by_clip):
+    unpack()
+    exe = build(loop=True)
+    names = sorted({n[:3] for n in names if n[:3] in VIRTUAL}, key=lambda n: -recording(n)[2])
+    tag = os.path.basename(exe)[-6:] + hashlib.sha256(repr(sorted(opts.items())).encode()).hexdigest()[:4]
+    todo = [(exe, n, e, opts, tag) for e in ('1', 'ref') for n in names]
+    with cf.ThreadPoolExecutor(jobs) as ex:
+        res = {(n, e): (r, out) for n, e, r, out in ex.map(loop_clip, todo)}
+    ms = {e: {n: loop_measure(n, res[n, e][0], res[n, 'ref'][0], res[n, e][1]) for n in names} for e in ('1', 'ref')}
+    s, best = loop_score(ms['1'].values()), loop_score(ms['ref'].values())
+    old = None
+    if against:
+        with open(os.path.join(BENCH, against + '.json')) as f:
+            old = json.load(f)
+    print('%-44s %8s  %-15s perfect eyes' % ('', 'plugin', ''))
+    for k, words, unit, least in LOOP_ROWS:
+        line = '%-44s %8.2f  %-15s %8.2f' % (words, s[k], unit, best[k])
+        if old:
+            d = s[k] - old[k]
+            line += '     before %8.2f  %s' % (old[k], '' if abs(d) < least else 'better' if d < 0 else 'WORSE')
+        print(line)
+    if by_clip:
+        for n in sorted(names):
+            for e in ('1', 'ref'):
+                q = loop_score([ms[e][n]])
+                print('%-4s %-8s' % (n, 'plugin' if e == '1' else 'perfect'), '  '.join('%s %6.2f' % (k, q[k]) for k in q),
+                      res[n, e][1])
+    if save:
+        with open(os.path.join(BENCH, save + '.json'), 'w') as f:
+            json.dump(s, f, indent=1)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('what', choices=['run', 'faults', 'build'])
+    p.add_argument('what', choices=['run', 'faults', 'build', 'loop'])
     p.add_argument('--set', default='dev', help='dev, held, all (add +real or +virtual), or clip names with commas')
     p.add_argument('--save')
     p.add_argument('--against')
@@ -542,6 +693,8 @@ def main():
         return print(build())
     opts = dict(o.split('=', 1) for o in a.opt)
     names = clip_names(a.set)
+    if a.what == 'loop':
+        return closed_loop(names, opts, a.jobs, a.save, a.against, a.by_clip)
     res = run(names, opts, not a.no_cache, a.jobs)
     ms = {n: measure(n, res[n], Ref(n)) for n in names}
     if a.what == 'faults':

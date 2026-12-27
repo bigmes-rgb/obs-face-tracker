@@ -19,11 +19,17 @@
 //   crop_h     use only the top rows of the picture
 //   win        a file, one row per frame: left and top edge of a window of the picture. The plugin then sees that window,
 //              win_w pixels wide, enlarged to the whole picture: a camera turning over a still shot
+//   loop       closed loop (built WITH_LOOP only; closed_loop.hpp): the window goes where the plugin turns the camera.
+//              1: with the plugin's detection; ref: with the reference in its place (perfect eyes)
+//   truth      with loop: the reference of the wide picture, one row a frame; session: a folder for the plugin's own log
 //   cache      a file that keeps the detector's answers between runs; key: names the detector version in that file
 #include "person-detect-core.hpp"
 #include "presenter-tracker.hpp"
 #include "body-follower.hpp"
 #include "follow-body.hpp"
+#ifdef WITH_LOOP
+#include "closed_loop.hpp"
+#endif
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -142,7 +148,8 @@ int main(int argc, char **argv)
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {{"model", "tiny"}, {"look_ms", "125"}, {"pipe_ms", "33"}, {"follow", "1"},
 						  {"manual", "1"},   {"cam", "1"},	 {"crop_h", "0"},   {"interval", "0.1"},
-						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}, {"fol_pose", "1"}};
+						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}, {"fol_pose", "1"},
+						  {"loop", "0"},		 {"truth", ""}, {"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -155,7 +162,8 @@ int main(int argc, char **argv)
 	const double fps = atof(opt["fps"].c_str()), look_s = atof(opt["look_ms"].c_str()) * 1e-3;
 	const double pipe_s = atof(opt["pipe_ms"].c_str()) * 1e-3, interval = atof(opt["interval"].c_str());
 	const bool use_follow = opt["follow"] == "1", manual = opt["manual"] == "1", use_cam = opt["cam"] == "1";
-	const int crop_h = atoi(opt["crop_h"].c_str()), H = crop_h > 0 && crop_h < H0 ? crop_h : H0;
+	const bool loop = opt["loop"] != "0"; // the window is then as high as the whole picture
+	const int crop_h = atoi(opt["crop_h"].c_str()), rows = crop_h > 0 && crop_h < H0 ? crop_h : H0, H = loop ? H0 : rows;
 
 	ncnn::Net net, pose;
 	net.opt.use_vulkan_compute = pose.opt.use_vulkan_compute = false;
@@ -210,11 +218,56 @@ int main(int argc, char **argv)
 	}
 	const float win_w = (float)atof(opt["win_w"].c_str());
 
+#ifdef WITH_LOOP
+	std::vector<std::vector<float>> truth; // core x, face y, box
+	const bool perfect = opt["loop"] == "ref";
+	loop_camera cam(W, H, rows, win_w);
+	float body_h = 0.0f, lx = 0.0f, ly = 0.0f;
+	bool cut = false;
+	if (loop) {
+		std::ifstream f(opt["truth"]);
+		std::string line;
+		std::getline(f, line);
+		while (std::getline(f, line)) {
+			std::istringstream l(line);
+			std::string c;
+			std::getline(l, c, ',');
+			std::vector<float> v;
+			while (v.size() < 6 && std::getline(l, c, ','))
+				v.push_back(c.empty() ? NAN : (float)atof(c.c_str()));
+			truth.push_back(v);
+		}
+		std::vector<float> hs;
+		size_t a = truth.size();
+		for (size_t j = 0; j < truth.size(); j++)
+			if (!std::isnan(truth[j][0]) && !std::isnan(truth[j][1])) {
+				a = std::min(a, j);
+				hs.push_back(truth[j][5] - truth[j][3]);
+			}
+		if (a == truth.size())
+			return 3;
+		std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+		body_h = hs[hs.size() / 2];
+		cam.point_at(truth[a][0], truth[a][1]);
+		cam.v2.session_dir = opt["session"];
+	}
+#else
+	if (loop) {
+		fprintf(stderr, "built without the closed loop\n");
+		return 1;
+	}
+#endif
+	std::vector<std::pair<float, float>> shown; // the window of every picture so far (closed loop)
+
 	presenter_tracker pt;
 	pt.manual = manual;
 	pt.pic_w = (float)W;
 	pt.pic_h = (float)H;
-	if (use_cam)
+#ifdef WITH_LOOP
+	if (loop)
+		pt.cam_shift = [&](double a, double b, float &dx, float &dy) { return cam.v2.camera_shift(a, b, dx, dy); };
+#endif
+	if (use_cam && !loop)
 		pt.cam_shift = [&](double a, double b, float &dx, float &dy) {
 			dx = (float)(cam_at(camx, b) - cam_at(camx, a));
 			dy = (float)(cam_at(camy, b) - cam_at(camy, a));
@@ -255,6 +308,14 @@ int main(int argc, char **argv)
 	for (long i = 0; fread(raw.data(), 1, raw.size(), stdin) == raw.size(); i++) {
 		const double t = i / fps;
 		auto im = std::make_shared<image>(H, W);
+#ifdef WITH_LOOP
+		if (loop) {
+			cam.run_to(t);
+			cam.picture(t, lx, ly);
+			shown.push_back({lx, ly});
+			window(raw.data(), W, H, lx, ly, win_w, *im);
+		} else
+#endif
 		if (win.empty()) {
 			memcpy(&(*im)(0, 0), raw.data(), (size_t)W * H * 3);
 		} else {
@@ -274,6 +335,14 @@ int main(int argc, char **argv)
 			std::shared_ptr<image> lp = pic(look);
 			std::vector<pt_det> r;
 			auto c = cache.det.find(look);
+#ifdef WITH_LOOP
+			pt_det pd;
+			if (loop && perfect) {
+				if (loop_perfect(truth, look, shown[look].first, shown[look].second, (float)W / win_w, (float)W,
+						 (float)H, body_h, pd))
+					r.push_back(pd);
+			} else
+#endif
 			if (c != cache.det.end()) {
 				r = c->second;
 			} else {
@@ -296,7 +365,7 @@ int main(int argc, char **argv)
 					best = (int)k;
 				}
 			}
-			if (best >= 0) {
+			if (best >= 0 && !r[best].has_kp) {
 				pt_det &d = r[best];
 				bool hit = false;
 				auto range = cache.pose.equal_range(look);
@@ -321,7 +390,11 @@ int main(int argc, char **argv)
 				}
 			}
 			if (!locked && lock_x >= 0) {
-				pt.request_lock(lock_x, lock_y);
+				if (loop)
+					pt.request_lock((lock_x - shown[look].first) * (float)W / win_w,
+							(lock_y - shown[look].second) * (float)W / win_w);
+				else
+					pt.request_lock(lock_x, lock_y);
 				locked = true;
 			}
 			pt.update(r, look / fps);
@@ -387,6 +460,16 @@ int main(int argc, char **argv)
 			std::shared_ptr<image> fp = pic(fol_pic);
 			float a, b, c, d, sc;
 			const double m0 = ms_now();
+#ifdef WITH_LOOP
+			pt_det pd;
+			if (loop && perfect) {
+				if (loop_perfect(truth, fol_pic, shown[fol_pic].first, shown[fol_pic].second, (float)W / win_w,
+						 (float)W, (float)H, body_h, pd)) {
+					pt.follow_update(fol_pic / fps, pd.x0, pd.y0, pd.x1, pd.y1, 0.95f);
+					printf("F %ld %.2f %.2f %.2f %.2f 0.95 1\n", fol_pic, pd.x0, pd.y0, pd.x1, pd.y1);
+				}
+			} else
+#endif
 			if (fp && fol.follow((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, a, b, c, d, sc)) {
 				float r[4] = {a, b, c, d};
 				if (fol_pose)
@@ -404,13 +487,27 @@ int main(int argc, char **argv)
 
 		// ---- what the camera is steered by
 		std::vector<presenter_tracker::measurement> ms;
-		pt.take_measurements(ms);
+		if (loop) {
+			presenter_tracker copy = pt; // (the plugin's glue takes them from the tracker itself)
+			copy.take_measurements(ms);
+		} else {
+			pt.take_measurements(ms);
+		}
 		for (const auto &m : ms)
 			printf("M %.4f %.4f %.2f %.2f %.2f %d\n", t, m.t, m.x, m.y_head, m.body_h, (int)m.precise);
 		float x0 = -1, y0 = -1, x1 = -1, y1 = -1, tx = -1, hx = -1, hy = -1;
 		pt.predict(t, x0, y0, x1, y1);
 		pt.torso_x(t, tx);
 		pt.head_point(t, hx, hy);
+#ifdef WITH_LOOP
+		if (loop) {
+			// the body runs off the top of the picture (as in face-tracker-manager.cpp, in this picture's size)
+			cut = x0 >= 0 && y0 <= (cut ? 24.0f : 12.0f) * (float)H / 1080.0f;
+			cam.tick(t, (float)(1.0 / fps), pt, cut);
+			printf("W %ld %.3f %.3f %.4f %.4f %.4f %.4f %d %d\n", i, lx, ly, cam.pan(), cam.tilt(), cam.vpan(),
+			       cam.vtilt(), (int)cam.v2.out.law.pmode, (int)cam.v2.out.held);
+		}
+#endif
 		printf("T %ld %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %d %d %d %d %d\n", i, (int)pt.state(), x0, y0, x1, y1, tx,
 		       hx, hy, (int)pt.following(), pt.people(), pt.follow_starts(), pt.follow_slips(),
 		       (int)pt.arms_up(t));

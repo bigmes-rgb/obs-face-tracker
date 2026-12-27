@@ -133,6 +133,7 @@ private:
 	static constexpr double STATUS_DWELL_S = 1.0;
 	int last_flags = 15;
 	bool have_flags = false;
+	int head_reason = 0; // why the head did not obey the tracker when it last answered (as out_s::held_reason)
 	double lost_since = -1.0;
 	int lock_answers_seen = 0;      // the presenter tracker's LOCK answers already seen
 	double lock_answer_t = -1.0;    // when the latest was answered

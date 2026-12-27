@@ -253,9 +253,28 @@ jobs:
           set -e
           g++ --version | head -1
           g++ -O2 -std=c++17 -Wall -Itests/win-stub tests/test-x70-fast-line-win.cpp src/x70-fast-line.cpp -o line-win.exe -static -lws2_32 -liphlpapi
-          python tests/pretend-head.py --port 5678 --udp-port 52381 --log head-win.log > head-win.txt 2>&1 & HP=$!
-          sleep 2
-          rc=0; ./line-win.exe 10 || rc=$?
+          # The head's own UDP port lies in the range Windows hands out to any program (or keeps for Hyper-V): on some
+          # runners it is taken, and the pretend head then says so and ends. Another port does as well.
+          for up in 52381 5681 5682; do
+            python tests/pretend-head.py --port 5678 --udp-port $up --log head-win.log > head-win.txt 2>&1 & HP=$!
+            sleep 2
+            kill -0 $HP 2>/dev/null && break
+            cat head-win.txt
+          done
+          rc=0; ./line-win.exe 10 $up || rc=$?
           kill $HP || true
-          tail -3 head-win.txt head-win.log || true
+          for f in head-win.txt head-win.log; do echo "-- $f"; tail -n 3 $f || true; done
           exit $rc
+
+  # "Install when OBS closes": the installer waits for OBS, then replaces the plugin without a question.
+  windows_installer:
+    name: The installer waits for OBS, on Windows
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: The real installer script, a pretend plugin and OBS
+        shell: pwsh
+        run: tests/test-installer-wait.ps1

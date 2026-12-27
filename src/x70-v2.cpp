@@ -926,6 +926,12 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	for (int hs : {h0, h1})
 		if (reason == 0 && (hs == 1 || hs == 2 || hs == 4 || hs == 5))
 			reason = hs;
+	// The head has gone silent (-1): it is as it last said. (Blocked on the head, a Wi-Fi outage of 10 s read as "the
+	// head is free again" after a second, and the tracker set off to catch up with somebody; 27 Dec 2026, 2:56 PM.)
+	if (h0 >= 0 || h1 >= 0)
+		head_reason = reason;
+	else
+		reason = head_reason;
 	if (reason == 0 && notlive_left > 0.0f)
 		reason = 6;
 	if (reason == 0 && (paused || !filter_on))

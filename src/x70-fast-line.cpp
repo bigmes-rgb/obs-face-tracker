@@ -10,6 +10,9 @@
 #include <ws2tcpip.h>
 #include <mstcpip.h>
 #include <iphlpapi.h>
+#ifndef SIO_UDP_CONNRESET // (in mswsock.h in some SDKs, which needs more of its own)
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>

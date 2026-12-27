@@ -301,7 +301,7 @@ int main(int argc, char **argv)
 				  l1 = root + "/pc/rec/x70-rec-20261227-140000.csv",
 				  on = got + "x70-rec-20261227-140000";
 		engine e(root + "/state", curl_post);
-		e.watch(root + "/pc/rec", {".csv", ".avi"});
+		e.watch(root + "/pc/rec", {".csv", ".mjpg", ".avi"});
 		e.set_live(true);
 		video(v1, 900000, false);
 		grow(l1, 5000, seed);
@@ -328,6 +328,27 @@ int main(int argc, char **argv)
 		for (int i = 0; i < 6; i++, now += 5.0)
 			e.step(now);
 		CHECK(requests == asked, "%d requests with nothing new to send", requests - asked);
+		// the live pictures: as they grow, after the logs, before a recording's
+		const std::string p1 = root + "/pc/rec/x70-live-20261227-140000.mjpg",
+				  v2 = root + "/pc/rec/x70-rec-20261227-143000.avi",
+				  pg = got + "x70-live-20261227-140000.mjpg", vg = got + "x70-rec-20261227-143000.avi";
+		video(v2, 300000, true);
+		bool order = true;
+		for (int i = 0; i < 40; i++, now += 5.0) {
+			if (i < 20) { // one picture a second of 25 KB, and the log beside it
+				grow(p1, 125000, seed);
+				grow(l1, 9000, seed);
+			}
+			e.step(now);
+			if (i == 5)
+				CHECK(fs::exists(pg) && fs::file_size(pg) + 260000 > fs::file_size(p1),
+				      "the live pictures lag behind");
+			// new data is looked for every 10 s: the log is never further behind than that
+			if (i < 20 && fs::file_size(on + ".csv") + 2 * 9000 < fs::file_size(l1))
+				order = false;
+		}
+		CHECK(order, "the live pictures kept the log waiting");
+		CHECK(slurp(pg) == slurp(p1) && slurp(vg) == slurp(v2), "live pictures or the recording differ");
 		// far more than one service: the rest stays on this PC (sparse files: nothing is read)
 		auto big = [&](const std::string &p, uint64_t len) {
 			video(p, 100, true);
@@ -360,7 +381,7 @@ int main(int argc, char **argv)
 		      "started with nobody followed");
 		CHECK(go(100, true, 10, false) == 0, "started before two minutes of following");
 		CHECK(go(25, true, 11, false) == 1, "did not start after two minutes of following");
-		CHECK(go(300, true, 11, true) == 0 && go(200, true, 21, false) == 0, "started again too soon");
+		CHECK(go(300, true, 11, true) == 0 && go(800, true, 21, false) == 0, "started again too soon");
 		CHECK(go(200, true, 11, false) == 0 && go(1, true, 21, false) == 0,
 		      "started for a moment out of sight");
 		CHECK(go(5, true, 21, false) == 1, "did not start when the person went out of sight");
@@ -368,8 +389,18 @@ int main(int argc, char **argv)
 		      "not 25 minutes after the last one");
 		int n = 3;
 		for (int i = 0; i < 40; i++)
-			n += go(700, true, 11, false) + go(5, true, 21, false);
+			n += go(1300, true, 11, false) + go(5, true, 21, false);
 		CHECK(n == x70::auto_record::MOST, "%d recordings in one service", n);
+		// an hour of worship with the person lost all the time leaves enough for the sermon after it
+		go(60, false, 11, false);
+		n = 0;
+		for (int i = 0; i < 60; i++)
+			n += go(55, true, 11, false) + go(5, true, 21, false);
+		CHECK(n >= 2 && n <= 4, "%d recordings in an hour of worship", n);
+		n = 0;
+		for (int i = 0; i < 40; i++)
+			n += go(55, true, 11, false) + go(5, true, 21, false);
+		CHECK(n >= 2, "%d recordings in the 40 minutes after it", n);
 		go(60, false, 11, false);
 		CHECK(go(130, true, 11, false) == 1, "the next service did not start afresh");
 		// someone presses Record: not a second one right after it

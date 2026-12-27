@@ -193,24 +193,24 @@ static void jpg_sink(void *ctx, void *data, int size)
 	v->insert(v->end(), (unsigned char *)data, (unsigned char *)data + size);
 }
 
-int flight_recorder::frame(const unsigned char *rgb, int w, int h, int stride, double t)
+void flight_recorder::make_dir(const std::string &dir)
 {
-	(void)t;
-	std::lock_guard<std::mutex> lock(mtx);
-	if (!active || w < 16 || h < 16)
-		return -1;
-	// shrink by a whole number so that the picture is about REC_W wide (plain averaging: cheap and clean)
-	const int k = w > REC_W ? (w + REC_W / 2) / REC_W : 1;
-	const int ow = (w / k) & ~1, oh = (h / k) & ~1;
-	if (!avi) {
-		vw = ow;
-		vh = oh;
-		avi_begin();
-		if (!avi)
-			return -1;
-	}
-	if (ow != vw || oh != vh)
-		return -1; // the picture changed size: not part of this recording
+	rec_mkdir(dir.c_str());
+}
+
+// the size a picture is stored at
+static int shrink(int w, int h, int want, int &ow, int &oh)
+{
+	const int k = w > want ? (w + want / 2) / want : 1;
+	ow = (w / k) & ~1;
+	oh = (h / k) & ~1;
+	return k;
+}
+
+bool flight_recorder::small_jpeg(const unsigned char *rgb, int w, int h, int stride, int want, int quality,
+				 std::vector<unsigned char> &small, std::vector<unsigned char> &jpg, int &ow, int &oh)
+{
+	const int k = shrink(w, h, want, ow, oh);
 	small.resize((size_t)ow * oh * 3);
 	for (int y = 0; y < oh; y++) {
 		unsigned char *o = &small[(size_t)y * ow * 3];
@@ -231,8 +231,28 @@ int flight_recorder::frame(const unsigned char *rgb, int w, int h, int stride, d
 		}
 	}
 	jpg.clear();
-	stbi_write_jpg_to_func(jpg_sink, &jpg, ow, oh, 3, small.data(), 72);
-	if (jpg.empty())
+	stbi_write_jpg_to_func(jpg_sink, &jpg, ow, oh, 3, small.data(), quality);
+	return jpg.size() > 2;
+}
+
+int flight_recorder::frame(const unsigned char *rgb, int w, int h, int stride, double t)
+{
+	(void)t;
+	std::lock_guard<std::mutex> lock(mtx);
+	if (!active || w < 16 || h < 16)
+		return -1;
+	int ow = 0, oh = 0;
+	shrink(w, h, REC_W, ow, oh);
+	if (!avi) {
+		vw = ow;
+		vh = oh;
+		avi_begin();
+		if (!avi)
+			return -1;
+	}
+	if (ow != vw || oh != vh)
+		return -1; // the picture changed size: not part of this recording
+	if (!small_jpeg(rgb, w, h, stride, REC_W, 72, small, jpg, ow, oh))
 		return -1;
 	index.push_back((uint32_t)(ftell(avi) - movi_pos));
 	index.push_back((uint32_t)jpg.size());

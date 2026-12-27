@@ -2819,11 +2819,11 @@ QWidget *HeadWindow::build_system()
 		up_save = button("Save and connect", up_body, "primary");
 		uv->addWidget(up_save, 0, Qt::AlignLeft);
 		auto *what = label(
-			"The session log, the shake test's files, OBS's own log, the head's report and the "
-			"5-minute recordings with their pictures go to your own server, slowly while OBS is live. "
-			"They stay on this PC too. While OBS is live, up to 6 recordings start by themselves. No "
-			"password to type: this PC makes its own key, and the server accepts the PC once, by the "
-			"code shown here.",
+			"The session log, the shake test's files, OBS's own log and the head's report go to your own "
+			"server, slowly while OBS is live. So do pictures: one a second from the X70 while OBS is "
+			"live, and the 5-minute recordings, up to 8 of which start by themselves. It all stays on "
+			"this PC too. No password to type: this PC makes its own key, and the server accepts the "
+			"PC once, by the code shown here.",
 			up_card, "dim");
 		up_card->body->addWidget(what);
 		auto check = [this]() {

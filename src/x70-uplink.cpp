@@ -34,9 +34,9 @@ static std::string from_path(const fs::path &p)
 }
 static const int FILE_AGE_DAYS = 4; // older files stay on this PC
 
-static bool is_video(const std::string &name)
+static bool ends(const std::string &name, const std::string &e)
 {
-	return name.size() > 4 && name.compare(name.size() - 4, 4, ".avi") == 0;
+	return name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0;
 }
 
 // The recorder writes the file's length into its head when it finishes (flight_recorder::avi_end()). Until then the
@@ -283,7 +283,8 @@ void engine::scan()
 					f.name.erase(0, f.name.size() - 120);
 				if (!isalnum((unsigned char)f.name[0]))
 					f.name[0] = 'x';
-				f.video = is_video(name);
+				f.video = ends(name, ".avi");
+				f.late = f.video ? 2 : ends(name, ".mjpg") ? 1 : 0;
 			}
 			// The size from the file itself, not from the folder's list: on Windows the list keeps the size a file
 			// had when it was opened until it is closed, so a log OBS is still writing reads as empty there.
@@ -426,14 +427,14 @@ double engine::step(double now)
 		}
 	}
 	// then the files: the ones with the least to send first, so the small event logs are never behind the big one,
-	// and a recording's pictures after every log
+	// and the pictures after every log
 	std::vector<file *> order;
 	for (auto &f : files)
 		if (!f.second.skip && !f.second.waits() && (f.second.sent < 0 || f.second.sent < f.second.size))
 			order.push_back(&f.second);
 	std::sort(order.begin(), order.end(), [](const file *a, const file *b) {
-		if (a->video != b->video)
-			return b->video;
+		if (a->late != b->late)
+			return a->late < b->late;
 		return a->size - std::max<int64_t>(0, a->sent) < b->size - std::max<int64_t>(0, b->sent);
 	});
 	for (file *f : order) {

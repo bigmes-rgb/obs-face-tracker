@@ -40,7 +40,7 @@ using transport = std::function<int(const std::string &url, const std::string &h
 static const int64_t LIVE_BYTES_PER_S = 40 * 1024;  // while OBS is streaming or recording
 static const int64_t IDLE_BYTES_PER_S = 400 * 1024; // otherwise (catching up after a service)
 static const int64_t PIECE_MAX = 512 * 1024;        // one request (the server takes 1 MiB)
-static const int64_t VIDEO_MAX = 320ll << 20;       // of recordings' pictures (.avi) in all; the rest stays on this PC
+static const int64_t VIDEO_MAX = 240ll << 20;       // of recordings' pictures (.avi) in all; the rest stays on this PC
 
 // "https://host/path" with nothing odd in it; plain http only for this machine itself (the tests).
 bool url_ok(const std::string &url);
@@ -75,9 +75,11 @@ private:
 	struct file
 	{
 		std::string path, name;
-		int64_t sent = -1;  // the server has this many bytes (-1: not asked yet)
-		int64_t size = 0;   // on this PC
-		bool skip = false;  // the server has another file of this name, or does not take it
+		int64_t sent = -1; // the server has this many bytes (-1: not asked yet)
+		int64_t size = 0;  // on this PC
+		bool skip = false; // the server has another file of this name, or does not take it
+		int late =
+			0; // sent after: 0 the logs, 1 the live pictures (.mjpg, as they grow), 2 a recording's (.avi)
 		bool video = false; // a recording's pictures: not before 'whole' says they are finished
 		int whole = 0;      // looks in a row that found it finished
 		bool waits() const { return video && whole < 2; }

@@ -485,6 +485,7 @@ static std::string x70_recordings_dir()
 struct x70_ui_state
 {
 	std::mutex m;
+	bool sending = false;     // a service whose logs are being sent is on (its pictures are kept too)
 	std::string notice;       // the answer shown on the dock's second line, empty: none
 	int level = 2;            // its colour: 1 good, 2 attention, 3 problem
 	double until = 0.0;       // shown until then (s, os_gettime_ns clock)
@@ -939,7 +940,7 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	s->tel = new x70_tel_host;
 	s->v2->session_dir = x70_recordings_dir() + "/sessions";
 	// the log uplink (off until set up in the X70 Head window) carries these to the owner's server as they grow
-	x70uplink::host_watch(x70_recordings_dir(), {".csv", ".avi"});
+	x70uplink::host_watch(x70_recordings_dir(), {".csv", ".mjpg", ".avi"});
 	x70uplink::host_watch(s->v2->session_dir, {".csv"});
 
 	obs_source_update(context, settings);
@@ -2815,6 +2816,11 @@ static void record_tick(struct face_tracker_ptz *s, float second)
 {
 	flight_recorder &rec = s->ftm->rec;
 	const double now = (double)os_gettime_ns() * 1e-9;
+	const bool send = x70uplink::host_service();
+	if (send != s->ui->sending) { // a service whose logs are being sent began or ended: its pictures with it
+		s->ui->sending = send;
+		s->ftm->live.go(send, send ? x70_recordings_dir() : std::string());
+	}
 	if (rec.on()) {
 		rec.poll(now);
 		if (!rec.on())

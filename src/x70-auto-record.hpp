@@ -9,9 +9,10 @@ class auto_record {
 public:
 	static constexpr double AFTER_S = 120.0;  // the first one: once the person has been followed this long
 	static constexpr double EVERY_S = 1500.0; // then this often while the person is followed
-	static constexpr double APART_S = 600.0;  // never sooner than this after the last one began
+	static constexpr double APART_S = 1200.0; // never sooner than this after the last one began, so that an hour of
+						  // worship cannot use up the sermon's
 	static constexpr double LOST_S = 2.0;     // the person out of sight this long: worth seeing
-	static constexpr int MOST = 6;            // in one service (each is some 50 MB on this PC)
+	static constexpr int MOST = 8;            // in one service (each is some 30 MB)
 
 	// allowed: OBS is live and the logs are being sent. status: x70::status_id. recording: one is running, whoever
 	// started it. Returns why one should start now, or nullptr.

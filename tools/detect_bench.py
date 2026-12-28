@@ -5,6 +5,7 @@
   python3 tools/detect_bench.py run --set dev --save before   # ... and keep them under a name
   python3 tools/detect_bench.py run --set dev --against before
   python3 tools/detect_bench.py run --set held --against before_held   # held-back clips: final checks only
+  python3 tools/detect_bench.py run --set dev+cross           # somebody walks across in front of the presenter
   python3 tools/detect_bench.py faults --set dev              # the worst moments, with times in the video
   python3 tools/detect_bench.py loop --set dev                # the closed loop: detection turns a simulated camera
 
@@ -22,7 +23,7 @@ Set up once (the video is not in the repository):
   NCNN_DIR    where ncnn 20250503 is installed (built with the options of cmake/ncnn.cmake; add -DNCNN_AVX512=OFF to
               time it as the church PC would run it, which has AVX2 only)
   loop also needs the OBS headers (Debian and Ubuntu: libobs-dev; elsewhere OBS_INCLUDE)
-Python: numpy.
+Python: numpy; for +cross also opencv-python-headless.
 """
 import argparse
 import concurrent.futures as cf
@@ -40,11 +41,12 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.environ.get('BENCH_DIR', os.path.join(ROOT, 'bench'))
-PACKED = os.path.join(ROOT, 'tests', 'data', 'detect-reference.csv.gz')  # what ref/ is filled from when it is empty
+PACKED = os.path.join(ROOT, 'tests', 'data', 'detect-reference.csv.gz')  # what is missing in ref/ is filled in from here
 NCNN = os.environ.get('NCNN_DIR', os.path.join(BENCH, 'ncnn'))
 W, H, CROP_H, FPS = 640, 360, 296, 30.0  # the bottom 64 rows are the programme's banner
 
-# name: recording, start (s), length (s), what is in it. D: for development. H: held back, for final checks only.
+# name: recording, start (s), length (s), what is in it. D: for development. H: held back, for final checks only. K: held
+# back a second time, for work that has looked at the H clips (the crossings below).
 CLIPS = {
     'D01': ('a', 75, 40, 'whole body, still camera, short steps'),
     'D02': ('a', 245, 40, 'close, the camera chases'),
@@ -66,6 +68,12 @@ CLIPS = {
     'H07': ('b', 6400, 40, 'smaller in the picture, walks across'),
     'H08': ('b', 7095, 17, 'walks across'),
     'H09': ('b', 7890, 36, 'a row of people behind, people in front'),
+    'K01': ('b', 3900, 40, 'behind the pulpit'),
+    'K02': ('b', 4600, 40, 'beside the pulpit'),
+    'K03': ('b', 6000, 40, 'smaller in the picture, walks'),
+    'K04': ('b', 6200, 40, 'smaller in the picture, arm out'),
+    'K05': ('b', 6550, 40, 'smaller in the picture, walks'),
+    'K06': ('b', 6812, 34, 'smaller in the picture, turns away'),
 }
 
 # The same clips seen by a camera that turns after the presenter: a window WIN_W wide of the still picture, moved as an
@@ -75,9 +83,25 @@ CLIPS = {
 WIN_W = 400.0
 VIRTUAL = ['D01', 'D04', 'D07', 'D08', 'D09', 'D10', 'H01', 'H03', 'H04', 'H05', 'H07', 'H09']
 
+# The same clips with somebody who walks across in front of the presenter, twice: once straight on, once slowly, standing
+# in front of them for a while. The recordings have nobody who does, and it is when the follower and the tracker go with
+# the wrong person (27 Dec 2026). They are people cut out of the recordings (needs OpenCV): recording, second, box, head
+# (middle and radius), how tall they would be with their feet in the picture. Others for each kind of clip.
+CROSS = {'D': [('b', 900, (38, 50, 170, 296), (97, 78, 20), 325), ('b', 900, (428, 42, 556, 296), (480, 74, 27), 325)],
+         'H': [('b', 900, (250, 55, 380, 296), (301, 88, 23), 325), ('b', 3188, (402, 52, 522, 296), (452, 88, 27), 325)],
+         'K': [('b', 8700, (500, 60, 606, 296), (545, 95, 28), 410), ('b', 1880, (478, 92, 624, 296), (545, 139, 34), 375)]}
+# how: size against the presenter's, the speed of the first and the second walk (presenter's heights a second), how long
+# the second one stands in front of them (s)
+CROSSINGS = {'a': (1.3, 0.35, 0.25, 2.5), 'b': (1.0, 0.5, 0.35, 1.5), 'c': (1.5, 0.5, 0.3, 2.0),
+             'd': (1.2, 0.25, 0.2, 4.0), 'e': (1.1, 1.0, 0.15, 0.0)}
+
 
 def virtual(name):
     return name.endswith('v')
+
+
+def crossed(name):
+    return name[3:4] == 'x'
 
 
 def recording(name):
@@ -85,12 +109,14 @@ def recording(name):
 
 
 def clip_names(which):
-    """dev, held: the clips as recorded and as the turning camera sees them. +real or +virtual: one kind only."""
+    """dev, held, fresh: the clips as recorded and as the turning camera sees them. +real or +virtual: one kind only;
+    +cross: with somebody walking across in front of the presenter, each clip in the five ways of CROSSINGS."""
     base, _, kind = which.partition('+')
-    if base in ('dev', 'held', 'all'):
-        n = [c for c in CLIPS if base == 'all' or (c[0] == 'D') == (base == 'dev')]
+    if base in ('dev', 'held', 'fresh', 'all'):
+        n = [c for c in CLIPS if base == 'all' or c[0] == {'dev': 'D', 'held': 'H', 'fresh': 'K'}[base]]
         v = [c + 'v' for c in n if c in VIRTUAL]
-        return n if kind == 'real' else v if kind == 'virtual' else n + v
+        x = [c + 'x' + how for c in n if c in VIRTUAL or c[0] == 'K' for how in CROSSINGS]
+        return n if kind == 'real' else v if kind == 'virtual' else x if kind == 'cross' else n + v
     return which.split(',')
 
 
@@ -155,6 +181,9 @@ def detector_key(opts, name):
     if virtual(name):
         with open(os.path.join(BENCH, 'ref', name + '_win.txt'), 'rb') as h:
             m.update(h.read())
+    if crossed(name):
+        with open(os.path.join(BENCH, 'ref', name + '_path.txt'), 'rb') as h:
+            m.update(h.read())
     return m.hexdigest()[:60]
 
 
@@ -163,6 +192,8 @@ def run_clip(a):
     rec, start, dur, _ = recording(name)
     if virtual(name):
         make_virtual(name)
+    if crossed(name):
+        people = make_crossed(name)
     key = detector_key(opts, name)
     cdir = os.path.join(BENCH, 'cache')
     os.makedirs(cdir, exist_ok=True)
@@ -177,19 +208,119 @@ def run_clip(a):
     ff = subprocess.Popen(['ffmpeg', '-v', 'error', '-threads', '1', '-ss', str(start), '-t', str(dur), '-i',
                            os.path.join(BENCH, rec + '.mp4'), '-an', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                           stdout=subprocess.PIPE)
-    r = subprocess.run(args, stdin=ff.stdout, stdout=subprocess.PIPE, check=True)
-    ff.wait()
-    return name, r.stdout.decode()
+    if not crossed(name):
+        r = subprocess.run(args, stdin=ff.stdout, stdout=subprocess.PIPE, check=True)
+        ff.wait()
+        return name, r.stdout.decode()
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    with cf.ThreadPoolExecutor(1) as ex:
+        out = ex.submit(p.stdout.read)
+        draw_crossed(name, people, ff.stdout, p.stdin)
+        p.stdin.close()
+        txt = out.result()
+    if ff.wait() or p.wait():
+        sys.exit('%s failed' % name)
+    return name, txt.decode()
+
+
+def cut_out(person):
+    """One of CROSS as a picture with an alpha channel, down to the bottom of its box; and where the head is in it."""
+    import cv2
+    rec, t, (x0, y0, x1, y1), (hx, hy, hr), _ = person
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', str(t), '-i', os.path.join(BENCH, rec + '.mp4'), '-frames:v', '1',
+                          '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE, check=True).stdout
+    im = np.frombuffer(raw, np.uint8).reshape(H, W, 3).copy()
+    m = np.full((H, W), cv2.GC_BGD, np.uint8)
+    m[y0:y1, x0:x1] = cv2.GC_PR_BGD
+    m[hy + hr:y1, x0 + (x1 - x0) // 6:x1 - (x1 - x0) // 6] = cv2.GC_PR_FGD
+    m[hy:y1, (x0 + x1) // 2 - 12:(x0 + x1) // 2 + 12] = cv2.GC_FGD
+    cv2.ellipse(m, (hx, hy), (int(0.8 * hr), hr), 0, 0, 360, int(cv2.GC_FGD), -1)
+    cv2.grabCut(im, m, None, np.zeros((1, 65)), np.zeros((1, 65)), 8, cv2.GC_INIT_WITH_MASK)
+    a = ((m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD)).astype(np.uint8)
+    _, part, st, _ = cv2.connectedComponentsWithStats(a)
+    a = (part == 1 + np.argmax(st[1:, 4])).astype(np.uint8) * 255
+    a = cv2.GaussianBlur(cv2.morphologyEx(a, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)), (3, 3), 0)
+    return np.dstack([im, a])[y0:y1, x0:x1], (hx - x0, hy - y0)
+
+
+def make_crossed(name):
+    """The walks of the two people, and the reference: the presenter is not asked for while their middle is hidden."""
+    import cv2
+    src, out = os.path.join(BENCH, 'ref', name[:3]), os.path.join(BENCH, 'ref', name)
+    d = np.genfromtxt(src + '.csv', delimiter=',', names=True)
+    n = len(d)
+    tall = float(np.nanpercentile(d['y1'] - d['y0'], 95))
+    face = float(np.nanmedian(d['face_y']))
+    core = np.interp(np.arange(n), np.nonzero(~np.isnan(d['core_x']))[0], d['core_x'][~np.isnan(d['core_x'])])
+    size, *speed, stand = CROSSINGS[name[4]]
+    path = np.full((2, n), np.nan)
+    people = []
+    for w, person in enumerate(CROSS[name[0]]):
+        im, (hx, hy) = cut_out(person)
+        k = size * tall / person[4]  # nearer to the camera than the presenter
+        im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
+        people.append((im, hx * k, hy * k, face))
+        half, v = im.shape[1] / 2, speed[w] * tall / FPS
+        side = 1 if w == 0 else -1  # from the left; from the right
+        x, stood = (-half if side > 0 else W + half), 0
+        f = int((0.2 if w == 0 else 0.55) * n)
+        while f < n and -half - 1 <= x <= W + half + 1:
+            path[w, f] = x
+            if w == 1 and stood < stand * FPS and abs(x - core[f]) < 0.05 * tall:
+                stood += 1
+            else:
+                x += side * v
+            f += 1
+    np.savetxt(out + '_path.txt', path.T, fmt='%.2f')
+    shutil.copy(src + '_cam.csv', out + '_cam.csv')
+    rows = open(src + '.csv').read().split('\n')
+    col = rows[0].split(',').index('there')
+    half = [p[0].shape[1] / 2 for p in people]
+    with open(out + '.csv', 'w') as f:
+        f.write(rows[0] + '\n')
+        for j in range(n):
+            c = rows[j + 1].split(',')
+            if any(abs(path[w, j] - core[j]) < 0.9 * half[w] for w in (0, 1)):
+                c[col] = '0'
+            f.write(','.join(c) + '\n')
+    return people
+
+
+def draw_crossed(name, people, src, dst):
+    path = np.loadtxt(os.path.join(BENCH, 'ref', name + '_path.txt'))
+    for f in range(1 << 30):
+        raw = src.read(W * H * 3)
+        if len(raw) < W * H * 3:
+            return
+        if f < len(path) and not np.isnan(path[f]).all():
+            pic = np.frombuffer(raw, np.uint8).reshape(H, W, 3).copy()
+            for w, (im, hx, hy, face) in enumerate(people):
+                if np.isnan(path[f, w]):
+                    continue
+                left, top = int(round(path[f, w] - im.shape[1] / 2)), int(round(face - hy + 1.5 * np.sin(f * 0.6)))
+                # the legs go on as they are at the bottom of the cut-out
+                x = np.arange(max(0, left), min(W, left + im.shape[1]))
+                y = np.arange(max(0, top), CROP_H)
+                if len(x) == 0:
+                    continue
+                part = im[np.minimum(y - top, im.shape[0] - 3)[:, None], (x - left)[None, :]].astype(np.float32)
+                a = part[..., 3:] / 255
+                at = np.s_[y[0]:CROP_H, x[0]:x[-1] + 1]
+                pic[at] = (part[..., :3] * a + pic[at] * (1 - a) + 0.5).astype(np.uint8)
+            raw = pic.tobytes()
+        dst.write(raw)
 
 
 def unpack():
     ref = os.path.join(BENCH, 'ref')
-    if glob.glob(os.path.join(ref, '*.csv')):
+    if all(os.path.exists(os.path.join(ref, c + '.csv')) for c in CLIPS):
         return
     os.makedirs(ref, exist_ok=True)
     with gzip.open(PACKED, 'rt') as z:
         for part in z.read()[2:].split('\n> '):
             name, _, rows = part.partition('\n')
+            if os.path.exists(os.path.join(ref, name)):
+                continue
             with open(os.path.join(ref, name), 'w') as f:
                 f.write(rows if rows.endswith('\n') else rows + '\n')
 
@@ -435,6 +566,13 @@ def measure(name, r, ref):
     o['starts'] = T[-1, 11] if n else 0
     o['slips'] = T[-1, 12] if n else 0
     o['minutes'] = n / FPS / 60
+    # somebody crossed in front of them: the time from then on without their place, and that on somebody else
+    o['cross'] = []
+    if crossed(name):
+        path = np.loadtxt(os.path.join(BENCH, 'ref', name + '_path.txt'))[:n]
+        at = [np.nonzero(~np.isnan(path[:, w]))[0][0] for w in (0, 1)] + [n]
+        bad = o['t_lost'] | o['t_wrong']
+        o['cross'] = [(bad[a:z].sum() / FPS, o['t_wrong'][a:z].sum() / FPS) for a, z in zip(at, at[1:])]
     o['ms'] = r['C']
     return o
 
@@ -467,6 +605,9 @@ ROWS = [  # key, words, unit, better (-1 lower, +1 higher), the smallest change 
     ('wrong', 'on somebody else or nothing', '% of time', -1, 0.1),
     ('wrong_n', '  ... times', 'count', -1, 0.5),
     ('ghost', 'follows somebody while they are out', '% of that time', -1, 2.0),
+    ('cross', 'somebody crosses: without their place', 's each time', -1, 0.1),
+    ('cross_wrong', '  ... on somebody else', 's each time', -1, 0.1),
+    ('cross_n', '  ... over 1 s', 'times', -1, 0.5),
     ('starts', 'follower starts', 'a minute', -1, 0.3),
     ('slips', 'follower slips', 'a minute', -1, 0.3),
     ('age', 'a look is this old', 'ms', -1, 3),
@@ -506,6 +647,9 @@ def score(ms):
     s['wrong_n'] = sum(len(runs(o['t_wrong'], 9)) for o in v)
     gone = sum(o['t_gone'].sum() for o in v)
     s['ghost'] = 100 * sum(o['t_ghost'].sum() for o in v) / gone if gone else np.nan
+    x = np.array([c for o in v for c in o['cross']]).reshape(-1, 2)
+    s['cross'], s['cross_wrong'] = x.mean(0) if len(x) else (np.nan, np.nan)
+    s['cross_n'] = np.sum(x[:, 0] > 1) if len(x) else np.nan
     s['starts'] = sum(o['starts'] for o in v) / mins
     s['slips'] = sum(o['slips'] for o in v) / mins
     s['age'] = 1000 * np.median(cat('look_age'))
@@ -530,6 +674,8 @@ def events(t, gap=0.5):
 def table(s, old=None):
     for k, words, unit, better, least in ROWS:
         a = s[k]
+        if k[:5] == 'cross' and np.isnan(a):
+            continue
         line = '%-38s %8.2f  %-15s' % (words, a, unit)
         if old:
             b = old.get(k, np.nan)
@@ -680,7 +826,8 @@ def closed_loop(names, opts, jobs, save, against, by_clip):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('what', choices=['run', 'faults', 'build', 'loop'])
-    p.add_argument('--set', default='dev', help='dev, held, all (add +real or +virtual), or clip names with commas')
+    p.add_argument('--set', default='dev',
+                   help='dev, held, fresh, all (add +real, +virtual or +cross), or clip names with commas')
     p.add_argument('--save')
     p.add_argument('--against')
     p.add_argument('--no-cache', action='store_true', help='run the detector again (needed for its milliseconds)')
@@ -711,7 +858,8 @@ def main():
         for n in names:
             q = score({n: ms[n]})
             print('%-4s %-42s' % (n, recording(n)[3]), '  '.join(
-                '%s %.2f' % (k, q[k]) for k in ('found', 'm_x_sd', 'm_x99', 'twitch', 'm_y95', 'lost', 'wrong', 'starts')))
+                '%s %.2f' % (k, q[k]) for k in ('found', 'm_x_sd', 'm_x99', 'twitch', 'm_y95', 'lost', 'wrong', 'starts')
+                + (('cross',) if crossed(n) else ())))
     if a.save:
         with open(os.path.join(BENCH, a.save + '.json'), 'w') as f:
             json.dump(s, f, indent=1)

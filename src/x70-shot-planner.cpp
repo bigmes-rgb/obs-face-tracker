@@ -5,13 +5,72 @@
 
 namespace x70 {
 
+shot_settings shot_settings::pan(int closeness)
+{
+	shot_settings s; // 1
+	if (closeness <= 0) {
+		s.slack = 0.059f;
+		s.centre = 0.43f;
+		s.still_price = 0.28f;
+		s.ride_price = 0.013f;
+		s.stand = 0.067f;
+		s.ride = 0.59f;
+		s.creep = 0.0045f;
+		s.push = 0.0154f;
+		s.push_l1 = 0.0029f;
+		s.hard_price = 0.25f;
+		s.jerk = 0.00016f;
+		s.jerk_l1 = 0.0003f;
+		s.speed_span = 0.285f;
+		s.tail_fade = 0.02f;
+		s.tail_weight = 1.87f;
+	} else if (closeness == 2) {
+		s.slack = 0.044f;
+		s.centre = 0.58f;
+		s.still_price = 0.276f;
+		s.ride_price = 0.0063f;
+		s.stand = 0.076f;
+		s.ride = 0.89f;
+		s.creep = 0.0049f;
+		s.push = 0.058f;
+		s.push_l1 = 0.0069f;
+		s.hard_price = 0.31f;
+		s.jerk = 0.0006f;
+		s.jerk_l1 = 0.0006f;
+		s.speed_span = 0.25f;
+		s.tail_fade = 0.045f;
+		s.tail_weight = 2.26f;
+	} else if (closeness >= 3) {
+		s.slack = 0.040f;
+		s.centre = 0.67f;
+		s.still_price = 0.226f;
+		s.ride_price = 0.0083f;
+		s.stand = 0.050f;
+		s.ride = 0.99f;
+		s.creep = 0.0048f;
+		s.push = 0.0435f;
+		s.push_l1 = 0.0045f;
+		s.hard_price = 0.25f;
+		s.jerk = 0.0012f;
+		s.jerk_l1 = 0.0011f;
+		s.speed_span = 0.46f;
+		s.tail_fade = 0.115f;
+		s.tail_weight = 1.73f;
+	}
+	return s;
+}
+
+// Not searched on recordings (there are none of the height of his face): the stillest pan balance, with a wider still
+// zone, nothing freed by a quick movement of the head, and a slower drift. Checked on made-up nods, bows and sitting
+// down (tests/test-x70-shot.cpp).
 shot_settings shot_settings::tilt()
 {
-	shot_settings s;
+	shot_settings s = pan(0);
 	s.slack = 0.07f;
-	s.centre = 0.25f;
-	s.still_price = 0.35f;
-	s.stand = 0.08f;
+	s.stand = 0.10f;
+	s.creep = 0.003f;
+	s.push = 0.06f; // gentler: a tilt is seen more readily than a pan
+	s.jerk = 0.0008f;
 	return s;
 }
 
@@ -55,20 +114,32 @@ void shot_planner::camera(double t, float deg)
 {
 	if (!std::isfinite(deg))
 		return;
-	if (cn > 0 && t <= cb[cn - 1].t)
-		return;
 	if (cn == NC) {
 		const int drop = NC / 4;
 		std::memmove(cb, cb + drop, sizeof(report) * (size_t)(NC - drop));
 		cn -= drop;
 	}
-	cb[cn++] = {t, (double)deg};
+	int i = cn;
+	while (i > 0 && cb[i - 1].t > t) { // rarely: reports held up on the way that come after newer ones
+		cb[i] = cb[i - 1];
+		i--;
+	}
+	if (i > 0 && cb[i - 1].t == t) { // the same moment twice: the later word counts
+		cb[i - 1].v = deg;
+		std::memmove(cb + i, cb + i + 1, sizeof(report) * (size_t)(cn - i));
+		return;
+	}
+	cb[i] = {t, (double)deg};
+	cn++;
 }
 
 // Where the motor pointed at time t: between two reports on a straight line; up to a quarter second past the newest
-// one at its last speed. False when it is not known.
-bool shot_planner::camera_at(double t, double &deg) const
+// one at its last speed. False when it is not known: no report yet, or t lies in a hole in the reports (they were
+// lost on the way): a straight line across a hole says nothing about a head that was turning.
+bool shot_planner::camera_at(double t, double &deg, double *speed) const
 {
+	if (speed)
+		*speed = 0.0;
 	if (cn == 0)
 		return false;
 	if (t >= cb[cn - 1].t) {
@@ -79,6 +150,8 @@ bool shot_planner::camera_at(double t, double &deg) const
 		if (cn >= 2 && cb[cn - 1].t - cb[cn - 2].t < 0.2)
 			v = (cb[cn - 1].v - cb[cn - 2].v) / (cb[cn - 1].t - cb[cn - 2].t);
 		deg = cb[cn - 1].v + v * past;
+		if (speed)
+			*speed = v;
 		return true;
 	}
 	if (t <= cb[0].t) {
@@ -93,8 +166,12 @@ bool shot_planner::camera_at(double t, double &deg) const
 		else
 			b = m;
 	}
+	if (cb[b].t - cb[a].t > HOLE_S)
+		return false;
 	const double u = (t - cb[a].t) / (cb[b].t - cb[a].t);
 	deg = cb[a].v + (cb[b].v - cb[a].v) * u;
+	if (speed)
+		*speed = (cb[b].v - cb[a].v) / (cb[b].t - cb[a].t);
 	return true;
 }
 
@@ -234,7 +311,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	const double t0 = (double)first * h;
 	int known = (int)std::floor((t_h - t0) / h + 1e-9) + 1; // steps with his place known
 	known = std::max(0, std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h))));
-	const int n = std::max(8, std::min(NMAX, known + (int)std::lround(set.tail / h)));
+	// the plan is the same length whatever is known ahead, so that it weighs staying against going the same way
+	const int n = std::max(
+		8, std::min(NMAX, std::max(known + (int)std::lround(set.tail / h), (int)std::lround(set.span / h))));
 	const double org = free ? (cn ? cb[cn - 1].v : (hn ? hb[hn - 1].v : 0.0)) : past_deg[0];
 
 	// his place at the steps: NBACK before the plan (for his speed) and the known ones
@@ -420,6 +499,9 @@ void shot_planner::begin(double t, double w)
 	plan_first = k;
 	started = true;
 	cut = false;
+	blind = false;
+	ease_t0 = -1e18;
+	last_rate = 0.0;
 }
 
 // Fixes one more step of the path.
@@ -455,22 +537,44 @@ float shot_planner::at(double t, float width_deg)
 	const double mid = (o * o * o * pts[0] + (3 * u3 - 6 * u2 + 4) * pts[1] +
 			    (-3 * u3 + 3 * u2 + 3 * u + 1) * pts[2] + u3 * pts[3]) /
 			   6.0;
-	double cam = 0.0;
-	if (!camera_at(t, cam)) {
-		if (cn == 0)
-			return 0.0f;
-		cam = t > cb[cn - 1].t ? cb[cn - 1].v : cb[0].v;
-	}
-	// inside the margin, coming to it softly
-	const double m = set.margin * w, lin = m * std::max(0.0f, std::min(0.98f, set.margin_plan));
-	double off = mid - cam;
-	const double ao = std::fabs(off);
-	if (ao > lin) {
-		const double room = m - lin;
-		off = (off > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((ao - lin) / room));
-	}
-	last_mid = cam + off;
+	// the picture's own speed, degrees / s
+	const double vmid =
+		(-3 * o * o * pts[0] + (9 * u2 - 12 * u) * pts[1] + (-9 * u2 + 6 * u + 3) * pts[2] + 3 * u2 * pts[3]) /
+		(6.0 * STEP);
+	const double dt = std::max(0.0, std::min(0.1, t - last_t));
+	last_t = t;
 	last_seen = plan_seen;
+	// inside the margin, coming to it softly: straight up to 'lin', then bent so that the margin is never reached
+	const double m = set.margin * w, lin = m * std::max(0.0f, std::min(0.98f, set.margin_plan));
+	auto inside = [&](double raw) {
+		const double a = std::fabs(raw), room = m - lin;
+		return a <= lin ? raw : (raw > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((a - lin) / room));
+	};
+	double cam = 0.0, vcam = 0.0;
+	if (!camera_at(t, cam, &vcam)) {
+		// Where the head pointed for this frame is not known: the crop is not set against a guess. It keeps
+		// going as it went, more and more slowly, and then stays (the picture goes with the motor).
+		blind = cn > 0;
+		last_rate *= std::exp(-dt / 0.15);
+		last_raw += last_rate * dt;
+		last_mid = mid;
+		return (float)inside(last_raw);
+	}
+	double raw = mid - cam;
+	if (blind) { // known again: from the held crop to where it belongs, eased in place and in speed
+		blind = false;
+		ease = last_raw - raw;
+		ease_v = last_rate - (vmid - vcam);
+		ease_t0 = t;
+	}
+	const double eu = (t - ease_t0) / EASE_S;
+	if (eu >= 0.0 && eu < 1.0)
+		raw += ease * (1.0 - eu * eu * (3.0 - 2.0 * eu)) + ease_v * EASE_S * eu * (1.0 - eu) * (1.0 - eu);
+	if (dt > 0.0)
+		last_rate = std::max(-2.0 * m, std::min(2.0 * m, (raw - last_raw) / dt));
+	last_raw = raw;
+	const double off = inside(raw);
+	last_mid = cam + off;
 	return (float)off;
 }
 

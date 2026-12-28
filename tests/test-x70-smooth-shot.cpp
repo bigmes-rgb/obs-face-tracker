@@ -1,0 +1,592 @@
+// The smooth shot filter (src/x70-smooth-shot.cpp) in a real OBS core, without its window: two made-up cameras (the
+// X70's own feed, and the switcher's program with sound), the filter on the program, and what comes out looked at frame
+// by frame and sample by sample. Needs libobs (Ubuntu: libobs-dev, obs-studio for its data) and an X display (xvfb-run).
+//   g++ -O2 -std=c++17 -I/usr/include/obs -I<dir with plugin-macros.generated.h> tests/test-x70-smooth-shot.cpp
+//       src/x70-smooth-shot.cpp src/x70-feed-match.cpp -lobs -lX11 -lpthread -o test-x70-smooth-shot
+#include <obs-module.h>
+#include <obs-nix-platform.h>
+#include <util/platform.h>
+#include <X11/Xlib.h>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "../src/x70-smooth-shot.hpp"
+
+#undef Bool
+#undef None
+
+extern "C" void register_x70_smooth_shot();
+OBS_DECLARE_MODULE()
+const char *obs_module_text(const char *s)
+{
+	return s;
+}
+bool obs_module_load(void)
+{
+	return true;
+}
+
+static int failures = 0;
+static void check(bool ok, const char *what, double value, const char *cond)
+{
+	printf("  [%s] %-78s %9.3f   (pass: %s)\n", ok ? " ok " : "FAIL", what, value, cond);
+	failures += !ok;
+}
+
+static constexpr int W = 640, H = 360;
+static constexpr double PROG_LATE = 0.040; // the program's cable is this much slower than the X70's own feed
+static double t0 = 0.0;                    // when the cameras start (os time, s)
+
+static double now_s()
+{
+	return (double)os_gettime_ns() * 1e-9;
+}
+
+// where the made-up presenter is off the middle of the X70's picture (share of its width), at stage time t
+static double off_at(double t)
+{
+	return 0.045 * std::sin(1.7 * t) + 0.012 * std::sin(4.1 * t);
+}
+static bool on_air_at(double t)
+{
+	return t < 14.0 || t >= 19.0;
+}
+
+// One picture: a hall that slides with the camera, a bright bar for the presenter, the frame's number in stripes at
+// the lower left, a flash block at the top right in the first tenth of every second.
+static void draw(uint8_t *y, double t, int number, bool x70, bool code)
+{
+	const double off = off_at(t), slide = x70 ? 0.4 * std::sin(0.5 * t) : 0.0;
+	static thread_local std::vector<float> cx(W);
+	for (int x = 0; x < W; x++) {
+		const double q = (double)x / W + slide;
+		cx[(size_t)x] =
+			x70 ? (float)(26 * std::sin(17 * q) + 20 * std::sin(31 * q + 1) + 14 * std::sin(7 * q + 2))
+			    : (float)(40 * std::sin(11 * q + 2) + 22 * std::sin(43 * q));
+	}
+	for (int j = 0; j < H; j++) {
+		const float v = (float)(x70 ? std::cos(5.0 * j / H) + 0.4 : std::sin(8.0 * j / H + 1));
+		for (int x = 0; x < W; x++)
+			y[j * W + x] = (uint8_t)(90 + 0.8f * v * cx[(size_t)x]);
+	}
+	if (x70) {
+		// (edges drawn to a part of a pixel)
+		const double c = (0.5 + off) * W, w = 14;
+		for (int j = 150; j < 210; j++)
+			for (int x = (int)(c - w - 3); x <= (int)(c + w + 3); x++) {
+				const double k = std::min(1.0, std::max(0.0, w + 0.5 - std::fabs(x + 0.5 - c)));
+				uint8_t &p = y[j * W + x];
+				p = (uint8_t)(p + (235 - p) * k);
+			}
+		// a dark surround, so the bar is found without doubt
+		for (int j = 146; j < 214; j++)
+			for (int x = 0; x < W; x++)
+				if (j < 150 || j >= 210 || std::fabs(x + 0.5 - c) > w + 0.5)
+					y[j * W + x] = std::min<uint8_t>(y[j * W + x], 60);
+	}
+	if (code) {
+		// (wide: they are read wherever the crop is)
+		for (int b = 0; b < 12; b++)
+			for (int j = 212 + b * 10; j < 222 + b * 10; j++)
+				memset(y + j * W + 60, (number >> b) & 1 ? 220 : 20, 200);
+		for (int j = 40; j < 90; j++)
+			memset(y + j * W + 460, std::fmod(t, 1.0) < 0.1 ? 235 : 20, 160);
+	}
+}
+
+// ---- the two cameras
+struct camera
+{
+	obs_source_t *source;
+	bool program;
+	std::thread th;
+	std::atomic<bool> stop{false};
+};
+
+static void run(camera *c)
+{
+	std::vector<uint8_t> y((size_t)W * H), uv((size_t)W * H / 2, 128);
+	const int fps = c->program ? 60 : 30;
+	const double late = 0.10 + (c->program ? PROG_LATE : 0.0);
+	std::vector<float> snd(800);
+	for (int n = 0; !c->stop; n++) {
+		const double t = (double)n / fps; // the moment the picture shows
+		draw(y.data(), t, n, !c->program || on_air_at(t), c->program);
+		const double due = t0 + t + late;
+		const double w = due - now_s();
+		if (w > 0)
+			os_sleepto_ns((uint64_t)(due * 1e9));
+		struct obs_source_frame f = {};
+		f.data[0] = y.data();
+		f.data[1] = uv.data();
+		f.linesize[0] = f.linesize[1] = W;
+		f.width = W;
+		f.height = H;
+		f.format = VIDEO_FORMAT_NV12;
+		f.timestamp = (uint64_t)(due * 1e9);
+		video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_FULL, f.color_matrix, f.color_range_min,
+					    f.color_range_max);
+		f.full_range = true;
+		obs_source_output_video(c->source, &f);
+		if (c->program) {
+			// 1 kHz with the flash
+			for (size_t i = 0; i < snd.size(); i++) {
+				const double ts = t + (double)i / 48000;
+				snd[i] = std::fmod(ts, 1.0) < 0.1 ? 0.5f * (float)std::sin(6283.185 * ts) : 0.0f;
+			}
+			struct obs_source_audio a = {};
+			a.data[0] = (const uint8_t *)snd.data();
+			a.frames = (uint32_t)snd.size();
+			a.speakers = SPEAKERS_MONO;
+			a.format = AUDIO_FORMAT_FLOAT;
+			a.samples_per_sec = 48000;
+			a.timestamp = f.timestamp;
+			obs_source_output_audio(c->source, &a);
+		}
+	}
+}
+
+static void *cam_create(obs_data_t *settings, obs_source_t *source)
+{
+	auto *c = new camera;
+	c->source = source;
+	c->program = obs_data_get_bool(settings, "program");
+	obs_source_set_async_unbuffered(source, true);
+	c->th = std::thread(run, c);
+	return c;
+}
+static void cam_destroy(void *data)
+{
+	auto *c = (camera *)data;
+	c->stop = true;
+	c->th.join();
+	delete c;
+}
+
+// The stand-in for the PTZ filter on the own feed: passes frames on, and knows where he is.
+static const char *cam_name(void *)
+{
+	return "test";
+}
+static struct obs_source_frame *own_video(void *data, struct obs_source_frame *f)
+{
+	x70shot::own_frame(data, f);
+	return f;
+}
+static std::atomic<int> asked{0};
+static bool ask(void *, double t, float margin, float, float &x, float &y)
+{
+	asked++;
+	// t: when the own feed showed it; the moment itself is a tenth of a second (its cable) before
+	const double off = off_at(t - 0.10 - t0);
+	x = (float)std::min((double)margin, std::max(-(double)margin, off * (1 + 2 * margin)));
+	y = 0.0f;
+	return true;
+}
+
+// ---- what comes out
+struct out_s
+{
+	double t;
+	int number;
+	double bar; // where the bar is, share of the width off the middle; NAN: none
+	bool flash;
+	double grey;
+	int whole = 0;    // the frame's number read as if there were no crop
+	int cropped = -1; // 1 the crop is in use, 0 not, -1 reads the same either way
+};
+static int last_number = 0;
+static std::mutex mx;
+static std::vector<out_s> outs;
+static std::vector<std::pair<double, bool>> beeps; // time, on
+
+// how much of the full picture comes out (the crop's room is known here); the blocks are wide enough to be read
+// wherever the crop is
+static std::atomic<double> shown_part{1.0};
+
+static void raw_video(void *, struct video_data *f)
+{
+	out_s o;
+	o.t = (double)f->timestamp * 1e-9;
+	o.number = 0;
+	o.bar = NAN;
+	o.flash = false;
+	o.grey = 0;
+	const uint8_t *y = f->data[0];
+	const int s = (int)f->linesize[0];
+	double part = 1.0;
+	const auto at = [&](double px, double py) { // a place of the full picture, in what comes out
+		const double x = ((px / W - 0.5) / part + 0.5) * W, yy = ((py / H - 0.5) / part + 0.5) * H;
+		const int xi = std::min(W - 1, std::max(0, (int)x)), yi = std::min(H - 1, std::max(0, (int)yy));
+		return (int)y[yi * s + xi];
+	};
+	for (int b = 0; b < 12; b++)
+		o.whole |= (at(160, 217 + b * 10) > 120) << b;
+	part = shown_part; // where the crop is in use, everything is a little closer
+	for (int b = 0; b < 12; b++)
+		o.number |= (at(160, 217 + b * 10) > 120) << b;
+	// which of the two it is: the one that goes on from the frame before
+	const int next = last_number + 1;
+	o.cropped = std::abs(o.number - next) < std::abs(o.whole - next);
+	if (o.number == o.whole)
+		o.cropped = -1; // (reads the same either way)
+	if (o.cropped == 0) {
+		o.number = o.whole;
+		part = 1.0;
+	}
+	last_number = o.number;
+	o.flash = at(540, 65) > 130;
+	double sum = 0, m = 0;
+	const uint8_t *row = y + 180 * s;
+	for (int x = 0; x < W; x++) {
+		const double v = std::max(0, row[x] - 90);
+		sum += v;
+		m += v * (x + 0.5);
+	}
+	if (sum > 2000)
+		o.bar = m / sum / W - 0.5;
+	std::lock_guard<std::mutex> lk(mx);
+	outs.push_back(o);
+}
+
+static void raw_audio(void *, size_t, struct audio_data *a)
+{
+	const float *v = (const float *)a->data[0];
+	std::lock_guard<std::mutex> lk(mx);
+	for (uint32_t i = 0; i + 48 <= a->frames; i += 48) {
+		float p = 0;
+		for (int k = 0; k < 48; k++)
+			p = std::max(p, std::fabs(v[i + (uint32_t)k]));
+		beeps.push_back({(double)a->timestamp * 1e-9 + i / 48000.0, p > 0.1f});
+	}
+}
+
+static std::mutex ui_mx;
+static std::vector<std::pair<obs_task_t, void *>> ui_q;
+static void ui_task(obs_task_t task, void *param, bool)
+{
+	std::lock_guard<std::mutex> lk(ui_mx);
+	ui_q.push_back({task, param});
+}
+static void ui_run(double secs)
+{
+	const double end = now_s() + secs;
+	while (now_s() < end) {
+		std::vector<std::pair<obs_task_t, void *>> q;
+		{
+			std::lock_guard<std::mutex> lk(ui_mx);
+			q.swap(ui_q);
+		}
+		for (auto &t : q)
+			t.first(t.second);
+		os_sleep_ms(5);
+	}
+}
+
+static double median(std::vector<double> v)
+{
+	if (v.empty())
+		return NAN;
+	std::sort(v.begin(), v.end());
+	return v[v.size() / 2];
+}
+
+// picture and sound: at each second, when does the flash come out and when the beep?
+static void in_sync(double a, double b, double &apart, int &n)
+{
+	std::vector<double> fl, be, d;
+	bool was = true;
+	for (const out_s &o : outs) {
+		if (o.t < a || o.t > b)
+			continue;
+		if (o.flash && !was)
+			fl.push_back(o.t);
+		was = o.flash;
+	}
+	was = true;
+	for (const auto &o : beeps) {
+		if (o.first < a || o.first > b)
+			continue;
+		if (o.second && !was)
+			be.push_back(o.first);
+		was = o.second;
+	}
+	for (double f : fl)
+		for (double q : be)
+			if (std::fabs(f - q) < 0.45)
+				d.push_back(q - f);
+	apart = median(d);
+	n = (int)d.size();
+}
+
+int main()
+{
+	const long before = bnum_allocs();
+
+	Display *dpy = XOpenDisplay(nullptr);
+	if (!dpy) {
+		printf("no X display (run with xvfb-run)\n");
+		return 2;
+	}
+	base_set_log_handler(
+		[](int, const char *f, va_list a, void *) {
+			char b[1000];
+			vsnprintf(b, sizeof b, f, a);
+			if (strstr(b, "smooth shot") || strstr(b, "rror"))
+				printf("   log: %s\n", b);
+		},
+		nullptr);
+	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+	obs_set_nix_platform_display(dpy);
+	obs_add_data_path("/usr/share/obs/libobs/");
+	if (!obs_startup("en-US", nullptr, nullptr))
+		return 2;
+	struct obs_audio_info ai = {48000, SPEAKERS_STEREO};
+	obs_reset_audio(&ai);
+	struct obs_video_info vi = {};
+	vi.graphics_module = "libobs-opengl";
+	vi.fps_num = 60;
+	vi.fps_den = 1;
+	vi.base_width = vi.output_width = W;
+	vi.base_height = vi.output_height = H;
+	vi.output_format = VIDEO_FORMAT_I444;
+	vi.colorspace = VIDEO_CS_709;
+	vi.range = VIDEO_RANGE_FULL;
+	vi.scale_type = OBS_SCALE_BILINEAR;
+	vi.gpu_conversion = true;
+	const int r = obs_reset_video(&vi);
+	if (r != OBS_VIDEO_SUCCESS) {
+		printf("obs_reset_video: %d\n", r);
+		return 2;
+	}
+	obs_set_ui_task_handler(ui_task);
+
+	struct obs_source_info ci = {};
+	ci.id = "x70_test_camera";
+	ci.type = OBS_SOURCE_TYPE_INPUT;
+	ci.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO;
+	ci.get_name = cam_name;
+	ci.create = cam_create;
+	ci.destroy = cam_destroy;
+	obs_register_source(&ci);
+	struct obs_source_info oi = {};
+	static int me;
+	oi.id = "x70_test_own";
+	oi.type = OBS_SOURCE_TYPE_FILTER;
+	oi.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_ASYNC;
+	oi.get_name = cam_name;
+	oi.create = [](obs_data_t *, obs_source_t *) -> void * { return &me; };
+	oi.destroy = [](void *) {};
+	oi.filter_video = own_video;
+	obs_register_source(&oi);
+	register_x70_smooth_shot();
+
+	t0 = now_s() + 0.2;
+	obs_data_t *sp = obs_data_create();
+	obs_data_set_bool(sp, "program", true);
+	obs_source_t *own = obs_source_create("x70_test_camera", "own feed", nullptr, nullptr);
+	obs_source_t *prog = obs_source_create("x70_test_camera", "program", sp, nullptr);
+	obs_data_release(sp);
+	obs_source_t *own_f = obs_source_create("x70_test_own", "tracker", nullptr, nullptr);
+	obs_source_filter_add(own, own_f);
+	x70shot::tracker(&me, ask);
+	obs_source_inc_showing(own);                // (hidden in the scene, but its filter runs)
+	obs_source_set_sync_offset(prog, 25000000); // set by hand before: must survive
+	obs_set_output_source(0, prog);
+	obs_source_set_audio_mixers(own, 0);
+	obs_add_raw_video_callback(nullptr, raw_video, nullptr);
+	obs_add_raw_audio_callback(0, nullptr, raw_audio, nullptr);
+
+	printf("== without the filter\n");
+	ui_run(4.0);
+	double apart0 = 0, apart = 0;
+	int n = 0;
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		in_sync(t0 + 1.0, t0 + 3.9, apart0, n);
+		check(n >= 2, "flashes with their beep", n, ">= 2");
+		check(std::fabs(apart0 - 0.025) < 0.025, "beep after flash as set by hand (s)", apart0,
+		      "0.025, a frame either way");
+		outs.clear();
+		beeps.clear();
+	}
+
+	printf("== switched on\n");
+	obs_data_t *fs = obs_data_create();
+	obs_data_set_double(fs, "room", 6.0);
+	obs_source_t *shot = obs_source_create("x70_smooth_shot", "smooth shot", fs, nullptr);
+	obs_data_release(fs);
+	shown_part = 1.0 / 1.12;
+	const double t_on = now_s();
+	obs_source_filter_add(prog, shot);
+	ui_run(21.0);
+	const double t_end = now_s();
+	const x70shot::state_s st = x70shot::state();
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		std::vector<double> late, bar, step;
+		int repeated = 0, skipped = 0, frames = 0, last = -1, wrong = 0, cuts = 0;
+		double worst = 0;
+		for (const out_s &o : outs) {
+			const double stage = o.number / 60.0;
+			if (o.t < t_on + 5.0 || o.t > t_end - 0.1)
+				continue;
+			const bool air = on_air_at(stage);
+			late.push_back(o.t - t0 - stage);
+			// the crop is there in every one of the X70's frames, and in none of the other camera's
+			if (o.cropped >= 0)
+				wrong += (o.cropped == 1) != air;
+			cuts += last >= 0 && on_air_at(last / 60.0) != air;
+			if (last >= 0) {
+				frames++;
+				repeated += o.number == last;
+				skipped += std::max(0, o.number - last - 1);
+			}
+			last = o.number;
+			// well inside its time on air
+			if (air && on_air_at(stage - 1.0) && on_air_at(stage + 0.6) && !std::isnan(o.bar)) {
+				bar.push_back(o.bar);
+				worst = std::max(worst, std::fabs(o.bar));
+			}
+		}
+		const double l = median(late) - 0.10 - PROG_LATE;
+		check(std::fabs(l - 1.0) < 0.035, "the picture comes out later by (s)", l,
+		      "1.0, two frames either way");
+		check(repeated + skipped <= frames / 50, "frames shown twice or left out (of about 1000)",
+		      repeated + skipped, "<= 2 %");
+		check(cuts >= 2, "cuts of the switcher in that time", cuts, ">= 2");
+		check(wrong == 0, "frames of the X70 without the crop, or of the other camera with it", wrong, "0");
+		double rms = 0;
+		for (double b : bar)
+			rms += b * b;
+		rms = std::sqrt(rms / std::max<size_t>(1, bar.size()));
+		check(bar.size() > 300, "frames with the presenter's bar", (double)bar.size(), "> 300");
+		check(100 * rms < 0.15, "he moves 5 % of the width; what is left of it, rms (%)", 100 * rms, "< 0.15");
+		check(100 * worst < 0.6, "...at most (%)", 100 * worst, "< 0.6");
+		in_sync(t_on + 4.0, t_end, apart, n);
+		check(n >= 10, "flashes with their beep", n, ">= 10");
+		check(std::fabs(apart - apart0) < 0.02, "sound against picture: changed by (s)", apart - apart0,
+		      "within 0.02");
+	}
+	check(obs_source_get_sync_offset(prog) == 1025000000, "the sound's offset now (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+	check(st.there && st.enabled && !strcmp(st.source, "program"), "the dock is told which source it is on",
+	      st.there, "1");
+	check(st.on_air && st.steering, "...and that the X70 is on air and the picture is placed", st.steering, "1");
+	if (failures || getenv("SHOT_DUMP")) {
+		FILE *f = fopen("smooth-shot.csv", "w");
+		if (f) {
+			fprintf(f, "t,number,bar,flash\n");
+			for (const out_s &o : outs)
+				fprintf(f, "%.4f,%d,%.5f,%d\n", o.t - t0, o.number, o.bar, o.flash);
+			fclose(f);
+		}
+	}
+
+	printf("== switched off, on again, taken away\n");
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		outs.clear();
+		beeps.clear();
+	}
+	obs_source_set_enabled(shot, false);
+	shown_part = 1.0;
+	ui_run(3.0);
+	check(obs_source_get_sync_offset(prog) == 25000000, "off: the sound's offset is the one set by hand (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		const double l2 = outs.empty() ? 9 : outs.back().t - t0 - outs.back().number / 60.0 - 0.10 - PROG_LATE;
+		check(std::fabs(l2) < 0.05, "off: the picture is on time (late by, s)", l2, "0");
+	}
+	obs_source_set_enabled(shot, true);
+	shown_part = 1.0 / 1.12;
+	ui_run(4.0);
+	check(obs_source_get_sync_offset(prog) == 1025000000, "on again: (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+	obs_source_filter_remove(prog, shot);
+	obs_source_release(shot);
+	shown_part = 1.0;
+	ui_run(1.0);
+	check(obs_source_get_sync_offset(prog) == 25000000, "taken away: (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+	check(!x70shot::state().there, "...and the dock is told", x70shot::state().there, "0");
+	{
+		std::lock_guard<std::mutex> lk(mx);
+		const double l2 = outs.empty() ? 9 : outs.back().t - t0 - outs.back().number / 60.0 - 0.10 - PROG_LATE;
+		check(std::fabs(l2) < 0.05, "...the picture is on time (late by, s)", l2, "0");
+	}
+
+	printf("== the dock's switch\n");
+	{
+		obs_scene_t *inner = obs_scene_create("inner"), *scene = obs_scene_create("scene");
+		obs_scene_add(inner, prog);
+		obs_sceneitem_t *in = obs_scene_add(scene, obs_scene_get_source(inner));
+		obs_sceneitem_t *it = obs_scene_add(scene, own);
+		obs_source_t *sc = obs_scene_get_source(scene);
+		std::vector<std::string> c = x70shot::choices(sc, own);
+		check(c.size() == 1 && c[0] == "program", "the picture that is streamed is found (choices)",
+		      (double)c.size(), "1");
+		c = x70shot::choices(sc, nullptr);
+		check(c.size() == 2, "which is the X70's own is not known: asked (choices)", (double)c.size(), "2");
+		obs_sceneitem_set_visible(it, false);
+		check(x70shot::choices(sc, nullptr).size() == 1, "one is hidden (choices)",
+		      (double)x70shot::choices(sc, nullptr).size(), "1");
+		obs_sceneitem_set_visible(it, true);
+		obs_sceneitem_set_visible(in, false);
+		c = x70shot::choices(sc, own);
+		check(c.size() == 1 && c[0] == "own feed", "the X70 itself is streamed (choices)", (double)c.size(),
+		      "1");
+		check(x70shot::choices(nullptr, own).empty(), "no scene (choices)", 0, "0");
+		obs_scene_release(scene);
+		obs_scene_release(inner);
+
+		check(x70shot::switch_on("program") && !x70shot::switch_on("nobody"), "switched on", 1, "1");
+		ui_run(1.5);
+		x70shot::state_s q = x70shot::state();
+		check(q.there && q.enabled && q.crop && !strcmp(q.source, "program"), "...it is on", q.there, "1");
+		check(obs_source_get_sync_offset(prog) == 1025000000, "...the sound's offset (ms)",
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+		x70shot::switch_off(true);
+		ui_run(0.4);
+		q = x70shot::state();
+		check(q.enabled && !q.crop && obs_source_get_sync_offset(prog) == 1025000000,
+		      "off during the stream: no crop, the delay stays (ms)",
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+		x70shot::switch_on("program");
+		check(x70shot::state().crop && obs_source_filter_count(prog) == 1, "on again: still one filter",
+		      (double)obs_source_filter_count(prog), "1");
+		x70shot::switch_on("own feed"); // the other source
+		ui_run(0.4);
+		check(obs_source_filter_count(prog) == 0 && !strcmp(x70shot::state().source, "own feed"),
+		      "on another source: it moves there", (double)obs_source_filter_count(prog), "0");
+		x70shot::switch_off(false);
+		ui_run(0.4);
+		check(!x70shot::state().enabled && obs_source_get_sync_offset(prog) == 25000000,
+		      "off: the sound's offset is the one set by hand (ms)",
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+	}
+
+	x70shot::gone(&me);
+	obs_remove_raw_video_callback(raw_video, nullptr);
+	obs_remove_raw_audio_callback(0, raw_audio, nullptr);
+	obs_set_output_source(0, nullptr);
+	obs_source_dec_showing(own);
+	obs_source_filter_remove(own, own_f);
+	obs_source_release(own_f);
+	obs_source_release(own);
+	obs_source_release(prog);
+	ui_run(0.3);
+	obs_shutdown();
+	check(bnum_allocs() - before <= 2, "nothing left in memory (allocations; OBS itself leaves 2)",
+	      (double)(bnum_allocs() - before), "0");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}

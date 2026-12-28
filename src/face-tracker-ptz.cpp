@@ -34,6 +34,7 @@
 #include "x70-shake-test.hpp"
 #include "x70-head-link.hpp"
 #include "x70-uplink-host.hpp"
+#include "x70-smooth-shot.hpp"
 #include <ctime>
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -963,6 +964,10 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	signal_handler_add_array(sh, ftptz_signals);
 	signal_handler_connect(sh, "enable", x70_enable_changed, s);
 	obs_frontend_add_event_callback(x70_frontend_event, s);
+	x70shot::tracker(s, [](void *who, double t, float margin, float weight, float &x, float &y) {
+		auto *f = (struct face_tracker_ptz *)who;
+		return f->v2 && f->v2->shot(t, margin, weight, x, y);
+	});
 
 	return s;
 }
@@ -971,6 +976,7 @@ static void ftptz_destroy(void *data)
 {
 	auto *s = (struct face_tracker_ptz *)data;
 
+	x70shot::gone(s); // (nothing asks it any more)
 	if (s->hotkey_pause != OBS_INVALID_HOTKEY_PAIR_ID)
 		obs_hotkey_pair_unregister(s->hotkey_pause);
 	if (s->hotkey_reset != OBS_INVALID_HOTKEY_ID)
@@ -3307,6 +3313,7 @@ static struct obs_source_frame *ftptz_filter_video(void *data, struct obs_source
 	s->known_height = frame->height;
 	s->rendered = true;
 	s->last_frame_ns = os_gettime_ns();
+	x70shot::own_frame(s, frame); // (every frame: the smooth shot compares it with what is on air)
 
 	// Analyzing every video frame is the main CPU cost of this filter and a pan/tilt head cannot use
 	// position updates that fast. Skip all per-frame work (scaling, copying, tracking) until the next

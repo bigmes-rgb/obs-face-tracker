@@ -26,6 +26,7 @@
 #include "x70-head-lag.hpp"
 #include "x70-head-path.hpp"
 #include "x70-scale.hpp"
+#include "x70-shot-desk.hpp"
 #include "x70-stage-estimator.hpp"
 #include "x70-status.hpp"
 #include "x70-telemetry.hpp"
@@ -41,6 +42,7 @@ struct x70v2_state
 	bool tel_fast = false, tel_fast_said = false;
 	x70::stage_estimator est;
 	x70::framing_law law;
+	x70::shot_desk shot; // where the pictures that go out a second later should look (the smooth shot)
 	x70::camera_geometry geom;
 	x70::camera_calibrator cal;     // the button's scripted calibration
 	x70::camera_calibrator autocal; // automatic calibration from ordinary movement
@@ -92,6 +94,9 @@ struct x70v2_state
 	// head to the older law. save_calibration: a new calibration is in set.* to be stored.
 	bool tick(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut, bool following,
 		  bool paused, const x70v2_extra &extra, bool &save_calibration);
+	// The smooth shot asks for the picture that came in at t (x70-shot-desk.hpp); weight: how much of the answer it uses
+	// (0 while another camera is on air), for the session log.
+	bool shot_ask(double t, float margin, float weight, float &x, float &y);
 	// For the presenter tracker: how far the picture content moved because the camera turned between two arrival times.
 	bool camera_shift(double t_from, double t_to, float &dx, float &dy) const;
 	bool calibrated() const { return geom.valid(); }
@@ -317,6 +322,7 @@ private:
 		int status_id = 0;
 		bool link_up = false;
 		float sent_vpan = 0;      // the pan speed sent to the head (the law's, eased or held)
+		float shot_w = 0;         // how much of the smooth shot's answer is used now
 		float report_age_ms = -1; // how old the head's newest report is (a spell without reports: it grows)
 	} row;
 

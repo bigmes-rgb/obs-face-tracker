@@ -145,6 +145,19 @@ public:
 			      v2.button_message;
 			return true;
 		}
+		// The smooth shot: "<when the picture came in> <margin> <weight>" -> "<x> <y>", shares of the outgoing picture
+		// (x70-shot-desk.hpp)
+		if (what && strcmp(what, "shot") == 0) {
+			double t = 0.0;
+			float margin = 0.0f, weight = 0.0f, x = 0.0f, y = 0.0f;
+			if (sscanf(in.c_str(), "%lf %f %f", &t, &margin, &weight) != 3 ||
+			    !v2.shot_ask(t, margin, weight, x, y))
+				return false;
+			char b[64];
+			snprintf(b, sizeof b, "%.6f %.6f", x, y);
+			out = b;
+			return true;
+		}
 		return false;
 	}
 	void v2_geom(x70brain::geom_s &g) const override

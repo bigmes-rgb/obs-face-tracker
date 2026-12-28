@@ -1,6 +1,6 @@
 #pragma once
 // The bottom of the Face Tracker dock, under the picture, kept quiet. Calibrate and Record, small (Record turns red and
-// counts down while it records), and "Setup", which opens what is set once and not touched during the service: the
+// counts down while it records), the smooth shot's line with its switch, and "Setup", which opens what is set once and not touched during the service: the
 // source the dock shows, the filter's switch and its window, "Show all region", and "Check for updates". The update line
 // shows by itself only when it has news (a newer build ready, an update or a check running, how an update ended).
 // With no X70 status (another filter, or nothing chosen yet) Calibrate and Record are not there and Setup stays open:
@@ -63,6 +63,8 @@ public:
 	QCheckBox *notrack;
 	X70ElidedLabel *updateLabel, *pluginLabel;
 	QPushButton *updateButton, *pluginButton;
+	X70ElidedLabel *shotLabel;
+	QPushButton *shotButton;
 
 	explicit X70DockTools(QWidget *parent = nullptr) : QWidget(parent)
 	{
@@ -104,6 +106,18 @@ public:
 			open_ = !open_;
 			layout_now();
 		});
+
+		// the smooth shot: what it does now, and its switch
+		shotRow = new QWidget(this);
+		auto *sr = new QHBoxLayout(shotRow);
+		sr->setContentsMargins(2, 0, 0, 0);
+		sr->setSpacing(8);
+		shotLabel = new X70ElidedLabel(shotRow);
+		small(shotLabel, 0.92);
+		shotButton = small(new QPushButton(shotRow));
+		sr->addWidget(shotLabel, 1);
+		sr->addWidget(shotButton, 0);
+		v->addWidget(shotRow);
 
 		// the things set once
 		panel = new QWidget(this);
@@ -236,6 +250,19 @@ public:
 		if (rec->styleSheet() != st)
 			rec->setStyleSheet(st);
 	}
+	// the smooth shot's line: level 0 off, 1 at work, 2 wait; and what a press of its button does
+	void set_shot(const QString &line, int level, const QString &button, const QString &tip)
+	{
+		const QString st = QString("color:%1").arg(level == 1 ? "#8fd19e" : level == 2 ? "#e6c27a" : "#8e98a7");
+		if (shotLabel->styleSheet() != st)
+			shotLabel->setStyleSheet(st);
+		shotLabel->set_full(line);
+		if (shotButton->text() != button)
+			shotButton->setText(button);
+		const QString t = wrapped_tip(tip);
+		if (shotButton->toolTip() != t)
+			shotButton->setToolTip(t);
+	}
 	bool setup_open() const { return open_ || !x70_; }
 	// for the renderer: open or close Setup as a click would
 	void set_setup_open(bool open)
@@ -245,7 +272,7 @@ public:
 	}
 
 private:
-	QWidget *toolsRow, *panel, *footer, *pluginRow;
+	QWidget *toolsRow, *panel, *footer, *pluginRow, *shotRow;
 	QLabel *answer;
 	bool open_ = false, x70_ = false, news_ = false, has_plugin_ = false, plugin_news_ = false;
 
@@ -262,6 +289,7 @@ private:
 	{
 		const bool open = setup_open();
 		toolsRow->setVisible(x70_);
+		shotRow->setVisible(x70_);
 		answer->setVisible(x70_ && !answer->text().isEmpty());
 		setup->setText(QString::fromUtf8(open ? "Setup \xe2\x96\xb4" : "Setup \xe2\x96\xbe")); // up / down
 		panel->setVisible(open);

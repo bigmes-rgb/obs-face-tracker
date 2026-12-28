@@ -170,6 +170,12 @@ int main(int argc, char **argv)
 		tools->enable->setText("Disable filter");
 		tools->enable->setChecked(true);
 		tools->set_x70(true);
+		if (st.setup_open)
+			tools->set_shot("Smooth shot: off", 0, "Switch on", "");
+		else if (st.recording)
+			tools->set_shot("Smooth shot: on (another camera is on air)", 1, "Switch off", "");
+		else
+			tools->set_shot("Smooth shot: on, placing the X70's picture", 1, "Switch off", "");
 		tools->set_setup_open(st.setup_open);
 		if (st.up.tracking) {
 			const auto w = x70update::say_it(st.up);

@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include "plugin-macros.generated.h"
 #include "x70-update.hpp"
+#include "x70-smooth-shot.hpp"
 #include "face-tracker-dock.hpp"
 #include "face-tracker-widget.hpp"
 #include "face-tracker-dock-internal.hpp"
@@ -25,6 +26,7 @@
 #include <QDateTime>
 #include <QToolTip>
 #include <QCursor>
+#include <QMenu>
 #include <QMessageBox>
 #include <memory>
 
@@ -414,11 +416,16 @@ void FTDock::frontendEvent_cb(enum obs_frontend_event event, void *private_data)
 	dock->frontendEvent(event);
 }
 
+static bool obs_is_live()
+{
+	return obs_frontend_streaming_active() || obs_frontend_recording_active();
+}
+
 // One rule with the X70 Head window (its ask_live): something that shows in the stream is asked first while OBS is
 // live (streaming or recording); otherwise it is done at once. True: go ahead.
 static bool ok_if_live(QWidget *parent, const QString &title, const QString &text, const QString &yes)
 {
-	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active())
+	if (!obs_is_live())
 		return true;
 	QMessageBox box(QMessageBox::Question, title, text + "\n\n" + obs_module_text("OBS is live."),
 			QMessageBox::NoButton, parent);
@@ -501,6 +508,8 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 		});
 		connect(recButton, &QPushButton::clicked, this, [this]() { x70Press("record"); });
 	}
+
+	connect(tools->shotButton, &QPushButton::clicked, this, &FTDock::shotButtonClicked);
 
 	// ---- the X70 head: its line, its presets, a fix (x70-head-strip.hpp)
 	head = new FTDockHead();
@@ -869,9 +878,91 @@ void FTDock::updateStatus()
 		recButton->setText(rec_text);
 	tools->set_recording(left >= 0);
 	tools->set_x70(true);
+	updateShot();
 	autoRecordStep(id, left >= 0);
 
 	updateHead(head_address, (int)reversed);
+}
+
+// The smooth shot (src/x70-smooth-shot.hpp): on or off, and what it does right now.
+void FTDock::updateShot()
+{
+	const x70shot::state_s s = x70shot::state();
+	// switched off during the stream, its delay stayed; the stream is over
+	if (s.there && s.enabled && !s.crop && !obs_is_live())
+		x70shot::switch_off(false);
+	const bool on = s.there && s.enabled && s.crop;
+	QString line;
+	int level = 0;
+	if (on && s.filling) {
+		line = obs_module_text("Smooth shot: starting");
+		level = 2;
+	} else if (on && s.steering) {
+		line = obs_module_text("Smooth shot: on, placing the X70's picture");
+		level = 1;
+	} else if (on && s.on_air) {
+		line = obs_module_text("Smooth shot: on, waiting for somebody to follow");
+		level = 2;
+	} else if (on) {
+		line = obs_module_text("Smooth shot: on (another camera is on air)");
+		level = 1;
+	} else if (s.there && s.enabled)
+		line = obs_module_text("Smooth shot: off (still 1 s late until the stream ends)");
+	else
+		line = obs_module_text("Smooth shot: off");
+	tools->set_shot(
+		line, level, obs_module_text(on ? "Switch off" : "Switch on"),
+		obs_module_text(
+			"The stream and the recording run one second late, picture and sound together. In that second the "
+			"plugin already sees where the presenter goes, and places the X70's picture the way a good "
+			"camera operator would. The X70's picture is shown a little closer; the other cameras stay as "
+			"they are. Switch it on before you go live. It stays on for the next time."));
+}
+
+void FTDock::shotButtonClicked()
+{
+	const x70shot::state_s s = x70shot::state();
+	if (s.there && s.enabled && s.crop) {
+		x70shot::switch_off(obs_is_live());
+		updateShot();
+		return;
+	}
+	QString name;
+	if (s.there && s.enabled) { // its delay is still running
+		name = QString::fromUtf8(s.source);
+	} else {
+		OBSSource filter = get_source();
+		obs_source_t *scene = obs_frontend_get_current_scene();
+		const std::vector<std::string> c =
+			x70shot::choices(scene, filter ? obs_filter_get_parent(filter) : nullptr);
+		obs_source_release(scene);
+		if (c.empty()) {
+			QMessageBox::information(
+				this, obs_module_text("Smooth shot"),
+				obs_module_text(
+					"There is no camera or capture card to be seen in this scene. Go to the "
+					"scene you stream, then switch it on."));
+			return;
+		}
+		name = QString::fromStdString(c[0]);
+		if (c.size() > 1) {
+			QMenu menu(this);
+			menu.addSection(obs_module_text("Which one is the picture you stream?"));
+			for (const std::string &n : c)
+				menu.addAction(QString::fromStdString(n))->setData(QString::fromStdString(n));
+			const QAction *a = menu.exec(QCursor::pos());
+			if (!a)
+				return;
+			name = a->data().toString();
+		}
+		if (!ok_if_live(this, obs_module_text("Smooth shot while OBS is live?"),
+				obs_module_text("The stream stands still for one second, once, and runs a second late "
+						"from then on."),
+				obs_module_text("Switch it on")))
+			return;
+	}
+	x70shot::switch_on(name.toUtf8().constData());
+	updateShot();
 }
 
 // The head's service, without any widget: its link, finding it at a new address, and following an update started
@@ -1054,7 +1145,7 @@ void FTDock::updateHead(const std::string &address, int reversed)
 // A newer tracking a check found: switched to now, after a question while OBS is live.
 void FTDock::switchTracking()
 {
-	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
+	const bool live = obs_is_live();
 	if (const int tracking_new = x70update::available()) {
 		bool go = true;
 		if (live && x70update::available_not_closed_cleanly())
@@ -1086,7 +1177,7 @@ void FTDock::switchTracking()
 // question while OBS is live).
 void FTDock::updateAll()
 {
-	const bool live = obs_frontend_streaming_active() || obs_frontend_recording_active();
+	const bool live = obs_is_live();
 	if (x70update::available()) {
 		switchTracking();
 	} else {

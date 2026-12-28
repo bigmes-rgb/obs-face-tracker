@@ -41,6 +41,8 @@ public:
 	// Record starts itself during a service whose logs are being sent (x70-auto-record.hpp)
 	x70::auto_record autoRecord;
 	void autoRecordStep(int status, bool recording);
+	void updateShot();        // the smooth shot's line
+	void shotButtonClicked(); // ... and its switch
 	// LOCK, Release and Pause, right under the status line (x70-follow-row.hpp): lit by who is followed (the
 	// filter's get_follow), refreshed with the status 4 times a second and at once after a press
 	class X70FollowRow *followRow = nullptr;

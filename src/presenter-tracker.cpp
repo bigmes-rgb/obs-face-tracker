@@ -18,9 +18,13 @@ static const float MEAS = 0.03f; // detector box noise, body heights
 // Noise of the shoulder/hip middle from the pose model, body heights. Measured on service footage: 0.007 against
 // 0.010 for the box centre; 0.03 gave the best balance of steadiness and response (tools/core_compare.py).
 static const float CORE_MEAS = 0.03f;
-static const float MID_TAU =
-	3.0f; // s. The visible middle of the body is learned this slowly: a lean is not a new middle
-static const float MID_MAX = 0.10f;    // ... and stays this close to the body core, body heights
+// How fast a look corrects where the body core sits in the follower's box: slowly, now that this box itself goes with the
+// core (pose-anchor.hpp) and the rest is noise.
+static const float CORE_LEARN = 0.1f;
+// ... but two looks in a row this far off to the same side (body heights) are not noise: the follower was started on part
+// of a body. (28 Nov service: the presenter came back in at the picture's edge behind a raised hand. The looks had the
+// body's middle right once the shoulders were in view; what the camera got was up to 9 % of the picture off for 2 s.)
+static const float CORE_OFF = 0.08f, CORE_LEARN_OFF = 0.5f;
 static const float CORE_KEEP = 0.6f;   // s. The core stands for the body this long after it was last measured
 static const float FOL_MEAS = 0.015f;  // follower box noise, body heights (0.3-0.4 % of the width on service footage)
 static const float FOL_JUMP = 0.35f;   // body heights: a follower result this far from the prediction is a jump
@@ -70,8 +74,29 @@ static const int RETAKE_LOOKS = 2;
 // undoes it.
 static const float SIM_SURE = 0.8f;
 static const int WITH_UNDO = 2;
+// When two people cross, a track can go on with the other one's body. Their clothing tells: a track that was somebody
+// else for certain, was at the presenter's place in the last CROSS_S, and since then shows the presenter's clothing
+// (SIM_STRONG) better than what that person wore, is no longer that person. How much better (less CHANGED_NOISE) is added
+// up over looks in a row until it makes CHANGED: two looks when it is plain, a second when the two are alike. A picture
+// of the presenter on a screen matches itself best, and stays barred. And when somebody who was at the presenter's place
+// in the last CROSS_S shows the presenter's clothing better than who is followed does (and better than their own), added
+// up in the same way, the two have changed places.
+static const float CROSS_S = 5.0f, CHANGED = 0.4f, CHANGED_NOISE = 0.05f;
+// Fewer certain looks than this do not hold for good: for a moment two boxes can show two parts of the presenter.
+static const int SURE_LOOKS = 5;
 // One body: this much of the smaller of two boxes of one look lies inside the other (see step 4 of update()).
 static const float SAME_BODY = 0.8f;
+// ... which leaves the boxes that share less than that and still are one body. Somebody who was first seen on another
+// person's body (APART of the smaller box) is perhaps that person's second box until APART_LOOKS looks have found the two
+// apart, and until then takes no look the presenter can have, is not held for somebody "seen together with them", and is
+// not who a LOCK click means. (29 Nov service, a close shot, one arm moving: two half-body boxes, each 76 % inside the
+// other. The second became a person, was nearer to every later look, and the LOCKed presenter was lost for 14 s and
+// again for 12 s in plain view.)
+static const float APART = 0.5f;
+static const int APART_LOOKS = 2;
+static const float SITS = 0.5f;      // overlap (of both together) of a box that is where somebody is expected
+static const float ELSEWHERE = 0.3f; // this much less overlap than somebody else has: expected mostly elsewhere
+static const float SIM_NOT = 0.45f;  // clothing below this is clearly not theirs
 // A person's height in the picture is learnt from the boxes they are found by, but a box shows less of a person far more
 // often than more (a lectern, the picture's edge, a blurred move, a part of them taken for all of them). So a taller
 // box makes them taller as before, while a shorter one makes them shorter by SHRINK_S a second at most, and never one
@@ -86,6 +111,21 @@ static const float SAME_BODY = 0.8f;
 static const float SHRINK_S = 0.125f;
 static const float EDGE_PX = 12.0f, EDGE_TOP = 0.02f, EDGE_BOTTOM = 0.05f, EDGE_SIDE = 0.02f;
 static const float AROUND = 0.8f, AROUND_MAX = 3.0f;
+
+// Do these boxes (x0, y0, x1, y1) lie on one body: most of the smaller one inside the other?
+static bool one_body(const float *a, const float *b)
+{
+	const float ix = std::min(a[2], b[2]) - std::max(a[0], b[0]);
+	const float iy = std::min(a[3], b[3]) - std::max(a[1], b[1]);
+	return ix > 0.0f && iy > 0.0f &&
+	       ix * iy >= APART * std::min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]));
+}
+
+static bool one_body(const pt_det &a, const pt_det &b)
+{
+	const float p[4] = {a.x0, a.y0, a.x1, a.y1}, q[4] = {b.x0, b.y0, b.x1, b.y1};
+	return one_body(p, q);
+}
 
 // The picture's top or bottom edge cuts this box: it shows less than the person's height (pic_h 0: not known, the top
 // edge only)
@@ -149,6 +189,8 @@ void presenter_tracker::shift_for_camera(track_s &tr, double t_from, double t_to
 	tr.core.p += dx;
 	tr.seen_cx += dx;
 	tr.seen_top += dy;
+	tr.own_cx += dx;
+	tr.own_top += dy;
 	tr.born_cx += dx;
 	tr.born_top += dy;
 }
@@ -171,6 +213,7 @@ void presenter_tracker::reset()
 	t_look = 0.0;
 	misses = 0;
 	misses_id = 0;
+	odd_clothes = false;
 }
 
 void presenter_tracker::ax_init(axis_s &a, float p, float r)
@@ -269,13 +312,21 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.t_fol = 0.0;
 	tr.off_cx = tr.off_top = tr.off_core = 0.0f;
 	tr.off_ok = tr.core_off_ok = false;
-	tr.mid_off = 0.0f;
-	tr.has_mid_off = false;
-	tr.t_mid = 0.0;
 	tr.disagree = 0;
 	tr.with_pr = 0;
+	tr.part_of = tr.apart = 0;
 	tr.with_n = 0;
-	tr.with_sure = false;
+	tr.with_sure = 0;
+	tr.has_with_sig = false;
+	memset(tr.with_sig, 0, sizeof(tr.with_sig));
+	tr.t_met = -1e9;
+	tr.changed = 0.0f;
+	tr.swapped = 0.0f;
+	tr.own_cx = (d.x0 + d.x1) * 0.5f;
+	tr.own_top = d.y0;
+	tr.t_own = t;
+	tr.doubt = false;
+	tr.t_doubt = t;
 	tr.pr_like = 0;
 	tr.pr_sim = 0.0f;
 	tr.seen_cx = tr.born_cx = (d.x0 + d.x1) * 0.5f;
@@ -311,21 +362,71 @@ void presenter_tracker::request_lock(float x, float y)
 // Was this person seen together with the presenter (so is not him: WITH_UNDO)?
 bool presenter_tracker::somebody_else(const track_s &o) const
 {
-	return o.with_pr == presenter_id && (o.with_sure || o.pr_like <= WITH_UNDO * o.with_n);
+	return o.with_pr == presenter_id && (o.with_sure >= SURE_LOOKS || o.pr_like <= WITH_UNDO * o.with_n);
 }
 
 // This person was found in the same look as the presenter, whose clothing matched by his_sim (sure: him for certain)
-void presenter_tracker::seen_with_him(track_s &o, float his_sim, bool sure)
+void presenter_tracker::seen_with_him(track_s &o, float his_sim, bool sure, const pt_det &d)
 {
 	if (!sure && o.pr_sim >= his_sim)
 		return; // he looks more like the presenter than the one followed does
 	if (o.with_pr != presenter_id) {
 		o.with_pr = presenter_id;
 		o.with_n = 0;
-		o.with_sure = false;
+		o.with_sure = 0;
+		o.has_with_sig = false;
 	}
 	o.with_n++;
-	o.with_sure = o.with_sure || sure;
+	o.with_sure += sure;
+	if (sure && d.has_sig) {
+		if (!o.has_with_sig)
+			memcpy(o.with_sig, d.sig, sizeof(o.with_sig));
+		else if (similarity(o.with_sig, d.sig) >= SIM_NEW_VIEW)
+			for (int i = 0; i < PT_SIG; i++)
+				o.with_sig[i] += 0.1f * (d.sig[i] - o.with_sig[i]);
+		o.has_with_sig = true;
+	}
+}
+
+// The operator LOCKs this person: what they wear in this look is the presenter's clothing. (It was what their track was
+// first seen with, perhaps minutes before; and a track can have gone over to somebody else since.) Older views that are
+// not like it at all are dropped. And everybody else in the look is somebody else, whose clothing is known from here on.
+// (The recorded service: two people who sat so close that no later look was certain; the one LOCKed turned round, and
+// the other, in the same dark clothes since the LOCK, was taken for them.)
+void presenter_tracker::wears_now(track_s &tr, const std::vector<pt_det> &dets)
+{
+	const auto box_of = [&](const track_s &o) -> const pt_det * {
+		for (const pt_det &d : dets)
+			if (d.has_sig && fabsf((d.x0 + d.x1) * 0.5f - o.seen_cx) <= 0.5f &&
+			    fabsf(d.y0 - o.seen_top) <= 0.5f)
+				return &d;
+		return nullptr;
+	};
+	const pt_det *const d = box_of(tr);
+	if (d) {
+		int n = 1;
+		float sig[PT_GALLERY][PT_SIG] = {};
+		memcpy(sig[0], d->sig, sizeof(sig[0]));
+		for (int i = 0; i < tr.n_sig && n < PT_GALLERY; i++) {
+			const float s = similarity(tr.sig[i], d->sig);
+			if (s >= SIM_SAME && s < SIM_NEW_VIEW)
+				memcpy(sig[n++], tr.sig[i], sizeof(sig[0]));
+		}
+		memcpy(tr.sig, sig, sizeof(tr.sig));
+		tr.n_sig = n;
+		tr.next_sig = n < PT_GALLERY ? n : 1;
+	}
+	tr.doubt = false;
+	tr.own_cx = tr.seen_cx;
+	tr.own_top = tr.seen_top;
+	tr.t_own = t_look;
+	for (track_s &o : tracks) {
+		o.t_met = -1e9; // nobody has crossed in front of them yet
+		o.changed = o.swapped = 0.0f;
+		const pt_det *const od = o.id == tr.id || o.part_of == tr.id ? nullptr : box_of(o);
+		if (d && od && !one_body(*d, *od))
+			seen_with_him(o, 1.0f, true, *od);
+	}
 }
 
 // Is this detection another confirmed person, one seen together with the presenter (so not him)?
@@ -389,11 +490,13 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		// where this person was when this picture was taken: for a followed presenter the follower knows (its
 		// state is already newer than the picture)
 		float rcx = tr.cx.p, rtop = tr.top.p;
+		bool by_fol = false;
 		if (tr.fol && tr.off_ok) {
 			float fcx, ftop;
 			if (fol_at(tr, t, fcx, ftop)) {
 				rcx = fcx + tr.off_cx;
 				rtop = ftop + tr.off_top;
+				by_fol = true;
 			}
 		}
 		const float px0 = rcx - tr.w * 0.5f, px1 = rcx + tr.w * 0.5f;
@@ -426,8 +529,12 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			// clearly someone else's (the follower's own limit, below) cannot take his track; once he has been
 			// gone for coast_time, only his own clothing can (as step 3 asks to take him back). Before this, a
 			// newcomer near where he was became "him" while every place still said LOCKED.
+			// Nor can it when the follower has the presenter beside this box, a quarter of their height or more:
+			// a box that was left over when somebody close by got theirs.
 			if (manual && tr.id == presenter_id && tr.n_sig > 0 && d.has_sig) {
-				const float need = since > coast_time ? SIM_SAME : (misses >= 1 ? 0.45f : 0.0f);
+				const bool beside = by_fol && fabsf(ex) > 0.25f;
+				const float need = since > coast_time ? SIM_SAME
+								      : (misses >= 1 || beside ? 0.45f : 0.0f);
 				if (p.sim < need)
 					continue;
 			}
@@ -449,22 +556,68 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	}
 	std::sort(pairs.begin(), pairs.end(), [](const pair_s &a, const pair_s &b) { return a.cost < b.cost; });
 	std::vector<char> track_used(tracks.size(), 0), det_used(dets.size(), 0);
-	const track_s *const pr0 = presenter(); // (the tracks do not move until step 3)
-	float pr_look_sim = -1.0f;              // how well the presenter's clothing matched where this look found him
-	bool pr_sure = false;                   // ... and him for certain: SIM_SURE against his first view
+	std::vector<int> track_det(tracks.size(), -1); // the box each of them was found by
+	const track_s *const pr0 = presenter();        // (the tracks do not move until step 3)
+	// Who is perhaps only the presenter's second box comes after everybody else, unless what would be left to the
+	// presenter does not look like them.
+	if (pr0) {
+		const auto twin = [&](const pair_s &p) { return tracks[p.ti].part_of == presenter_id; };
+		std::vector<char> tu(tracks.size(), 0), du(dets.size(), 0);
+		float sim = -1.0f;
+		for (const pair_s &p : pairs) {
+			if (twin(p) || tu[p.ti] || du[p.di])
+				continue;
+			tu[p.ti] = du[p.di] = 1;
+			if (tracks[p.ti].id == presenter_id)
+				sim = p.sim;
+		}
+		if (sim >= SIM_SAME)
+			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) { return !twin(p); });
+	}
+	// A presenter the last look saw, and a box that is where they are (SITS): somebody no look has seen since cannot have
+	// it, however well the clothing fits, nor can somebody who is expected mostly elsewhere, unless the clothing is
+	// clearly not the presenter's. (29 Nov service: a passer-by went out of sight behind the presenter and was carried
+	// on there unseen; the clothing of the presenter, now seen from the side, matched that one a little better, and they
+	// got the presenter's box. With looks a little faster the same passer-by, seen in part one look earlier, took it with
+	// a third of the overlap the presenter had.)
+	if (pr0 && misses == 0) {
+		const pair_s *own = NULL;
+		for (const pair_s &p : pairs)
+			if (tracks[p.ti].id == presenter_id) {
+				own = p.iou >= SITS ? &p : NULL;
+				break;
+			}
+		if (own) {
+			const pair_s pr = *own;
+			std::stable_partition(pairs.begin(), pairs.end(), [&](const pair_s &p) {
+				return p.di != pr.di || p.ti == pr.ti ||
+				       (tracks[p.ti].t_seen >= pr0->t_seen &&
+					(p.iou > pr.iou - ELSEWHERE || pr.sim < SIM_NOT));
+			});
+		}
+	}
+	float pr_look_sim = -1.0f; // how well the presenter's clothing matched where this look found him
+	bool pr_sure = false;      // ... and him for certain: SIM_SURE against his first view
 	for (size_t k = 0; k < pairs.size(); k++) {
 		const pair_s &p = pairs[k];
 		if (track_used[p.ti] || det_used[p.di])
 			continue;
 		track_used[p.ti] = det_used[p.di] = 1;
+		track_det[p.ti] = p.di;
 		track_s &tr = tracks[p.ti];
 		const pt_det &d = dets[p.di];
 		if (tr.id == presenter_id) {
 			pr_look_sim = p.sim;
-			pr_sure = !d.has_sig || tr.n_sig == 0 || similarity(tr.sig[0], d.sig) >= SIM_SURE;
+			pr_sure = !d.has_sig || tr.n_sig == 0 ||
+				  (!tr.doubt && similarity(tr.sig[0], d.sig) >= SIM_SURE);
 		} else if (pr0) {
 			tr.pr_sim = d.has_sig && pr0->n_sig > 0 ? track_similarity(*pr0, d) : 0.0f;
-			tr.pr_like = tr.pr_sim >= SIM_STRONG ? tr.pr_like + 1 : 0;
+			// (Who still wears what they wore beside the presenter is no more like the presenter for that: the
+			// recorded songs, 0.70 against 0.97. Unless it is the presenter's own clothing: then the two boxes
+			// were one body, or see with_sure.)
+			const bool own = tr.with_pr == presenter_id && tr.has_with_sig && d.has_sig &&
+					 tr.pr_sim < SIM_SURE && similarity(tr.with_sig, d.sig) >= tr.pr_sim;
+			tr.pr_like = tr.pr_sim >= SIM_STRONG && !own ? tr.pr_like + 1 : 0;
 		}
 		const float dcx = (d.x0 + d.x1) * 0.5f;
 		// A followed presenter: the follower moves the track, and this look (of an older picture) teaches how its
@@ -499,9 +652,14 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 					tr.off_top += 0.3f * ((d.y0 - ftop) - tr.off_top);
 				}
 			}
-			// clothing that is clearly not the presenter's: the follower has slid onto someone else
-			if (tr.id == presenter_id && tr.n_sig > 0 && p.sim < 0.45f)
-				fol_stop = true;
+			// clothing that is clearly not the presenter's: the follower has slid onto someone else. Started again
+			// once, on this look's box; not at every look for as long as the clothing looks different (29 Nov
+			// service, the presenter in half shadow: a start a look for 4 s, on the same box each time)
+			if (tr.id == presenter_id && tr.n_sig > 0) {
+				if (p.sim < 0.45f && !odd_clothes)
+					fol_stop = true;
+				odd_clothes = p.sim < 0.45f;
+			}
 		} else if (again) {
 			ax_init(tr.cx, dcx, MEAS * tr.h);
 			ax_init(tr.top, d.y0, MEAS * tr.h);
@@ -562,28 +720,6 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						cx = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
 					}
 					if (cx > d.x0 && cx < d.x1) {
-						const float hips = sx + (tr.has_hip_off ? tr.hip_off : 0.0f);
-						// the head: eyes, ears and nose, in the upper half of the box
-						float hs = 0.0f;
-						int hn = 0;
-						for (int q = 0; q < 5; q++)
-							if (k[q][2] >= 0.35f && k[q][0] > d.x0 && k[q][0] < d.x1 &&
-							    k[q][1] < d.y0 + 0.5f * (d.y1 - d.y0)) {
-								hs += k[q][0];
-								hn++;
-							}
-						if (hn >= 3) {
-							const float lim = MID_MAX * tr.h;
-							const float o = std::max(
-								-lim,
-								std::min(lim, 0.5f * (hs / (float)hn + hips) - cx));
-							const float a = std::min(
-								1.0f, (float)std::max(0.0, t - tr.t_mid) / MID_TAU);
-							tr.mid_off = tr.has_mid_off ? tr.mid_off + a * (o - tr.mid_off)
-										    : o;
-							tr.has_mid_off = true;
-							tr.t_mid = t;
-						}
 						if (tr.id == presenter_id) {
 							look_core = cx;
 							look_core_ok = true;
@@ -591,10 +727,19 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						if (by_follower) {
 							if (have_f) {
 								const float o = cx - fcx;
-								tr.off_core =
-									tr.core_off_ok
-										? tr.off_core + 0.3f * (o - tr.off_core)
-										: o;
+								const float err = tr.core_off_ok ? o - tr.off_core
+												 : 0.0f;
+								const float both =
+									std::min(fabsf(err), fabsf(tr.core_err));
+								const bool off = err * tr.core_err > 0.0f &&
+										 both > CORE_OFF * tr.h;
+								if (tr.core_off_ok)
+									tr.off_core +=
+										(off ? CORE_LEARN_OFF : CORE_LEARN) *
+										err;
+								else
+									tr.off_core = o;
+								tr.core_err = o - tr.off_core;
 								tr.core_off_ok = true;
 							}
 						} else {
@@ -689,8 +834,6 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						m.x = 0.5f * (sx + (k[11][0] + k[12][0]) * 0.5f);
 					else
 						m.x = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
-					if (tr.has_mid_off)
-						m.x += tr.mid_off;
 					if (m.x <= d.x0 || m.x >= d.x1)
 						m.x = dcx;
 				}
@@ -711,7 +854,7 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 
 		if (d.has_sig && p.iou > 0.5f) {
-			bool alone = true;
+			bool alone = !(manual && tr.id == presenter_id && tr.doubt);
 			for (size_t j = 0; j < tracks.size() && alone; j++) {
 				if ((int)j == p.ti)
 					continue;
@@ -748,19 +891,25 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 
 	// 2b. the follower sits on somebody else: another person this look found is where the follower puts the
 	// presenter (it slid onto someone who crossed in front). Stop it; the looks place the presenter again. (Before,
-	// the camera swung about 2 degrees towards the passer-by and back while every screen said LOCKED.)
+	// the camera swung about 2 degrees towards the passer-by and back while every screen said LOCKED.) Not when the same
+	// look found the presenter nearer to the follower's place: then it is on them, and the other person stands behind.
+	// (29 Nov service, singers in a row behind the presenter: the follower was started again up to 4 times a second.)
 	{
 		const track_s *pf = presenter();
 		float fcx, ftop;
 		if (pf && pf->fol && !pf->fh.empty() && fol_at(*pf, t, fcx, ftop)) {
 			const float px = fcx + (pf->off_ok ? pf->off_cx : 0.0f);
 			const float py = ftop + (pf->off_ok ? pf->off_top : 0.0f);
+			const float own =
+				look_found ? fabsf(0.5f * (look_box[0] + look_box[2]) - px) + fabsf(look_box[1] - py)
+					   : 1e9f;
 			for (size_t j = 0; j < tracks.size(); j++) {
 				const track_s &o = tracks[j];
 				const float ratio = o.h / std::max(1.0f, pf->h);
-				if (o.id != presenter_id && track_used[j] && o.confirmed &&
+				if (o.id != presenter_id && o.part_of != presenter_id && track_used[j] && o.confirmed &&
 				    fabsf(o.cx.p - px) < 0.25f * pf->h && fabsf(o.top.p - py) < 0.25f * pf->h &&
-				    ratio > SIZE_GATE_LO && ratio < SIZE_GATE_HI)
+				    fabsf(o.cx.p - px) + fabsf(o.top.p - py) < own && ratio > SIZE_GATE_LO &&
+				    ratio < SIZE_GATE_HI)
 					fol_stop = fol_bad = true;
 			}
 		}
@@ -769,6 +918,109 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 	// 3. a lost presenter who is back somewhere else: recognised by the clothing. (Manual: in step 2 near where he
 	// was lost, else as a new person below.)
 	track_s *pr = presenter();
+	// ... that track becomes the presenter's
+	const auto becomes = [&](int i) {
+		const track_s o = tracks[i];
+		pr->cx = o.cx;
+		pr->top = o.top;
+		pr->w = o.w;
+		pr->h = std::max(pr->h, o.h); // (o's boxes may have shown less of him: see SHRINK_S)
+		pr->t_state = o.t_state;
+		pr->t_seen = o.t_seen;
+		pr->seen_cx = o.seen_cx;
+		pr->seen_top = o.seen_top;
+		pr->own_cx = o.seen_cx;
+		pr->own_top = o.seen_top;
+		pr->t_own = t;
+		pr->fol = false;
+		fol_stop = true;
+		tracks.erase(tracks.begin() + i);
+		track_det.erase(track_det.begin() + i);
+	};
+	// Two who crossed and changed tracks (see CHANGED).
+	if (pr && manual && pr->n_sig > 0) {
+		const size_t pi = (size_t)(pr - &tracks[0]);
+		const float his = track_det[pi] >= 0 && dets[track_det[pi]].has_sig
+					  ? similarity(pr->sig[0], dets[track_det[pi]].sig)
+					  : 1.0f;
+		if (track_det[pi] >= 0 && !pr->doubt && his >= SIM_STRONG) {
+			pr->own_cx = pr->seen_cx;
+			pr->own_top = pr->seen_top;
+			pr->t_own = t;
+		}
+		bool met = false, rival = false; // rival: somebody else who could be the presenter
+		int now_him = -1;
+		for (size_t i = 0; i < tracks.size(); i++) {
+			track_s &o = tracks[i];
+			if (i == pi || track_det[i] < 0 || !dets[track_det[i]].has_sig) {
+				o.changed = 0.0f;
+				o.swapped = 0.0f;
+				continue;
+			}
+			const pt_det &d = dets[track_det[i]];
+			const auto touches = [&](float cx, float top) {
+				return fabsf(o.cx.p - cx) < 0.5f * (o.w + pr->w) && o.top.p < top + pr->h &&
+				       o.top.p + o.h > top;
+			};
+			if (touches(pr->own_cx, pr->own_top) || touches(pr->cx.p, pr->top.p)) {
+				o.t_met = t;
+				met = met || o.top.p + o.h >= pr->own_top + 0.9f * pr->h; // (not who stands behind)
+			}
+			const float him = similarity(pr->sig[0], d.sig);
+			rival = rival || him >= SIM_SAME;
+			const float own = o.with_pr == presenter_id && o.has_with_sig ? similarity(o.with_sig, d.sig)
+										      : 0.0f;
+			const bool crossed = t - o.t_met < CROSS_S;
+			o.changed = crossed && him >= SIM_STRONG && him > own + CHANGED_NOISE
+					    ? o.changed + him - own - CHANGED_NOISE
+					    : 0.0f;
+			if (o.changed >= CHANGED && o.with_pr == presenter_id && o.has_with_sig) {
+				o.with_pr = o.with_n = o.with_sure = 0;
+				o.has_with_sig = false;
+				memcpy(o.sig[0], d.sig, sizeof(o.sig[0]));
+				o.n_sig = o.next_sig = 1;
+				o.t_born = t; // (somebody new, from here on)
+				o.born_cx = o.seen_cx;
+				o.born_top = o.seen_top;
+			}
+			const float ratio = o.h / std::max(1.0f, pr->h);
+			const float more = him - std::max(his, own) - CHANGED_NOISE;
+			// (who was there before, and was never seen well enough to know what they wear, may have looked like
+			// this all along)
+			const bool can = own > 0.0f || o.t_born > pr->t_own;
+			o.swapped = crossed && can && him >= SIM_SAME && his < SIM_SURE && more > 0.0f &&
+						    ratio > SIZE_GATE_LO && ratio < SIZE_GATE_HI
+					    ? o.swapped + more
+					    : 0.0f;
+			if (o.swapped >= CHANGED && (now_him < 0 || o.swapped > tracks[now_him].swapped))
+				now_him = (int)i;
+		}
+		if (met || track_det[pi] < 0) {
+			pr->doubt = true;
+			pr->t_doubt = t;
+		} else if (pr_look_sim >= SIM_SURE ||
+			   (t - pr->t_doubt > CROSS_S && !rival && pr_look_sim >= SIM_SAME)) {
+			pr->doubt = false; // (the second: they may have turned round, or the light may have changed)
+		}
+		if (now_him >= 0) {
+			// the follower starts on their box in this look, and the body it knew was the other's
+			const int di = track_det[now_him];
+			const pt_det &d = dets[di];
+			becomes(now_him);
+			pr = presenter();
+			track_det[pr - &tracks[0]] = di;
+			look_found = true;
+			look_box[0] = d.x0;
+			look_box[1] = d.y0;
+			look_box[2] = d.x1;
+			look_box[3] = d.y1;
+			look_t = t;
+			look_core_ok = false;
+			pr->has_core = pr->has_tor = pr->off_ok = pr->core_off_ok = false;
+			pr->t_kp = 0.0;
+			pr_look_sim = -1.0f; // (who stood in for him until now is judged from the next look on)
+		}
+	}
 	if (pr && !manual && t - pr->t_seen > coast_time && pr->n_sig > 0) {
 		int back = -1;
 		float back_sim = SIM_SAME;
@@ -838,30 +1090,30 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			}
 		}
 		if (back >= 0) {
-			const track_s o = tracks[back];
-			pr->cx = o.cx;
-			pr->top = o.top;
-			pr->w = o.w;
-			pr->h = std::max(pr->h, o.h); // (o's boxes may have shown less of him: see SHRINK_S)
-			pr->t_state = o.t_state;
-			pr->t_seen = o.t_seen;
-			pr->seen_cx = o.seen_cx;
-			pr->seen_top = o.seen_top;
-			pr->fol = false;
-			fol_stop = true;
+			becomes(back);
 			pr_look_sim = back_sim;
-			tracks.erase(tracks.begin() + back);
 		}
 	}
 
+	// Found as two bodies often enough: somebody of their own (see APART).
+	for (size_t i = 0; i < tracks.size(); i++)
+		if (tracks[i].part_of && track_det[i] >= 0)
+			for (size_t j = 0; j < tracks.size(); j++)
+				if (tracks[j].id == tracks[i].part_of && track_det[j] >= 0 &&
+				    !one_body(dets[track_det[i]], dets[track_det[j]]) &&
+				    ++tracks[i].apart >= APART_LOOKS)
+					tracks[i].part_of = 0;
 	// Whoever this look found together with the presenter, while his own clothing confirmed him, is somebody else
-	// (an interpreter, a picture of him on a screen): in manual mode never taken for him later.
+	// (an interpreter, a picture of him on a screen): in manual mode never taken for him later. Not when the two boxes
+	// can be one body: with an arm out they were, now one and now the other, and what "the other" wore was theirs.
 	pr = presenter();
 	const bool pr_here = pr && pr->t_seen >= t && pr_look_sim >= SIM_SAME;
+	const int here = pr_here ? track_det[pr - &tracks[0]] : -1;
 	if (pr_here)
 		for (size_t i = 0; i < tracks.size(); i++)
-			if (tracks[i].id != presenter_id && tracks[i].t_seen >= t)
-				seen_with_him(tracks[i], pr_look_sim, pr_sure);
+			if (tracks[i].id != presenter_id && tracks[i].part_of != presenter_id && track_det[i] >= 0 &&
+			    (here < 0 || !one_body(dets[track_det[i]], dets[here])))
+				seen_with_him(tracks[i], pr_look_sim, pr_sure, dets[track_det[i]]);
 
 	// 4. detections nobody claimed are new people. One body, one person: a box that lies inside a bigger box of the
 	// same look is a part of that body (the detector's second answer for his upper body, a hand, a head), and a box
@@ -889,8 +1141,25 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			qh = q->h;
 		}
 	}
+	// The operator points at somebody: that there is somebody is certain, and a box the detector is not sure of will do.
+	// (Uncut shots of 29 Nov 2026: in wide shots, people of 60 to 75 px in a picture 360 px high scored 0.31 to 0.44,
+	// and LOCK on them took somebody bigger in the audience.)
+	int pointed = -1;
+	for (size_t di = 0; di < dets.size() && have_request; di++) {
+		const pt_det &d = dets[di];
+		const float cut = 0.1f * (d.y1 - d.y0);
+		if (d.score < conf_keep || req_x < d.x0 - cut || req_x > d.x1 + cut || req_y < d.y0 - cut ||
+		    req_y > d.y1 + cut)
+			continue;
+		const auto off = [&](const pt_det &o) {
+			return hypotf(0.5f * (o.x0 + o.x1) - req_x, 0.75f * o.y0 + 0.25f * o.y1 - req_y);
+		};
+		if (pointed < 0 || off(d) < off(dets[pointed]))
+			pointed = (int)di;
+	}
+	const size_t known = tracks.size(); // (those after them were born in this look)
 	for (size_t di = 0; di < dets.size(); di++) {
-		if (!det_used[di] && dets[di].score >= conf_new) {
+		if (!det_used[di] && (dets[di].score >= conf_new || (int)di == pointed)) {
 			bool same_body = false;
 			if (qh > 0.0f) {
 				const pt_det &a = dets[di];
@@ -923,11 +1192,22 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			const track_s *q = presenter();
 			const float like = q && q->n_sig > 0 && dets[di].has_sig ? track_similarity(*q, dets[di])
 										 : 0.0f;
+			// on whose body (the presenter's first)?
+			int on = 0;
+			const float box[4] = {dets[di].x0, dets[di].y0, dets[di].x1, dets[di].y1},
+				    qb[4] = {qx0, qy0, qx1, qy1};
+			if (qh > 0.0f && one_body(box, qb))
+				on = presenter_id;
+			for (size_t j = 0; j < known; j++)
+				if (track_det[j] >= 0 && one_body(dets[di], dets[track_det[j]]) &&
+				    (on == 0 || tracks[j].id == presenter_id))
+					on = tracks[j].part_of ? tracks[j].part_of : tracks[j].id;
 			start_track(dets[di], t);
+			tracks.back().part_of = on;
 			tracks.back().pr_sim = like;
 			tracks.back().pr_like = like >= SIM_STRONG ? 1 : 0;
-			if (pr_here)
-				seen_with_him(tracks.back(), pr_look_sim, pr_sure);
+			if (pr_here && on != presenter_id)
+				seen_with_him(tracks.back(), pr_look_sim, pr_sure, dets[di]);
 		}
 	}
 
@@ -970,9 +1250,14 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 		}
 		lock_answers++;
 		lock_found = best != nullptr;
+		const int on = best ? best->part_of : 0; // a second box on somebody's body: that person
+		for (size_t i = 0; i < tracks.size() && on; i++)
+			if (tracks[i].id == on && t - tracks[i].t_seen <= 0.5)
+				best = &tracks[i];
 		if (best) {
 			presenter_id = best->id;
 			lost_reported = false;
+			wears_now(*presenter(), dets);
 			say("locked by the operator", best);
 		} else {
 			say("lock requested, but nobody is in view", nullptr);
@@ -1198,11 +1483,14 @@ void presenter_tracker::follow_started()
 			ax_init(pr->core, look_core, CORE_MEAS * pr->h);
 			pr->has_core = true;
 			pr->t_core = look_t;
-		} else if (pr->has_core && fabsf(pr->core.p - lcx) > 0.25f * (look_box[2] - look_box[0])) {
-			pr->has_core = false; // where the follower had it, not in this box
 		}
 		pr->t_state = look_t;
 	}
+	// A body core from before that is not in the middle of this box is where the follower, or a track that ran on
+	// without looks, had it: not theirs. (29 Nov service: after a stop it was kept, 100 of 640 px beside the box, and
+	// every place handed on was that far off for a second.)
+	if (!look_core_ok && pr->has_core && fabsf(pr->core.p - lcx) > 0.25f * (look_box[2] - look_box[0]))
+		pr->has_core = false;
 	pr->fol = true;
 	pr->fh.clear();
 	pr->t_fol = pr->t_state;
@@ -1210,6 +1498,7 @@ void presenter_tracker::follow_started()
 	pr->off_ok = true;
 	pr->core_off_ok = look_core_ok || pr->has_core;
 	pr->off_core = look_core_ok ? look_core - lcx : (pr->has_core ? pr->core.p - lcx : 0.0f);
+	pr->core_err = 0.0f;
 	pr->disagree = 0;
 	fol_bad = false;
 	fol_stop = false;
@@ -1298,7 +1587,7 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	{
 		measurement m;
 		m.t = t;
-		m.x = fcx + (pr->core_off_ok ? pr->off_core + (pr->has_mid_off ? pr->mid_off : 0.0f) : pr->off_cx);
+		m.x = fcx + (pr->core_off_ok ? pr->off_core : pr->off_cx);
 		m.y_head = zt + (pr->has_head ? pr->head_y * pr->h : 0.5f * head_size(*pr));
 		m.body_h = pr->h;
 		m.precise = true;

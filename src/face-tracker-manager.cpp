@@ -333,6 +333,12 @@ inline void face_tracker_manager::stage_to_detector()
 				presenter.manual = follow_manual;
 				presenter.update(persons, presenter_det_time);
 				look_count++;
+				{
+					float b[4] = {0, 0, 0, 0};
+					const bool have = presenter.predict(presenter_det_time, b[0], b[1], b[2], b[3]);
+					pace.looked(shares, (double)os_gettime_ns() * 1e-9,
+						    have && presenter.following(), b, persons);
+				}
 				// How old the tracker's knowledge is on average: the age of this look now, plus half the
 				// time until the next one. The camera's movement is tuned to this (a slow PC gets a
 				// slower, steadier camera instead of an overshooting one).
@@ -386,7 +392,17 @@ inline void face_tracker_manager::stage_to_detector()
 		detector_in_progress = false;
 	}
 
-	if ((next_tick_stage_to_detector - tick_cnt) > 0) {
+	bool wait = (next_tick_stage_to_detector - tick_cnt) > 0;
+#ifdef WITH_NCNN
+	// while the follower has them and nothing is new, the detector keeps to its share of a thread (work-pace.hpp)
+	if (auto *d = detector_engine == engine_person && presenter.following()
+			      ? dynamic_cast<face_detector_person *>(detect)
+			      : nullptr) {
+		const double now_s = (double)os_gettime_ns() * 1e-9;
+		wait |= now_s - look_start_s < pace.gap(shares, now_s, 0.0, (float)d->last_ms());
+	}
+#endif
+	if (wait) {
 		detect->unlock();
 		return;
 	}
@@ -433,6 +449,7 @@ inline void face_tracker_manager::stage_to_detector()
 #endif
 		detect->signal();
 		diag_detect_start_ns = os_gettime_ns();
+		look_start_s = (double)diag_detect_start_ns * 1e-9;
 		detector_in_progress = true;
 		detect_tick = tick_cnt;
 		if (detector_engine == engine_person) { // no per-face tracker in this mode
@@ -590,6 +607,14 @@ void face_tracker_manager::stage_to_follower()
 	}
 	if (presenter.following() && follow_latency > 0.0f)
 		look_latency = follow_latency;
+	if (follow_pose != pose_on) {
+		follow_pose = pose_on;
+		char *fp = pose_on ? obs_module_file(DIR_POSE "/movenet_lightning.param") : nullptr;
+		char *fb = pose_on ? obs_module_file(DIR_POSE "/movenet_lightning.bin") : nullptr;
+		follow->set_pose(fp && fb ? fp : "", fp && fb ? fb : "");
+		bfree(fp);
+		bfree(fb);
+	}
 	if (!follow_on || !follow->following())
 		return;
 	auto cvtex = get_cvtex();
@@ -720,6 +745,7 @@ static void update_detector(face_tracker_manager *ftm, enum face_tracker_manager
 #ifdef WITH_NCNN
 	delete ftm->follow;
 	ftm->follow = nullptr;
+	ftm->follow_pose = false;
 	if (detector_engine == face_tracker_manager::engine_person) {
 		char *f[4] = {obs_module_file(DIR_FOLLOW "/nanotrack_backbone.param"),
 			      obs_module_file(DIR_FOLLOW "/nanotrack_backbone.bin"),

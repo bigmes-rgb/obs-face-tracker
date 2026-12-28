@@ -8,7 +8,8 @@
 #include <dlib/matrix.h>
 #include "pt-det.hpp"
 
-#define PD_INPUT_SIZE 416 // the network's input, pixels square
+#define PD_INPUT_SIZE 416 // the longer side of the network's input, pixels
+#define PD_GREY 16        // at least this much grey under or beside the picture (when there is room)
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits
 #define PD_NMS_IOU 0.45f
 
@@ -22,11 +23,17 @@ static inline float pd_box_iou(const pt_det &a, const pt_det &b)
 	return inter / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter);
 }
 
-// Colours of the clothing: a coarse colour histogram of the middle of the upper body. Used by the presenter lock
-// to tell people apart. (x0..y1 are in the coordinates of img.)
+// Colours of the clothing: a histogram of the middle of the upper body, its upper and lower half apart. Used by the
+// presenter lock to tell people apart. (x0..y1 are in the coordinates of img.) Its bins are brightness by warmth (how
+// much redder than blue), as clothing is mostly dark, grey or white: a histogram of red, green and blue put most people
+// in the same few bins. Each pixel counts for the four bins around its colour, by how near it is to each: with hard edges
+// a little more light moved a dark suit from one bin to the next. (Recorded services, 20 clips: 12.7 % of the other
+// people's looks were more like the presenter than a tenth of the presenter's own were; now 2.9 %.)
 static inline void pd_clothing_signature(const dlib::matrix<dlib::rgb_pixel> &img, pt_det &d, float x0, float y0,
 					 float x1, float y1)
 {
+	static const int LUM = 6, WARM = 5; // bins
+	static_assert(2 * LUM * WARM <= PT_SIG, "the histogram fits");
 	const float w = x1 - x0, h = y1 - y0;
 	const int ax0 = std::max(0, (int)(x0 + 0.25f * w)), ax1 = std::min((int)img.nc(), (int)(x1 - 0.25f * w));
 	const int ay0 = std::max(0, (int)(y0 + 0.20f * h)), ay1 = std::min((int)img.nr(), (int)(y0 + 0.60f * h));
@@ -35,16 +42,26 @@ static inline void pd_clothing_signature(const dlib::matrix<dlib::rgb_pixel> &im
 		d.sig[i] = 0.0f;
 	if (ax1 - ax0 < 2 || ay1 - ay0 < 2 || (ax1 - ax0) * (ay1 - ay0) < 20)
 		return;
-	int n = 0;
+	const int half = (ay1 - ay0) / 2;
 	for (int y = ay0; y < ay1; y++) {
+		const bool upper = y - ay0 < half;
+		float *const to = d.sig + (upper ? 0 : LUM * WARM);
+		const float share = 0.5f / (float)((upper ? half : ay1 - ay0 - half) * (ax1 - ax0));
 		for (int x = ax0; x < ax1; x++) {
 			const dlib::rgb_pixel &px = img(y, x);
-			d.sig[(px.red >> 6) * 16 + (px.green >> 6) * 4 + (px.blue >> 6)] += 1.0f;
-			n++;
+			const float lum = 0.299f * px.red + 0.587f * px.green + 0.114f * px.blue;
+			const float warm = (0.713f * (px.red - lum) - 0.564f * (px.blue - lum)) / 40.0f; // -1..1
+			const float l = std::min(1.0f, sqrtf(lum / 255.0f)) * (LUM - 1);
+			const float c = std::min(1.0f, std::max(0.0f, (warm + 1.0f) * 0.5f)) * (WARM - 1);
+			const int il = std::min(LUM - 2, (int)l), ic = std::min(WARM - 2, (int)c);
+			const float fl = l - (float)il, fc = c - (float)ic;
+			float *const b = to + il * WARM + ic;
+			b[0] += share * (1.0f - fl) * (1.0f - fc);
+			b[1] += share * (1.0f - fl) * fc;
+			b[WARM] += share * fl * (1.0f - fc);
+			b[WARM + 1] += share * fl * fc;
 		}
 	}
-	for (int i = 0; i < PT_SIG; i++)
-		d.sig[i] /= (float)n;
 	d.has_sig = true;
 }
 
@@ -86,17 +103,29 @@ static inline bool pd_pose(ncnn::Net &net, const dlib::matrix<dlib::rgb_pixel> &
 	    (int)center.total() < f * f)
 		return false;
 
-	// 1. where the middle of the person is
+	// 1. where the middle of the person is: of everybody in the crop, whoever is strongest for how near they are to the
+	// middle of the box (the model's own recipe; without it, somebody passing close by was taken for them)
 	const float *ce = center;
+	const float gx = ((0.5f * (bx0 + bx1) - (float)cx0) * r + (float)px) / 4.0f;
+	const float gy = ((0.5f * (by0 + by1) - (float)cy0) * r + (float)py) / 4.0f;
 	int best = 0;
-	for (int i = 1; i < f * f; i++)
-		if (ce[i] > ce[best])
+	float best_c = -1.0f;
+	for (int i = 0; i < f * f; i++) {
+		const float dx = (float)(i % f) - gx, dy = (float)(i / f) - gy;
+		const float w = ce[i] / (sqrtf(dx * dx + dy * dy) + 1.8f);
+		if (w > best_c) {
+			best_c = w;
 			best = i;
+		}
+	}
 	const int cy = best / f, cx = best % f;
-	// 2. from there the model points roughly at each body point; 3. the exact spot is the strongest response near it
+	// 2. from there the model points roughly at each body point; 3. the exact spot is the strongest response near it.
+	// Both answers come as y, x of the first point, y, x of the second, ... (Read as all y, then all x until 27 Dec 2026:
+	// every point got another point's correction, up to 5 cells, and the body's middle sat 5 to 10 % of the body's height
+	// to the right of where it is.)
 	const float *rg = regress.channel(cy).row(cx);
 	for (int k = 0; k < PT_KP; k++) {
-		const float ry = rg[k] + (float)cy, rx = rg[k + PT_KP] + (float)cx;
+		const float ry = rg[2 * k] + (float)cy, rx = rg[2 * k + 1] + (float)cx;
 		float best_w = -1.0f;
 		int ky = 0, kx = 0;
 		for (int y = 0; y < f; y++) {
@@ -112,8 +141,8 @@ static inline bool pd_pose(ncnn::Net &net, const dlib::matrix<dlib::rgb_pixel> &
 			}
 		}
 		const float *of = offset.channel(ky).row(kx);
-		const float yy = ((float)ky + of[k]) / (float)f * PD_POSE_SIZE;
-		const float xx = ((float)kx + of[k + PT_KP]) / (float)f * PD_POSE_SIZE;
+		const float yy = ((float)ky + of[2 * k]) / (float)f * PD_POSE_SIZE;
+		const float xx = ((float)kx + of[2 * k + 1]) / (float)f * PD_POSE_SIZE;
 		kp[k][0] = (xx - (float)px) / r + (float)cx0;
 		kp[k][1] = (yy - (float)py) / r + (float)cy0;
 		kp[k][2] = heat.channel(ky).row(kx)[k];
@@ -242,22 +271,27 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 		*ego_dx = dx / r * scale;
 		*ego_dy = dy / r * scale;
 	}
+	// The network takes any size that is a multiple of 32: only as much grey as that needs is added. (A 16:9 picture
+	// in a square input was 44 % grey, and the network works as hard on grey as on the picture.) But some grey always:
+	// it was trained with it, and without any it found 45 people of under 90 px where it finds 59 with 32 rows of it
+	// (pictures of 640 x 296; for 16:9 it is 22 rows).
+	const int iw = std::min(PD_INPUT_SIZE, (tw + PD_GREY + 31) / 32 * 32);
+	const int ih = std::min(PD_INPUT_SIZE, (th + PD_GREY + 31) / 32 * 32);
 	ncnn::Mat padded;
-	ncnn::copy_make_border(resized, padded, 0, PD_INPUT_SIZE - th, 0, PD_INPUT_SIZE - tw, ncnn::BORDER_CONSTANT,
-			       114.0f);
+	ncnn::copy_make_border(resized, padded, 0, ih - th, 0, iw - tw, ncnn::BORDER_CONSTANT, 114.0f);
 
 	// The network's first step ("focus"): each 2x2 block of pixels becomes four values side by side.
-	const int half = PD_INPUT_SIZE / 2;
-	ncnn::Mat in(half, half, 12);
+	const int half_w = iw / 2, half_h = ih / 2;
+	ncnn::Mat in(half_w, half_h, 12);
 	static const int dy[4] = {0, 1, 0, 1}, dx[4] = {0, 0, 1, 1};
 	for (int g = 0; g < 4; g++) {
 		for (int c = 0; c < 3; c++) {
 			const ncnn::Mat src = padded.channel(c);
 			float *dst = in.channel(g * 3 + c);
-			for (int y = 0; y < half; y++) {
+			for (int y = 0; y < half_h; y++) {
 				const float *row = src.row(y * 2 + dy[g]);
-				for (int x = 0; x < half; x++)
-					dst[y * half + x] = row[x * 2 + dx[g]];
+				for (int x = 0; x < half_w; x++)
+					dst[y * half_w + x] = row[x * 2 + dx[g]];
 			}
 		}
 	}
@@ -276,9 +310,9 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 	int row = 0;
 	static const int strides[3] = {8, 16, 32};
 	for (int si = 0; si < 3 && row < out.h; si++) {
-		const int s = strides[si], n = PD_INPUT_SIZE / s;
-		for (int gy = 0; gy < n && row < out.h; gy++) {
-			for (int gx = 0; gx < n && row < out.h; gx++, row++) {
+		const int s = strides[si], nx = iw / s, ny = ih / s;
+		for (int gy = 0; gy < ny && row < out.h; gy++) {
+			for (int gx = 0; gx < nx && row < out.h; gx++, row++) {
 				const float *o = out.row(row);
 				const float score = o[4] * o[5];
 				if (score < PD_CONF_MIN)

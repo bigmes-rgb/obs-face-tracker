@@ -7,6 +7,7 @@
 #define NOMINMAX
 #endif
 #endif
+#include "follow-body.hpp"
 #include "body-follower.hpp"
 
 #include <obs-module.h>
@@ -21,6 +22,10 @@
 #else
 #include <sys/resource.h>
 #endif
+
+// s between two pictures taken with the pose model on, at least: every second one of 30 a second
+static const double PICTURE_EVERY = 0.055;
+static const work_pace SHARES;
 
 follower_thread::follower_thread()
 {
@@ -57,6 +62,18 @@ void follower_thread::set_models(const std::string &bp, const std::string &bb, c
 	pthread_mutex_unlock(&mutex);
 }
 
+void follower_thread::set_pose(const std::string &param, const std::string &bin)
+{
+	pthread_mutex_lock(&mutex);
+	if (pose_model[0] != param || pose_model[1] != bin) {
+		pose_model[0] = param;
+		pose_model[1] = bin;
+		pose_changed = true;
+		pthread_cond_signal(&cond);
+	}
+	pthread_mutex_unlock(&mutex);
+}
+
 bool follower_thread::model_error()
 {
 	pthread_mutex_lock(&mutex);
@@ -68,8 +85,11 @@ bool follower_thread::model_error()
 bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t)
 {
 	pthread_mutex_lock(&mutex);
-	const bool take = !busy && !frame_new;
+	const bool take = !busy && !frame_new && !(pose_ok && t >= taken_t && t - taken_t < PICTURE_EVERY) &&
+			  pictures.due(SHARES, t, run_ms);
 	if (take) {
+		taken_t = t;
+		pictures.ran(SHARES, t, run_ms);
 		frame = tex;
 		frame_t = t;
 		frame_new = true;
@@ -137,9 +157,11 @@ void *follower_thread::thread_main(void *p)
 void follower_thread::loop()
 {
 	dlib::matrix<dlib::rgb_pixel> img;
+	ncnn::Net pose;
+	pose_anchor body;
 	pthread_mutex_lock(&mutex);
 	while (!quit) {
-		if (!model_changed && !anchor_new && !frame_new && !stop_req) {
+		if (!model_changed && !pose_changed && !anchor_new && !frame_new && !stop_req) {
 			pthread_cond_wait(&cond, &mutex);
 			continue;
 		}
@@ -156,6 +178,25 @@ void follower_thread::loop()
 			pthread_mutex_lock(&mutex);
 			model_bad = !ok;
 			is_following = false;
+			busy = false;
+			continue;
+		}
+		if (pose_changed) {
+			const std::string p0 = pose_model[0], p1 = pose_model[1];
+			pose_changed = false;
+			busy = true;
+			pthread_mutex_unlock(&mutex);
+			pose.clear();
+			pose.opt.use_vulkan_compute = false;
+			pose.opt.num_threads = 1;
+			const bool ok = !p0.empty() && !p1.empty() && pose.load_param(p0.c_str()) == 0 &&
+					pose.load_model(p1.c_str()) == 0;
+			if (!ok && !p0.empty())
+				blog(LOG_ERROR, "follower: could not load the pose model '%s'; following without it",
+				     p0.c_str());
+			body.start();
+			pthread_mutex_lock(&mutex);
+			pose_ok = ok;
 			busy = false;
 			continue;
 		}
@@ -179,6 +220,7 @@ void follower_thread::loop()
 					  (int)img.nc() * 3, b[0] / s, b[1] / s, b[2] / s, b[3] / s);
 				ok = bf->started();
 			}
+			body.start();
 			pthread_mutex_lock(&mutex);
 			busy = false;
 			// a stop asked for while starting wins
@@ -188,6 +230,7 @@ void follower_thread::loop()
 		if (frame_new) {
 			std::shared_ptr<texture_object> tex = frame;
 			const double t = frame_t;
+			const bool with_pose = pose_ok;
 			frame.reset();
 			frame_new = false;
 			if (!is_following)
@@ -201,16 +244,28 @@ void follower_thread::loop()
 				const float s = tex->scale > 0 ? tex->scale : 1.0f;
 				ok = bf->follow((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
 						(int)img.nc() * 3, r.x0, r.y0, r.x1, r.y1, r.score);
-				r.x0 *= s;
-				r.y0 *= s;
-				r.x1 *= s;
-				r.y1 *= s;
+				float b[4] = {r.x0, r.y0, r.x1, r.y1};
+				const float raw[4] = {r.x0, r.y0, r.x1, r.y1};
+				if (ok && with_pose && follow_body(pose, img, body, b) && body.left(raw)) {
+					body.fresh(raw, b);
+					bf->start((const unsigned char *)&img(0, 0), (int)img.nc(), (int)img.nr(),
+						  (int)img.nc() * 3, b[0], b[1], b[2], b[3]);
+					body.start();
+				}
+				r.x0 = b[0] * s;
+				r.y0 = b[1] * s;
+				r.x1 = b[2] * s;
+				r.y1 = b[3] * s;
 			}
-			r.ms = (int)((os_gettime_ns() - t0) / 1000000);
+			const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;
+			r.ms = (int)ms;
 			pthread_mutex_lock(&mutex);
+			run_ms = run_ms <= 0.0f ? ms : run_ms + 0.1f * (std::min(ms, 4.0f * run_ms) - run_ms);
 			busy = false;
 			// a new anchor or a stop arrived meanwhile: this result belongs to the old start
 			if (ok && is_following && !anchor_new && !stop_req) {
+				const float b[4] = {r.x0, r.y0, r.x1, r.y1};
+				pictures.at(r.t, b);
 				results.push_back(r);
 				if (results.size() > 64)
 					results.erase(results.begin());

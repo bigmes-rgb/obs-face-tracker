@@ -96,7 +96,7 @@ public:
 	struct measurement
 	{
 		double t;     // when that picture arrived
-		float x;      // the visible middle of the body (body core + mid_off), or the box middle without a pose
+		float x;      // body core (middle of shoulders and hips), or the box middle when the pose is not known
 		float y_head; // middle of the face (from the pose), or a head's height below the box top
 		float body_h; // box height
 		bool precise; // from the per-frame follower
@@ -149,13 +149,6 @@ private:
 		double t_core; // when the core was last measured
 		float hip_off; // hips' middle minus shoulders' middle, px (smoothed)
 		bool has_hip_off;
-		// Where people see him in the picture, less the body core, px: the middle between his head and his hips,
-		// averaged over MID_TAU. He stands turned to one side for most of a sermon, and the model's shoulders are
-		// then off to the side of what one sees. (27 Dec 2026: the core was 3 % of the width beside the middle of
-		// his box for the whole message, 99 % of the time to the same side, and he stood that much off the middle.)
-		float mid_off;
-		bool has_mid_off;
-		double t_mid; // when it was last measured
 		// follower
 		bool fol;     // positions between looks come from the follower
 		double t_fol; // its last result
@@ -166,15 +159,31 @@ private:
 		};
 		std::vector<fh_s> fh; // its recent boxes (centre and top), to compare with looks of older pictures
 		float off_cx, off_top, off_core; // detector box centre / top and body core, less the follower's box
+		float core_err = 0.0f;           // ... what was left of the last look's disagreement with off_core
 		bool off_ok, core_off_ok;
 		int disagree; // looks in a row that put the presenter elsewhere than the follower
 		bool hands_up;
 		// Manual: whether this person may be taken for a lost presenter (update, step 3)
-		int with_pr;    // the presenter this person was seen together with (then it is not him), 0 = none
-		int with_n;     // ... in how many looks
-		bool with_sure; // ... and at least once beside him for certain
-		int pr_like;    // looks in a row in which this person's clothing matched the presenter's (SIM_STRONG)
-		float pr_sim;   // ... how well it did in the last of them
+		int with_pr;   // the presenter this person was seen together with (then it is not him), 0 = none
+		int with_n;    // ... in how many looks
+		int with_sure; // ... and in how many of them beside him for certain (SURE_LOOKS)
+		float with_sig[PT_SIG]; // ... and what this person wore then
+		bool has_with_sig;
+		double t_met; // when this person was last where the presenter is followed, or was last seen for certain
+		float own_cx, own_top; // the presenter: that place
+		double t_own;          // ... and when that was
+		// ... somebody has been there since, or a look has missed them: perhaps it is not the presenter who is
+		// followed, and their clothing is not learned until a look is sure of them (SIM_SURE) with nobody there, or
+		// CROSS_S have passed since (t_doubt) with nobody in view who could be them instead
+		bool doubt;
+		double t_doubt;
+		float changed; // looks in a row: how much more this track shows the presenter's clothing than that
+		float swapped; // ... and how much more than who is followed as the presenter does
+		// Born on this person's body (0: on nobody's): perhaps only their second box, until APART_LOOKS looks have found
+		// the two as two bodies
+		int part_of, apart;
+		int pr_like;  // looks in a row in which this person's clothing matched the presenter's (SIM_STRONG)
+		float pr_sim; // ... how well it did in the last of them
 		float seen_cx, seen_top; // box centre and top where a look last saw this person
 		float born_cx, born_top; // ... and where this person was first seen
 		double t_born;
@@ -218,12 +227,14 @@ private:
 	// The looks, not the clock, say whether he is seen (see state()).
 	double t_look = 0.0;                        // picture time of the newest look
 	int misses = 0;                             // looks in a row that did not find the presenter
+	bool odd_clothes = false;                   // the last look's clothing on the presenter was clearly not theirs
 	int misses_id = 0;                          // ... counted for this presenter
 	static constexpr double LOOK_STALL_S = 2.0; // no look back for this long after coast_time: lost all the same
 	bool lost_now(const track_s &pr) const;
 	void start_track(const pt_det &d, double t);
 	bool somebody_else(const track_s &o) const;
-	void seen_with_him(track_s &o, float his_sim, bool sure);
+	void seen_with_him(track_s &o, float his_sim, bool sure, const pt_det &d);
+	void wears_now(track_s &tr, const std::vector<pt_det> &dets);
 	bool on_another(const pt_det &d, int skip) const;
 	void say(const char *what, const track_s *tr);
 };

@@ -149,6 +149,14 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-follow-state.cpp src/presenter-tracker.cpp -o test-follow-state
           ./test-follow-state
+      - name: The follower's box put where the body is (slips onto the pulpit, raised arms, somebody beside them)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor
+          ./test-pose-anchor
+      - name: How often the detector, the follower and the pose run
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-work-pace.cpp -o test-work-pace
+          ./test-work-pace
       - name: The wide shot while the person is out of sight (when OBS switches to it and back, losses noted)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-wide-fallback.cpp -o test-wide-fallback

@@ -1,0 +1,223 @@
+// Is the X70 on air, and how late is the program picture against its own feed? (src/x70-feed-match.*), on made-up
+// pictures: a hall seen by three cameras, the X70 turning; the program fades between them, over another cable.
+//   g++ -O2 -std=c++17 tests/test-x70-feed-match.cpp src/x70-feed-match.cpp -o test-x70-feed-match
+#include "../src/x70-feed-match.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+static int failures = 0;
+static void check(bool ok, const char *what, double value, const char *cond)
+{
+	printf("  [%s] %-72s %8.4f   (pass: %s)\n", ok ? " ok " : "FAIL", what, value, cond);
+	failures += !ok;
+}
+
+static constexpr int W = 256, H = 144;
+
+// The hall in front of a camera: soft shapes, different for each camera ('cam'), seen from the angle 'pan' (widths).
+struct hall
+{
+	std::vector<float> a, f, p, g;
+	explicit hall(unsigned seed)
+	{
+		std::mt19937 r(seed);
+		std::uniform_real_distribution<float> u(0, 1);
+		for (int i = 0; i < 14; i++) {
+			a.push_back(11 + 28 * u(r));
+			f.push_back(1.5f + 14 * u(r));
+			p.push_back(6.3f * u(r));
+			g.push_back(1 + 9 * u(r));
+		}
+	}
+	void see(float pan, float person, std::vector<float> &out) const
+	{
+		out.resize((size_t)W * H);
+		std::vector<float> cx((size_t)W * a.size()), cy((size_t)H * a.size());
+		for (size_t i = 0; i < a.size(); i++) {
+			for (int x = 0; x < W; x++)
+				cx[i * W + (size_t)x] = a[i] * std::sin(f[i] * ((float)x / W + pan) * 3.0f + p[i]);
+			for (int y = 0; y < H; y++)
+				cy[i * H + (size_t)y] = std::cos(g[i] * (float)y / H + 2 * p[i]);
+		}
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < W; x++) {
+				float v = 110;
+				for (size_t i = 0; i < a.size(); i++)
+					v += cx[i * W + (size_t)x] * cy[i * H + (size_t)y];
+				const float dx = ((float)x / W - 0.5f - person + pan) / 0.07f,
+					    dy = ((float)y / H - 0.6f) / 0.35f;
+				if (dx * dx + dy * dy < 1)
+					v = 45;
+				out[(size_t)(y * W + x)] = v;
+			}
+	}
+};
+
+struct setup
+{
+	const char *name;
+	double late;          // the program against the own feed, s
+	double fade;          // how long the switcher takes from one camera to the next, s
+	float gain, noise;    // the two cables' pictures differ
+	bool moves;           // the X70 turns now and then
+	bool stutter = false; // the own feed drops frames
+	bool title = false;   // a title and a logo laid over the program
+};
+
+static float pan_at(double t, bool moves)
+{
+	if (!moves)
+		return 0.0f;
+	const double p = std::fmod(t, 12.0);
+	const float k = (float)std::min(1.0, std::max(0.0, (p - 3.0) / 2.5)),
+		    b = (float)std::min(1.0, std::max(0.0, (p - 8.0) / 2.5));
+	return 0.6f * (k * k * (3 - 2 * k) - b * b * (3 - 2 * b));
+}
+
+static void one(const setup &c)
+{
+	printf("\n== %s\n", c.name);
+	const hall x70cam(1), other(2), third(3);
+	std::mt19937 r(7);
+	std::normal_distribution<float> nd(0, 1);
+	x70::feed_match m;
+	std::vector<uint8_t> px((size_t)W * H);
+	std::vector<float> a, b;
+	const auto send = [&](const std::vector<float> &v, float gain, x70::feed_thumb &out) {
+		for (size_t i = 0; i < v.size(); i++)
+			px[i] = (uint8_t)std::min(255.0f, std::max(0.0f, 20 + gain * v[i] + c.noise * nd(r)));
+		x70::feed_shrink(px.data(), 1, W, W, H, out);
+	};
+	// on air: the program shows the X70 from .. to (switcher time)
+	const double cut[][2] = {{20, 40}, {47, 52}, {60, 75}};
+	double wrong_on = 0, wrong_off = 0, own_next = 0, first_known = -1, worst_step = 0, last_w = -1;
+	double at_full = 1, at_none = 0;
+	int off_cut = 0; // frames on the wrong side of a cut
+	int judged = 0;
+	std::vector<std::pair<double, double>> got; // program time, weight
+	double cost = 0;
+	int n = 0;
+	for (double t = 0; t < 82; t += 1.0 / 60) {
+		if (t >= own_next) {
+			own_next += 1.0 / 30;
+			if (!c.stutter || std::fmod(t, 5.0) > 0.4) {
+				x70cam.see(pan_at(t - 0.18, c.moves), 0.03f * (float)std::sin(t), a);
+				x70::feed_thumb f;
+				f.t = t;
+				send(a, 1.0f, f);
+				m.own(std::move(f));
+			}
+		}
+		const double lens = t - 0.18 - c.late; // the moment the program shows now
+		double w = 0;
+		for (const auto &q : cut) {
+			const double up = c.fade > 0 ? (lens - q[0]) / c.fade : lens >= q[0],
+				     dn = c.fade > 0 ? (q[1] - lens) / c.fade : lens < q[1];
+			w = std::max(w, std::min(1.0, std::max(0.0, std::min(up, dn))));
+		}
+		x70cam.see(pan_at(lens, c.moves), 0.03f * (float)std::sin(lens + 0.18), a);
+		(lens < 50 ? other : third).see(0.0f, 0.1f * (float)std::sin(0.4 * lens), b);
+		for (size_t i = 0; i < a.size(); i++)
+			a[i] = (float)(w * a[i] + (1 - w) * b[i]);
+		if (c.title && std::fmod(t, 11.0) < 8.0)
+			for (int y = 10; y < H; y++)
+				for (int x = 0; x < W; x++)
+					if ((y < 45 && x > 170 && x < 245) || (y > 88 && y < 120 && x > 20 && x < 150))
+						a[(size_t)(y * W + x)] = (x / 9 + y / 7) % 3 ? 235.0f : 30.0f;
+		x70::feed_thumb f;
+		f.t = t;
+		send(a, c.gain, f);
+		const auto c0 = std::chrono::steady_clock::now();
+		m.program(std::move(f));
+		m.work(t);
+		cost += std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
+		n++;
+		if (m.offset_known() && first_known < 0)
+			first_known = t;
+		const double tp = t - 1.0;
+		if (tp < 1)
+			continue;
+		const double g = m.weight(tp), l = tp - 0.18 - c.late;
+		if (last_w >= 0)
+			worst_step = std::max(worst_step, std::fabs(g - last_w));
+		last_w = g;
+		judged++;
+		if (c.fade == 0.0) {
+			bool air = false;
+			for (const auto &q : cut)
+				air = air || (l + 1e-6 >= q[0] && l + 1e-6 < q[1]);
+			off_cut += (g > 0.5) != air || (g > 0.001 && g < 0.999);
+		}
+		bool in = false, out = true;
+		for (const auto &q : cut) {
+			in = in || (l > q[0] + c.fade + 0.75 && l < q[1] - c.fade - 0.5);
+			// (a change while the own feed has a gap is only seen after it)
+			out = out && (l < q[0] - 0.35 || l > q[1] + (c.stutter ? 0.75 : 0.35));
+		}
+		if (in) {
+			at_full = std::min(at_full, g);
+			wrong_off += g < 0.99;
+		}
+		if (out) {
+			at_none = std::max(at_none, g);
+			wrong_on += g > 0.01;
+		}
+	}
+	check(at_full >= 0.99, "well inside the X70's time: the crop is fully the X70's (least)", at_full, ">= 0.99");
+	check(at_none <= 0.01, "another camera on air: no crop offset (most)", at_none, "<= 0.01");
+	if (c.fade == 0.0)
+		check(off_cut <= 1, "hard cuts: frames on the wrong side of one, or in between", off_cut, "<= 1");
+	else
+		check(worst_step <= 0.12, "fades: never a jump, biggest change from frame to frame", worst_step,
+		      "<= 0.12");
+	if (c.moves) {
+		check(m.offset_known(), "how late the program is: known", m.offset_known(), "1");
+		check(std::fabs(m.offset() - c.late) <= 0.012, "...off by (s)", m.offset() - c.late, "within 0.012");
+		printf("   (known after %.0f s of the programme)\n", first_known);
+	} else
+		check(!m.offset_known() || std::fabs(m.offset() - c.late) <= 0.012,
+		      "only the presenter moves: the offset not known, or right (s)",
+		      m.offset_known() ? m.offset() - c.late : 0.0, "within 0.012");
+	check(cost / n < 0.0005, "time per frame (ms)", 1000 * cost / n, "< 0.5");
+}
+
+int main(int argc, char **argv)
+{ // a number: only that case
+
+	const setup s[] = {
+		{"fades of half a second, the program 50 ms later", 0.050, 0.5, 0.92f, 2.0f, true},
+		{"hard cuts, the program 70 ms earlier (a slow own feed)", -0.070, 0.0, 1.08f, 2.0f, true},
+		{"slow fades of 1.2 s", 0.020, 1.2, 1.0f, 2.0f, true},
+		{"a noisy own feed that drops 0.4 s every 5 s", 0.050, 0.5, 0.8f, 6.0f, true, true},
+		{"a title and a logo over a fifth of the program", 0.050, 0.5, 0.92f, 2.0f, true, false, true},
+		{"the X70 stands still", 0.050, 0.5, 0.92f, 2.0f, false},
+	};
+	for (const setup &q : s)
+		if (argc < 2 || &q - s == atoi(argv[1]))
+			one(q);
+	{
+		printf("\n== odd pictures\n");
+		x70::feed_match m;
+		std::vector<uint8_t> black((size_t)W * H, 16);
+		for (int i = 0; i < 200; i++) {
+			x70::feed_thumb a, b;
+			a.t = b.t = i / 60.0;
+			x70::feed_shrink(black.data(), 1, W, W, H, a);
+			x70::feed_shrink(black.data(), 1, W, W, H, b);
+			m.own(std::move(a));
+			m.program(std::move(b));
+			m.work(i / 60.0);
+		}
+		check(!m.on_air(), "both black: not taken for the X70 on air", m.on_air(), "0");
+		x70::feed_thumb z;
+		x70::feed_shrink(nullptr, 1, 0, 0, 0, z);
+		x70::feed_shrink(black.data(), 1, 8, 8, 8, z);
+		check(z.contrast == 0.0f, "no picture, a tiny picture: nothing", z.contrast, "0");
+	}
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}

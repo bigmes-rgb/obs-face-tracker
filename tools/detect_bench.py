@@ -6,6 +6,7 @@
   python3 tools/detect_bench.py run --set dev --against before
   python3 tools/detect_bench.py run --set held --against before_held   # held-back clips: final checks only
   python3 tools/detect_bench.py run --set dev+cross           # somebody walks across in front of the presenter
+  python3 tools/detect_bench.py run --set dev --pc church     # at the speed of that PC, and what it costs there
   python3 tools/detect_bench.py faults --set dev              # the worst moments, with times in the video
   python3 tools/detect_bench.py loop --set dev                # the closed loop: detection turns a simulated camera
 
@@ -18,8 +19,8 @@ camera control given the reference's body in place of the detection ("perfect ey
 costs. About a minute and a half for the 6 development clips.
 
 Set up once (the video is not in the repository):
-  BENCH_DIR   a folder with a.mp4 and b.mp4 (the recordings of 28 and 29 Nov 2026, 640x360, 30 pictures a second), and
-              room for the reference and the results
+  BENCH_DIR   a folder with a.mp4, b.mp4 and c.mp4 (the recordings of 28 Nov, 29 Nov and 27 Dec 2026, 640x360, 30
+              pictures a second; each only for its own clips), and room for the reference and the results
   NCNN_DIR    where ncnn 20250503 is installed (built with the options of cmake/ncnn.cmake; add -DNCNN_AVX512=OFF to
               time it as the church PC would run it, which has AVX2 only)
   loop also needs the OBS headers (Debian and Ubuntu: libobs-dev; elsewhere OBS_INCLUDE)

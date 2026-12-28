@@ -46,7 +46,9 @@ NCNN = os.environ.get('NCNN_DIR', os.path.join(BENCH, 'ncnn'))
 W, H, CROP_H, FPS = 640, 360, 296, 30.0  # the bottom 64 rows are the programme's banner
 
 # name: recording, start (s), length (s), what is in it. D: for development. H: held back, for final checks only. K: held
-# back a second time, for work that has looked at the H clips (the crossings below).
+# back a second time, for work that has looked at the H clips (the crossings below). E: for development, J: held back, of
+# 27 Dec 2026, when the plugin turned the camera itself: 40 s out of every 100 s or so of what the X70 sent while it had
+# the preacher LOCKed, chosen by the clock before any score, every other one held back.
 CLIPS = {
     'D01': ('a', 75, 40, 'whole body, still camera, short steps'),
     'D02': ('a', 245, 40, 'close, the camera chases'),
@@ -74,6 +76,29 @@ CLIPS = {
     'K04': ('b', 6200, 40, 'smaller in the picture, arm out'),
     'K05': ('b', 6550, 40, 'smaller in the picture, walks'),
     'K06': ('b', 6812, 34, 'smaller in the picture, turns away'),
+    'E01': ('c', 2975, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E02': ('c', 3170, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E03': ('c', 3400, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E04': ('c', 3600, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E05': ('c', 3950, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E06': ('c', 4150, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E07': ('c', 4340, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E08': ('c', 4530, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E09': ('c', 4680, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E10': ('c', 4880, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E11': ('c', 5060, 40, 'the X70 itself, LOCKed on the preacher'),
+    'E12': ('c', 5222, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J01': ('c', 3070, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J02': ('c', 3285, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J03': ('c', 3530, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J04': ('c', 3700, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J05': ('c', 4050, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J06': ('c', 4250, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J07': ('c', 4430, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J08': ('c', 4605, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J09': ('c', 4810, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J10': ('c', 4960, 40, 'the X70 itself, LOCKed on the preacher'),
+    'J11': ('c', 5170, 40, 'the X70 itself, LOCKed on the preacher'),
 }
 
 # The same clips seen by a camera that turns after the presenter: a window WIN_W wide of the still picture, moved as an
@@ -108,17 +133,26 @@ def recording(name):
     return CLIPS[name[:3]]
 
 
+SETS = {'dev': 'D', 'held': 'H', 'fresh': 'K', 'dev27': 'E', 'held27': 'J'}
+
+
 def clip_names(which):
-    """dev, held, fresh: the clips as recorded and as the turning camera sees them. +real or +virtual: one kind only;
-    +cross: with somebody walking across in front of the presenter, each clip in the five ways of CROSSINGS."""
+    """dev, held, fresh, dev27, held27: the clips as recorded and as the turning camera sees them. +real or +virtual: one
+    kind only; +cross: with somebody walking across in front of the presenter, each clip in the five ways of
+    CROSSINGS."""
     base, _, kind = which.partition('+')
-    if base in ('dev', 'held', 'fresh', 'all'):
-        n = [c for c in CLIPS if base == 'all' or c[0] == {'dev': 'D', 'held': 'H', 'fresh': 'K'}[base]]
+    if base in SETS or base == 'all':
+        n = [c for c in CLIPS if base == 'all' or c[0] == SETS[base]]
         v = [c + 'v' for c in n if c in VIRTUAL]
         x = [c + 'x' + how for c in n if c in VIRTUAL or c[0] == 'K' for how in CROSSINGS]
         return n if kind == 'real' else v if kind == 'virtual' else x if kind == 'cross' else n + v
     return which.split(',')
 
+
+# How long each part takes on a PC, ms. church: an i7-7700 that OBS keeps half busy, wall time measured during the service
+# of 27 Dec 2026: the detector 284 (build 183, square pictures; half of that since), the pose 40, the follower 16. That is
+# 2.9 times a 2.1 GHz Xeon core for the first two: another detector's look_ms is 2.9 times its milliseconds there.
+PCS = {'church': {'look_ms': '142', 'pose_ms': '40', 'fol_ms': '16'}}
 
 # ---- build and run --------------------------------------------------------------------------------------------------
 SRC = ['tools/detect_bench.cpp', 'src/presenter-tracker.cpp', 'src/body-follower.cpp']
@@ -339,7 +373,7 @@ def run(names, opts, use_cache, jobs):
 
 
 def parse(txt):
-    r = {'T': [], 'M': [], 'L': [], 'F': [], 'W': [], 'E': [], 'C': None}
+    r = {'T': [], 'M': [], 'L': [], 'F': [], 'W': [], 'E': [], 'C': None, 'B': [0, 0, 0, 0]}
     for line in txt.splitlines():
         k = line[:1]
         if k in 'TMFW' and line[1:2] == ' ':
@@ -350,8 +384,8 @@ def parse(txt):
             r['L'].append((int(h[0]), float(h[1]), int(h[3]), [[float(v) for v in q.split()] for q in p[1:]]))
         elif k == 'E':
             r['E'].append(line[2:])
-        elif k == 'C':
-            r['C'] = [float(v) for v in line[2:].split()]
+        elif k in 'BC':
+            r[k] = [float(v) for v in line[2:].split()]
     for k in 'TMFW':
         r[k] = np.array(r[k]) if r[k] else np.zeros((0, {'T': 14, 'M': 6, 'F': 7, 'W': 9}[k]))
     return r
@@ -574,7 +608,7 @@ def measure(name, r, ref):
         at = [np.nonzero(~np.isnan(path[:, w]))[0][0] for w in (0, 1)] + [n]
         bad = o['t_lost'] | o['t_wrong']
         o['cross'] = [(bad[a:z].sum() / FPS, o['t_wrong'][a:z].sum() / FPS) for a, z in zip(at, at[1:])]
-    o['ms'] = r['C']
+    o['ms'], o['busy'] = r['C'], r['B']
     return o
 
 
@@ -615,6 +649,10 @@ ROWS = [  # key, words, unit, better (-1 lower, +1 higher), the smallest change 
     ('ms', 'detector + pose', 'ms, 1 thread', -1, 2),
     ('ms_fol', 'follower', 'ms, 1 thread', -1, 0.2),
     ('fol_load', '  ... of one core', '%', -1, 2.0),
+    ('looks', 'looks', 'a second', 1, 9e9),
+    ('fols', "follower's pictures", 'a second', 1, 9e9),
+    ('fol_poses', '  ... with the pose', 'a second', 1, 9e9),
+    ('busy', 'all of it on the PC of --pc', '% of a thread', -1, 3.0),
 ]
 
 
@@ -659,6 +697,8 @@ def score(ms):
     s['ms'] = w(0) + w(2)
     s['ms_fol'] = w(4)
     s['fol_load'] = float((c[:, 4] * c[:, 5]).sum()) / 1000 / (mins * 60) * 100
+    b = np.array([o['busy'] for o in v]).sum(0) / (mins * 60)
+    s['busy'], s['looks'], s['fols'], s['fol_poses'] = 100 * b[0] if b[0] else np.nan, b[1], b[2], b[3]
     return {k: float(x) for k, x in s.items()}
 
 
@@ -675,7 +715,7 @@ def events(t, gap=0.5):
 def table(s, old=None):
     for k, words, unit, better, least in ROWS:
         a = s[k]
-        if k[:5] == 'cross' and np.isnan(a):
+        if k in ('busy', 'cross', 'cross_wrong', 'cross_n') and np.isnan(a):
             continue
         line = '%-38s %8.2f  %-15s' % (words, a, unit)
         if old:
@@ -828,7 +868,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('what', choices=['run', 'faults', 'build', 'loop'])
     p.add_argument('--set', default='dev',
-                   help='dev, held, fresh, all (add +real, +virtual or +cross), or clip names with commas')
+                   help='dev, held, fresh, dev27, held27, all (add +real, +virtual or +cross), or clip names with commas')
     p.add_argument('--save')
     p.add_argument('--against')
     p.add_argument('--no-cache', action='store_true', help='run the detector again (needed for its milliseconds)')
@@ -836,10 +876,11 @@ def main():
     p.add_argument('--top', type=int, default=40)
     p.add_argument('--by-clip', action='store_true')
     p.add_argument('--opt', action='append', default=[], help='name=value for tools/detect_bench.cpp')
+    p.add_argument('--pc', choices=sorted(PCS), help='run at the speed of this PC, and add up what it costs there')
     a = p.parse_args()
     if a.what == 'build':
         return print(build())
-    opts = dict(o.split('=', 1) for o in a.opt)
+    opts = dict(PCS[a.pc] if a.pc else {}, **dict(o.split('=', 1) for o in a.opt))
     names = clip_names(a.set)
     if a.what == 'loop':
         return closed_loop(names, opts, a.jobs, a.save, a.against, a.by_clip)

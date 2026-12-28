@@ -13,9 +13,13 @@
 //   look_ms    how long the detector takes, simulated (50: about the church PC); pipe_ms: a picture's way to the detector.
 //              Some faults show at one speed only: before a release also run 30, 85 and 125
 //   interval   s between the starts of two looks, at least
+//   pose_ms    how long the pose model takes, simulated: in a look (on top of look_ms) and in the follower; fol_ms: the
+//              follower itself. 0: inside the look, and the follower's answer is there at the next picture
 //   follow     1 | 0: the follower between looks
 //   fol_pose   1: the follower's box is put on the body by the pose model, 15 times a second; 0: bare boxes, 30 a second
 //   manual     1: LOCK on the presenter at the start; 0: automatic
+//   pace       1: each part runs as often as its share of a thread allows (work-pace.hpp); 0: as often as it can. The
+//              shares themselves: look_share, fol_share, alert_s
 //   cam        1: the tracker is told how the camera turned
 //   crop_h     use only the top rows of the picture
 //   win        a file, one row per frame: left and top edge of a window of the picture. The plugin then sees that window,
@@ -28,6 +32,7 @@
 #include "presenter-tracker.hpp"
 #include "body-follower.hpp"
 #include "follow-body.hpp"
+#include "work-pace.hpp"
 #ifdef WITH_LOOP
 #include "closed_loop.hpp"
 #endif
@@ -50,10 +55,12 @@ static double ms_now()
 }
 
 // Detector and pose answers kept between runs: a change to the tracker alone then runs in seconds.
-struct answer_cache {
+struct answer_cache
+{
 	std::string file, key;
 	std::map<long, std::vector<pt_det>> det;
-	struct pose_s {
+	struct pose_s
+	{
 		float box[4], kp[PT_KP][3];
 		int ok;
 	};
@@ -147,10 +154,12 @@ int main(int argc, char **argv)
 	}
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
-	std::map<std::string, std::string> opt = {{"model", "tiny"}, {"look_ms", "50"}, {"pipe_ms", "33"}, {"follow", "1"},
-						  {"manual", "1"},   {"cam", "1"},	 {"crop_h", "0"},   {"interval", "0.1"},
-						  {"cache", ""},     {"key", ""},	 {"fps", "30"},	 {"win", ""},	    {"win_w", "400"}, {"fol_pose", "1"},
-						  {"loop", "0"},		 {"truth", ""}, {"session", ""}};
+	std::map<std::string, std::string> opt = {
+		{"model", "tiny"}, {"look_ms", "50"},  {"pipe_ms", "33"},   {"follow", "1"},  {"manual", "1"},
+		{"cam", "1"},      {"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"}, {"fol_ms", "0"},
+		{"pace", "1"},     {"look_share", ""}, {"fol_share", ""},   {"alert_s", ""},  {"cache", ""},
+		{"key", ""},       {"fps", "30"},      {"win", ""},         {"win_w", "400"}, {"fol_pose", "1"},
+		{"loop", "0"},     {"truth", ""},      {"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -162,9 +171,11 @@ int main(int argc, char **argv)
 	}
 	const double fps = atof(opt["fps"].c_str()), look_s = atof(opt["look_ms"].c_str()) * 1e-3;
 	const double pipe_s = atof(opt["pipe_ms"].c_str()) * 1e-3, interval = atof(opt["interval"].c_str());
+	const double pose_s = atof(opt["pose_ms"].c_str()) * 1e-3, fol_s = atof(opt["fol_ms"].c_str()) * 1e-3;
 	const bool use_follow = opt["follow"] == "1", manual = opt["manual"] == "1", use_cam = opt["cam"] == "1";
 	const bool loop = opt["loop"] != "0"; // the window is then as high as the whole picture
-	const int crop_h = atoi(opt["crop_h"].c_str()), rows = crop_h > 0 && crop_h < H0 ? crop_h : H0, H = loop ? H0 : rows;
+	const int crop_h = atoi(opt["crop_h"].c_str()), rows = crop_h > 0 && crop_h < H0 ? crop_h : H0,
+		  H = loop ? H0 : rows;
 
 	ncnn::Net net, pose;
 	net.opt.use_vulkan_compute = pose.opt.use_vulkan_compute = false;
@@ -219,9 +230,10 @@ int main(int argc, char **argv)
 	}
 	const float win_w = (float)atof(opt["win_w"].c_str());
 
+	const bool perfect_eyes = opt["loop"] == "ref";
 #ifdef WITH_LOOP
 	std::vector<std::vector<float>> truth; // core x, face y, box
-	const bool perfect = opt["loop"] == "ref";
+	const bool perfect = perfect_eyes;
 	loop_camera cam(W, H, rows, win_w);
 	float body_h = 0.0f, lx = 0.0f, ly = 0.0f;
 	bool cut = false;
@@ -266,7 +278,9 @@ int main(int argc, char **argv)
 	pt.pic_h = (float)H;
 #ifdef WITH_LOOP
 	if (loop)
-		pt.cam_shift = [&](double a, double b, float &dx, float &dy) { return cam.v2.camera_shift(a, b, dx, dy); };
+		pt.cam_shift = [&](double a, double b, float &dx, float &dy) {
+			return cam.v2.camera_shift(a, b, dx, dy);
+		};
 #endif
 	if (use_cam && !loop)
 		pt.cam_shift = [&](double a, double b, float &dx, float &dy) {
@@ -290,17 +304,71 @@ int main(int argc, char **argv)
 	};
 
 	const bool fol_pose = opt["fol_pose"] == "1";
+	work_pace shares;
+	const std::pair<const char *, float *> share_names[] = {
+		{"look_share", &shares.look}, {"fol_share", &shares.follow}, {"alert_s", &shares.alert_s}};
+	for (const auto &n : share_names)
+		if (!opt[n.first].empty())
+			*n.second = (float)atof(opt[n.first].c_str());
+	const bool pace = opt["pace"] == "1";
+	paced fol_pace;
+	look_pace lp_pace;
+	bool fol_with_pose = false, fol_ok = false;
+	float fol_box[5];    // the follower's own box in that picture, and its score
+	double look_t = -9;  // when the last look began
+	float look_took = 0; // ms
 	pose_anchor body;
 	long fol_taken = -9; // the last picture the follower took
 	double ms_det = 0, ms_pose = 0, ms_fol = 0;
 	long n_det = 0, n_pose = 0, n_fol = 0;
 	long look = -1;       // the picture the detector works on
 	double look_done = 0; // when its answer is there
-	double next_look = 0;
 	float hint[4];
 	bool have_hint = false, locked = false;
-	long fol_pic = -1; // the picture the follower works on
+	long fol_pic = -1;   // the picture the follower works on
+	double fol_done = 0; // when its answer is there
+	long n_looks = 0, n_fols = 0, n_fol_poses = 0;
+	double busy = 0; // s of one thread, by look_ms, pose_ms and fol_ms
 	long analysed = -100;
+
+	auto detect = [&](long at) {
+		std::vector<pt_det> r;
+#ifdef WITH_LOOP
+		if (loop && perfect) {
+			pt_det pd;
+			if (loop_perfect(truth, at, shown[at].first, shown[at].second, (float)W / win_w, (float)W,
+					 (float)H, body_h, pd))
+				r.push_back(pd);
+			return r;
+		}
+#endif
+		auto c = cache.det.find(at);
+		if (c != cache.det.end())
+			return c->second;
+		std::shared_ptr<image> lp = pic(at);
+		const double a = ms_now();
+		person_detect_core(net, *lp, 0, 0, W, H, 1.0f, r);
+		ms_det += ms_now() - a;
+		n_det++;
+		cache.det[at] = r;
+		cache.dirty = true;
+		return r;
+	};
+	// whose pose a look takes: the person expected there (as in face-detector-person.cpp)
+	auto pose_of = [&](const std::vector<pt_det> &r) {
+		int best = -1;
+		float best_iou = 0.3f;
+		pt_det h{};
+		h.x0 = hint[0], h.y0 = hint[1], h.x1 = hint[2], h.y1 = hint[3];
+		for (size_t k = 0; have_hint && k < r.size(); k++) {
+			const float iou = pd_box_iou(r[k], h);
+			if (iou > best_iou) {
+				best_iou = iou;
+				best = (int)k;
+			}
+		}
+		return best;
+	};
 
 	printf("# T frame state x0 y0 x1 y1 torso_x head_x head_y following people starts slips arms_up\n");
 	printf("# M t_now t x y_head body_h precise\n");
@@ -317,7 +385,7 @@ int main(int argc, char **argv)
 			window(raw.data(), W, H, lx, ly, win_w, *im);
 		} else
 #endif
-		if (win.empty()) {
+			if (win.empty()) {
 			memcpy(&(*im)(0, 0), raw.data(), (size_t)W * H * 3);
 		} else {
 			const auto &p = win[std::min((size_t)i, win.size() - 1)];
@@ -334,38 +402,8 @@ int main(int argc, char **argv)
 		// ---- a look's answer (stage_to_detector)
 		if (look >= 0 && t >= look_done - 1e-6) {
 			std::shared_ptr<image> lp = pic(look);
-			std::vector<pt_det> r;
-			auto c = cache.det.find(look);
-#ifdef WITH_LOOP
-			pt_det pd;
-			if (loop && perfect) {
-				if (loop_perfect(truth, look, shown[look].first, shown[look].second, (float)W / win_w, (float)W,
-						 (float)H, body_h, pd))
-					r.push_back(pd);
-			} else
-#endif
-			if (c != cache.det.end()) {
-				r = c->second;
-			} else {
-				const double a = ms_now();
-				person_detect_core(net, *lp, 0, 0, W, H, 1.0f, r);
-				ms_det += ms_now() - a;
-				n_det++;
-				cache.det[look] = r;
-				cache.dirty = true;
-			}
-			// the pose, of the person expected there (as in face-detector-person.cpp)
-			int best = -1;
-			float best_iou = 0.3f;
-			pt_det h{};
-			h.x0 = hint[0], h.y0 = hint[1], h.x1 = hint[2], h.y1 = hint[3];
-			for (size_t k = 0; have_hint && k < r.size(); k++) {
-				const float iou = pd_box_iou(r[k], h);
-				if (iou > best_iou) {
-					best_iou = iou;
-					best = (int)k;
-				}
-			}
+			std::vector<pt_det> r = detect(look);
+			const int best = pose_of(r);
 			if (best >= 0 && !r[best].has_kp) {
 				pt_det &d = r[best];
 				bool hit = false;
@@ -441,54 +479,80 @@ int main(int argc, char **argv)
 					fol_pic = -1;
 				}
 			}
+			float box[4];
+			const bool have = pt.predict(look / fps, box[0], box[1], box[2], box[3]);
+			lp_pace.looked(shares, t, have && pt.following(), box, r);
 			look = -1;
 		}
 		// ---- the next look: the newest picture that has had time to reach the detector
-		if (look < 0 && t >= next_look - 1e-6) {
+		if (look < 0 &&
+		    t - look_t >=
+			    (pace && pt.following() ? lp_pace.gap(shares, t, interval, look_took) : interval) - 1e-6) {
 			for (auto it = pics.rbegin(); it != pics.rend(); ++it)
 				if (it->first / fps <= t - pipe_s + 1e-6) {
 					look = it->first;
 					break;
 				}
 			if (look >= 0) {
-				look_done = t + look_s;
-				next_look = t + interval;
 				have_hint = pt.predict(look / fps, hint[0], hint[1], hint[2], hint[3]);
+				const bool with_pose = pose_s > 0 && pose_of(detect(look)) >= 0;
+				look_done = t + look_s + (with_pose ? pose_s : 0.0);
+				look_t = t;
+				look_took = (float)(1e3 * (look_done - t));
+				busy += look_done - t;
+				n_looks++;
 			}
 		}
 		// ---- the follower (stage_to_follower): the answer for the picture before, then the newest picture
-		if (use_follow && fol_pic >= 0) {
+		if (use_follow && fol_pic >= 0 && t >= fol_done - 1e-6) {
 			std::shared_ptr<image> fp = pic(fol_pic);
-			float a, b, c, d, sc;
-			const double m0 = ms_now();
 #ifdef WITH_LOOP
 			pt_det pd;
 			if (loop && perfect) {
-				if (loop_perfect(truth, fol_pic, shown[fol_pic].first, shown[fol_pic].second, (float)W / win_w,
-						 (float)W, (float)H, body_h, pd)) {
+				if (loop_perfect(truth, fol_pic, shown[fol_pic].first, shown[fol_pic].second,
+						 (float)W / win_w, (float)W, (float)H, body_h, pd)) {
 					pt.follow_update(fol_pic / fps, pd.x0, pd.y0, pd.x1, pd.y1, 0.95f);
-					printf("F %ld %.2f %.2f %.2f %.2f 0.95 1\n", fol_pic, pd.x0, pd.y0, pd.x1, pd.y1);
+					printf("F %ld %.2f %.2f %.2f %.2f 0.95 1\n", fol_pic, pd.x0, pd.y0, pd.x1,
+					       pd.y1);
 				}
 			} else
 #endif
-			if (fp && fol.follow((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, a, b, c, d, sc)) {
-				float r[4] = {a, b, c, d};
-				const float raw_box[4] = {a, b, c, d};
-				if (fol_pose && follow_body(pose, *fp, body, r) && body.left(raw_box)) {
-					body.fresh(raw_box, r);
-					fol.start((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, r[0], r[1], r[2], r[3]);
-					body.start();
+				if (fp && fol_ok) {
+				const double m0 = ms_now();
+				float r[4];
+				std::copy(fol_box, fol_box + 4, r);
+				if (fol_with_pose) {
+					if (follow_body(pose, *fp, body, r) && body.left(fol_box)) {
+						body.fresh(fol_box, r);
+						fol.start((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, r[0], r[1],
+							  r[2], r[3]);
+						body.start();
+					}
 				}
-				a = r[0], b = r[1], c = r[2], d = r[3];
 				ms_fol += ms_now() - m0;
 				n_fol++;
-				const bool used = pt.follow_update(fol_pic / fps, a, b, c, d, sc);
-				printf("F %ld %.2f %.2f %.2f %.2f %.3f %d\n", fol_pic, a, b, c, d, sc, (int)used);
+				const bool used = pt.follow_update(fol_pic / fps, r[0], r[1], r[2], r[3], fol_box[4]);
+				printf("F %ld %.2f %.2f %.2f %.2f %.3f %d\n", fol_pic, r[0], r[1], r[2], r[3],
+				       fol_box[4], (int)used);
 			}
 			fol_pic = -1;
 		}
-		if (use_follow && pt.following() && fol.started() && pic(i) && (!fol_pose || i - fol_taken >= 2))
+		if (use_follow && fol_pic < 0 && pt.following() && fol.started() && pic(i) &&
+		    (!fol_pose || i - fol_taken >= 2) && (!pace || fol_pace.due(t))) {
 			fol_pic = fol_taken = i;
+			const double m0 = ms_now();
+			fol_ok = loop && perfect_eyes
+					 ? true
+					 : fol.follow((const unsigned char *)&(*pic(i))(0, 0), W, H, W * 3, fol_box[0],
+						      fol_box[1], fol_box[2], fol_box[3], fol_box[4]);
+			ms_fol += ms_now() - m0;
+			fol_with_pose = fol_pose && fol_ok;
+			fol_done = t + fol_s + (fol_with_pose ? pose_s : 0.0);
+			fol_pace.ran(t, pace ? work_pace::gap((float)(1e3 * (fol_done - t)), shares.follow) : 0.0);
+			busy += fol_done - t;
+			n_fols++;
+			n_fol_poses += fol_with_pose;
+		}
 
 		// ---- what the camera is steered by
 		std::vector<presenter_tracker::measurement> ms;
@@ -509,16 +573,17 @@ int main(int argc, char **argv)
 			// the body runs off the top of the picture (as in face-tracker-manager.cpp, in this picture's size)
 			cut = x0 >= 0 && y0 <= (cut ? 24.0f : 12.0f) * (float)H / 1080.0f;
 			cam.tick(t, (float)(1.0 / fps), pt, cut);
-			printf("W %ld %.3f %.3f %.4f %.4f %.4f %.4f %d %d\n", i, lx, ly, cam.pan(), cam.tilt(), cam.vpan(),
-			       cam.vtilt(), (int)cam.v2.out.law.pmode, (int)cam.v2.out.held);
+			printf("W %ld %.3f %.3f %.4f %.4f %.4f %.4f %d %d\n", i, lx, ly, cam.pan(), cam.tilt(),
+			       cam.vpan(), cam.vtilt(), (int)cam.v2.out.law.pmode, (int)cam.v2.out.held);
 		}
 #endif
-		printf("T %ld %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %d %d %d %d %d\n", i, (int)pt.state(), x0, y0, x1, y1, tx,
-		       hx, hy, (int)pt.following(), pt.people(), pt.follow_starts(), pt.follow_slips(),
+		printf("T %ld %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %d %d %d %d %d\n", i, (int)pt.state(), x0, y0, x1,
+		       y1, tx, hx, hy, (int)pt.following(), pt.people(), pt.follow_starts(), pt.follow_slips(),
 		       (int)pt.arms_up(t));
 	}
 	cache.save();
-	printf("C %.2f %ld %.2f %ld %.2f %ld\n", n_det ? ms_det / n_det : 0.0, n_det, n_pose ? ms_pose / n_pose : 0.0, n_pose,
-	       n_fol ? ms_fol / n_fol : 0.0, n_fol);
+	printf("C %.2f %ld %.2f %ld %.2f %ld\n", n_det ? ms_det / n_det : 0.0, n_det, n_pose ? ms_pose / n_pose : 0.0,
+	       n_pose, n_fol ? ms_fol / n_fol : 0.0, n_fol);
+	printf("B %.3f %ld %ld %ld\n", pose_s > 0 && fol_s > 0 ? busy : 0.0, n_looks, n_fols, n_fol_poses);
 	return 0;
 }

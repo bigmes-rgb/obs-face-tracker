@@ -342,6 +342,7 @@ I found no community project that does it either. So the plugin now does what OB
   - `tools/brain_abi.py` (in CI) fails when the interface headers change without a decision about `X70_BRAIN_ABI`.
   - The end-to-end test runs the whole two minutes through the plugin's side of the interface. It switches to another build at 75 s, while tracking, and checks that the camera keeps him, the calibration is kept and the session log goes on in a second file. It also checks that at start the newest downloaded core is taken and one of another interface is not.
 - **Interface 2 (Dec 2026).** The full telemetry added two calls to the interface: `note()` (the shell tells the core what a person or OBS did: LOCK, pause, settings changes, recording start / stop / new file) and `ext()` (spare, for later additions without another interface change). Cores of interface 1 cannot be used by this shell, nor the other way round, so this release needs the installer once.
+- **Interface 3 (27 Dec 2026).** Nothing changed in size, but what the plugin's shell hands over did: the body points now come in the right order, and the clothing colours are counted another way. An older plugin with this core would aim about 3 % of the picture's width beside the presenter, so it is told to use the installer.
 - **Each session log names the tracking build** that wrote it (`# X70 session log, plugin 0.9.1, tracking build 57`).
 
 ## Mac

@@ -22,7 +22,10 @@
 #include "x70-v2-types.hpp"
 
 // 2 (Dec 2026): note() and ext() for the telemetry (who did what, next to the recording)
-#define X70_BRAIN_ABI 2
+// 3 (27 Dec 2026): what a pt_det means has changed, not its size: the body points were given in the wrong order until
+// then, and the clothing colours are counted another way. The core of one with the shell of the other would aim beside
+// the presenter and not know them again.
+#define X70_BRAIN_ABI 3
 // The one symbol a brain library exports. Its number is the version of struct module below (unchanged since ABI 1),
 // so a plugin of any ABI can read a brain's ABI and refuse one that does not fit.
 #define X70_BRAIN_ENTRY "x70_brain_module_v1"

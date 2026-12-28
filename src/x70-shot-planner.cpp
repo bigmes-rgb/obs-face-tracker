@@ -8,10 +8,10 @@ namespace x70 {
 shot_settings shot_settings::tilt()
 {
 	shot_settings s;
-	s.slack = 0.05f;
-	s.centre = 0.08f;
-	s.still_price = 0.10f;
-	s.stand = 0.03f;
+	s.slack = 0.07f;
+	s.centre = 0.25f;
+	s.still_price = 0.35f;
+	s.stand = 0.08f;
 	return s;
 }
 
@@ -334,7 +334,7 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	const double c1[2] = {1.0 / h, -1.0 / h};
 	const double c2[3] = {1.0 / (h * h), -2.0 / (h * h), 1.0 / (h * h)};
 	const double c3[4] = {1.0 / (h * h * h), -3.0 / (h * h * h), 3.0 / (h * h * h), -1.0 / (h * h * h)};
-	const double ev = 0.004, ea = 0.02, ej = 0.3;
+	const double ev = 0.001, ea = 0.02, ej = 0.3;
 	band B;
 	const int rounds = std::max(1, set.iterations) + (free ? 6 : 0);
 	for (int it = 0; it < rounds; it++) {
@@ -469,7 +469,6 @@ float shot_planner::at(double t, float width_deg)
 		const double room = m - lin;
 		off = (off > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((ao - lin) / room));
 	}
-	last_t = t;
 	last_mid = cam + off;
 	last_seen = plan_seen;
 	return (float)off;

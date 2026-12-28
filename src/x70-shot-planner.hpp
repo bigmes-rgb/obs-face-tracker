@@ -8,10 +8,11 @@
 //
 // How it decides. The picture's path is planned again and again over what is known ahead (and a short guess beyond),
 // as the path that costs a viewer least:
-//   - being off-centre costs a little near the middle and much beyond a slack;
-//   - picture movement is free while he moves that way himself, up to his own speed ("move with his move"), and has a
-//     price while he stands, so the picture stays still through sway, leans and shifts that come back, and makes the
-//     corrections it needs inside his own moves, where nobody feels them;
+//   - being off-centre costs little inside a still zone around the middle and much beyond it, so the picture stays
+//     where it is through sway, leans and a step out and back, and is taken along when he really goes;
+//   - picture movement has a price while he stands and is free while he walks that way himself, up to a share of his
+//     own speed ("move with his move"); slower than a creep nobody sees it is free too, which brings him back to the
+//     middle over some seconds once he has settled;
 //   - pushes (acceleration) and changes of push (jerk) cost, so a move is one eased motion, begun before it is needed;
 //   - the crop has to stay inside the margin around the motor's picture, which is known ahead too.
 // Only the first step of each plan is used, and the steps are joined by a smooth curve (a cubic B-spline), so the
@@ -32,26 +33,28 @@ struct shot_settings
 	float margin = 0.06f; // each side, share of the outgoing width: the crop never leaves it
 	// The planner keeps this share of the margin for itself; the rest is where the crop is eased against the limit.
 	float margin_plan = 0.85f;
-	float slack = 0.035f;      // share of the width he may be off-centre before it counts much
-	float centre = 0.15f;      // the gentle pull to the middle inside the slack, against 1 beyond it
-	float still_price = 0.06f; // price of moving while he stands, per width moved
+	// The values below were searched on recordings of one service (and the same movement in a wider shot) and
+	// checked on four others.
+	float slack = 0.053f;      // the still zone: share of the width he may be off-centre before it counts much
+	float centre = 0.50f;      // the gentle pull to the middle inside the zone, against 1 beyond it
+	float still_price = 0.22f; // price of moving while he stands, per width moved
 	float ride_price = 0.004f; // price of moving with him, per width moved
-	float back_price = 0.0f;   // added price of a move against the last one, fading over back_s
-	float back_s = 2.5f;       // s
-	float stand = 0.02f;       // widths / s of his own speed that free nothing (sway, drift)
-	float ride = 1.0f;         // share of his own speed the picture may take for the ride price
-	float creep = 0.004f;      // widths / s: slower than this is free (nobody sees it)
-	float push = 0.02f;        // price of acceleration squared, (widths / s2)^2
-	float push_l1 = 0.002f;    // price of acceleration, per width / s2
+	float stand = 0.054f;      // widths / s taken off his own speed before it frees anything (sway, drift, a lean)
+	float ride = 0.56f;        // share of his own speed the picture may take for the ride price
+	// widths / s: slower than this is free (nobody sees it). Above about 0.005 it shows as restlessness in a wide
+	// shot, where he is small in the picture.
+	float creep = 0.0044f;
+	float push = 0.023f;       // price of acceleration squared, (widths / s2)^2
+	float push_l1 = 0.0008f;   // price of acceleration, per width / s2
 	float push_hard = 0.30f;   // widths / s2: acceleration beyond this costs hard_price more
-	float hard_price = 0.05f;  // per width / s2 beyond push_hard
-	float jerk = 0.0002f;      // price of jerk squared, (widths / s3)^2
-	float jerk_l1 = 0.0002f;   // price of jerk, per width / s3
+	float hard_price = 0.365f; // per width / s2 beyond push_hard
+	float jerk = 0.00045f;     // price of jerk squared, (widths / s3)^2
+	float jerk_l1 = 0.00032f;  // price of jerk, per width / s3
 	float smooth = 0.20f;      // s: his place is averaged over this long either side
-	float speed_span = 0.25f;  // s: his speed is taken over this long either side
+	float speed_span = 0.305f; // s: his speed is taken over this long either side
 	float tail = 1.5f;         // s planned beyond what is known (he is taken to slow down and stand)
-	float tail_fade = 0.4f;    // s over which his speed is taken to fade beyond what is known
-	float tail_weight = 1.0f;  // weight of being off-centre beyond what is known
+	float tail_fade = 0.04f;   // s over which his speed is taken to fade beyond what is known
+	float tail_weight = 1.64f; // weight of being off-centre beyond what is known
 	float gap_bridge = 1.0f;   // s: a gap in his readings up to this long is bridged with a straight line
 	float lost_after = 0.8f;   // s without a reading before he counts as not seen
 	float lost_pull =
@@ -121,12 +124,9 @@ private:
 	int plan_n = 0;
 	int64_t plan_first = 0; // the step plan[0] is for
 	bool plan_seen = false; // he was seen at that step
-	double last_t = -1e18, last_mid = 0.0, last_w = 0.0;
+	double last_mid = 0.0, last_w = 0.0;
 	bool last_seen = false;
 	long n_plans = 0;
-	double back_t = -1e18; // when the last move ended
-	int back_dir = 0;      // its direction
-	double vel_prev = 0.0;
 
 	void add_reading(const reading &r);
 	bool camera_at(double t, double &deg) const;

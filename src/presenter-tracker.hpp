@@ -163,9 +163,21 @@ private:
 		int disagree; // looks in a row that put the presenter elsewhere than the follower
 		bool hands_up;
 		// Manual: whether this person may be taken for a lost presenter (update, step 3)
-		int with_pr;    // the presenter this person was seen together with (then it is not him), 0 = none
-		int with_n;     // ... in how many looks
-		bool with_sure; // ... and at least once beside him for certain
+		int with_pr;   // the presenter this person was seen together with (then it is not him), 0 = none
+		int with_n;    // ... in how many looks
+		int with_sure; // ... and in how many of them beside him for certain (SURE_LOOKS)
+		float with_sig[PT_SIG]; // ... and what this person wore then
+		bool has_with_sig;
+		double t_met; // when this person was last where the presenter is followed, or was last seen for certain
+		float own_cx, own_top; // the presenter: that place
+		double t_own;          // ... and when that was
+		// ... somebody has been there since, or a look has missed them: perhaps it is not the presenter who is
+		// followed, and their clothing is not learned until a look is sure of them (SIM_SURE) with nobody there, or
+		// CROSS_S have passed since (t_doubt) with nobody in view who could be them instead
+		bool doubt;
+		double t_doubt;
+		float changed; // looks in a row: how much more this track shows the presenter's clothing than that
+		float swapped; // ... and how much more than who is followed as the presenter does
 		// Born on this person's body (0: on nobody's): perhaps only their second box, until APART_LOOKS looks have found
 		// the two as two bodies
 		int part_of, apart;
@@ -220,7 +232,8 @@ private:
 	bool lost_now(const track_s &pr) const;
 	void start_track(const pt_det &d, double t);
 	bool somebody_else(const track_s &o) const;
-	void seen_with_him(track_s &o, float his_sim, bool sure);
+	void seen_with_him(track_s &o, float his_sim, bool sure, const pt_det &d);
+	void wears_now(track_s &tr, const std::vector<pt_det> &dets);
 	bool on_another(const pt_det &d, int skip) const;
 	void say(const char *what, const track_s *tr);
 };

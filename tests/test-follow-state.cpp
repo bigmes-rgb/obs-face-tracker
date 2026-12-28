@@ -618,6 +618,220 @@ int main()
 		      "...and he, in plain view all along, is taken back within 3 s (x 820)", num(s.followed_x()));
 	}
 	{
+		// The recorded services with somebody put in front of the presenter: they stand there for 3 s, in clothes
+		// that match 0.7, hiding the presenter, then walk on and stay in the picture. (Their clothes were learned as
+		// the presenter's meanwhile, and the box stayed on them for as long as they were in view.)
+		rig s;
+		const pt_det me = person(820.0f, 300.0f, 640.0f, 3);
+		for (int i = 0; i < 6; i++)
+			s.look({me});
+		s.lock_at(820.0f, 460.0f);
+		for (int i = 0; i < 8; i++)
+			s.look({me});
+		for (int i = 0; i < 4; i++) // they come from the right
+			s.look({me, dressed(1420.0f - 130.0f * (float)i, 300.0f, 640.0f, 0.7f, 40)});
+		for (int i = 0; i < 12; i++)
+			s.look({dressed(830.0f, 300.0f, 640.0f, 0.7f, 40)});
+		float with_them = 0.0f;
+		int back = -1;
+		for (int i = 0; i < 24; i++) {
+			const float wx = std::max(300.0f, 760.0f - 100.0f * (float)i);
+			std::vector<pt_det> d = {dressed(wx, 300.0f, 640.0f, 0.7f, 40)};
+			if (i >= 2)
+				d.push_back(dressed(820.0f, 300.0f, 640.0f, 0.95f, 42));
+			s.look(d);
+			with_them = std::max(with_them, 820.0f - s.followed_x());
+			if (i >= 2 && back < 0 && fabsf(s.followed_x() - 820.0f) < 50.0f)
+				back = i - 2;
+		}
+		check(with_them > 100.0f, "somebody stands in front of them, then takes the box along (px)",
+		      num(with_them));
+		check(back >= 0 && back <= 4 && fabsf(s.followed_x() - 820.0f) < 50.0f,
+		      "...they are followed again within 1 s of showing, the other still in view (looks)",
+		      num((float)back));
+	}
+	{
+		// ... and the follower is then started on them. (It was started on the other's box from the same look, and
+		// carried the presenter back there, again and again.)
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0, wrong_start = 0.0f, started = -1.0f;
+		for (int i = 0; i < 60; i++) {
+			const double t = 10.0 + i * 0.1;
+			const float wx = i < 10 ? 1400.0f - 57.0f * (float)i
+						: std::max(300.0f, 830.0f - 40.0f * std::max(0, i - 30));
+			std::vector<pt_det> d = {dressed(wx, 300.0f, 640.0f, 0.7f, 40)};
+			if (i < 10 || i >= 34)
+				d.push_back(dressed(820.0f, 300.0f, 640.0f, i < 10 ? 1.0f : 0.95f, 42));
+			if (i == 3)
+				pt.request_lock(820.0f, 460.0f);
+			pt.update(d, t);
+			pt.follow_stop_wanted();
+			const bool on_them = i >= 34 && pt.predict(t, x0, y0, x1, y1) &&
+					     fabsf(0.5f * (x0 + x1) - 820.0f) < 30.0f;
+			if (pt.follow_wanted(x0, y0, x1, y1)) {
+				pt.follow_started();
+				if (on_them) {
+					started = 0.5f * (x0 + x1);
+					wrong_start = std::max(wrong_start, fabsf(started - 820.0f));
+				}
+			}
+		}
+		check(started > 0.0f && wrong_start < 30.0f && pt.predict(15.9, x0, y0, x1, y1) &&
+			      fabsf(0.5f * (x0 + x1) - 820.0f) < 50.0f,
+		      "... and the follower starts on them (px beside at worst)", num(wrong_start));
+	}
+	{
+		// ... but not by who only looks alike: turned to the side the presenter matches 0.7, and somebody who has been
+		// there all along, close, 0.85, in clothes of their own
+		rig s;
+		const pt_det other = dressed(1080.0f, 300.0f, 640.0f, 0.85f, 41);
+		for (int i = 0; i < 6; i++)
+			s.look({person(820.0f, 300.0f, 640.0f, 3), other});
+		s.lock_at(820.0f, 460.0f);
+		for (int i = 0; i < 12; i++)
+			s.look({person(820.0f, 300.0f, 640.0f, 3), other});
+		float off = 0.0f;
+		for (int i = 0; i < 40; i++) {
+			s.look({dressed(820.0f, 300.0f, 640.0f, 0.7f, 40), other});
+			off = std::max(off, fabsf(s.followed_x() - 820.0f));
+		}
+		check(!s.fs.lost() && off < 50.0f,
+		      "somebody alike close beside them, 10 s while they are turned away: not followed", num(off));
+	}
+	{
+		// Before the LOCK two people have crossed and changed tracks: the LOCKed track was first seen with the other's
+		// clothes. What counts is what the person wears at the LOCK.
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0, off = 0.0f;
+		for (int i = 0; i < 60; i++) {
+			const double t = 10.0 + i * 0.1;
+			std::vector<pt_det> d = {
+				person(820.0f, 300.0f, 640.0f, i < 5 ? 5 : 3)}; // (the change, made short)
+			if (i >= 8) // the other one, beside them all the time
+				d.push_back(person(1040.0f, 300.0f, 640.0f, 5));
+			if (i == 15)
+				pt.request_lock(820.0f, 460.0f);
+			pt.update(d, t);
+			if (i > 15 && pt.predict(t, x0, y0, x1, y1))
+				off = std::max(off, fabsf(0.5f * (x0 + x1) - 820.0f));
+		}
+		check(pt.state() == presenter_tracker::st_locked && off < 30.0f,
+		      "LOCKed on a track first seen in other clothes: who was LOCKed is followed (px beside)",
+		      num(off));
+	}
+	{
+		// Another one in clothes a little like the presenter's (0.7) was seen beside them for certain once or twice;
+		// then the presenter is not found any more. The other one still wears what they wore then, and is not taken
+		// for the presenter however long they are in view.
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		for (int i = 0; i < 80; i++) {
+			std::vector<pt_det> d = {dressed(300.0f, 300.0f, 640.0f, 0.7f, 40)};
+			if (i < 6)
+				d.push_back(dressed(1200.0f, 300.0f, 640.0f, 1.0f, 42));
+			if (i == 4)
+				pt.request_lock(1200.0f, 460.0f);
+			pt.update(d, 10.0 + i * 0.1);
+		}
+		const bool has = pt.predict(17.9, x0, y0, x1, y1);
+		check(!has || 0.5f * (x0 + x1) > 1100.0f,
+		      "seen beside them once, in clothes 0.7 like theirs: not taken for them when they are gone",
+		      num(has ? 0.5f * (x0 + x1) : -1.0f));
+	}
+	{
+		// Somebody crosses, and from then on the presenter shows another side (0.65 of the clothing of the LOCK),
+		// later one that is only like that one (0.35, 0.7). When nobody has been near them for a while their clothing
+		// is learned again, and they are found after they were out of sight for 2 s.
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		for (int i = 0; i < 200; i++) {
+			std::vector<pt_det> d;
+			if (i < 150 || i >= 170)
+				d.push_back(dressed(820.0f, 300.0f, 640.0f,
+						    i < 20    ? 1.0f
+						    : i < 120 ? 0.65f
+							      : 0.35f,
+						    42));
+			if (i >= 5 && i < 40) // the one who crosses, a little apart from them in the picture
+				d.push_back(person(1700.0f - 50.0f * (float)i, 200.0f, 700.0f, 5));
+			if (i == 2)
+				pt.request_lock(820.0f, 460.0f);
+			pt.update(d, 10.0 + i * 0.1);
+		}
+		const bool has = pt.predict(29.9, x0, y0, x1, y1);
+		check(pt.state() == presenter_tracker::st_locked && has && fabsf(0.5f * (x0 + x1) - 820.0f) < 50.0f,
+		      "turned round after a crossing: their other side is learned (x 820)", num(0.5f * (x0 + x1)));
+	}
+	{
+		// Two people so close that their boxes always overlap by half, in clothes a little alike (0.7). The LOCKed one
+		// turns round (0.5): the other, who has looked like that all along, is not taken for them.
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0, off = 0.0f;
+		for (int i = 0; i < 60; i++) {
+			const double t = 10.0 + i * 0.1;
+			std::vector<pt_det> d = {dressed(820.0f, 300.0f, 640.0f, i < 20 ? 1.0f : 0.5f, 42),
+						 dressed(700.0f, 280.0f, 720.0f, 0.7f, 40)};
+			if (i == 4)
+				pt.request_lock(820.0f, 460.0f);
+			pt.update(d, t);
+			if (i > 4 && pt.predict(t, x0, y0, x1, y1))
+				off = std::max(off, fabsf(0.5f * (x0 + x1) - 820.0f));
+		}
+		check(pt.state() == presenter_tracker::st_locked && off < 30.0f,
+		      "turned round, somebody a little alike always close by: still followed (px beside)", num(off));
+	}
+	{
+		// Somebody comes, is seen beside the presenter for certain, and crosses; the two change tracks: the box that was
+		// the presenter's shows the other's clothes (0.68 like theirs), the other box the presenter, half hidden at first
+		// (0.7), then all of them. The camera goes with the presenter.
+		presenter_tracker pt;
+		pt.manual = true;
+		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		int looks = -1;
+		for (int i = 0; i < 60; i++) {
+			const double t = 10.0 + i * 0.1;
+			const bool changed = i >= 25;
+			std::vector<pt_det> d = {
+				dressed(820.0f, 300.0f, 640.0f, changed ? 0.68f : 1.0f, changed ? 41 : 40)};
+			if (i >= 8)
+				d.push_back(dressed(std::max(1060.0f, 1700.0f - 50.0f * (float)(i - 8)), 300.0f, 640.0f,
+						    !changed ? 0.5f
+						    : i < 35 ? 0.7f
+							     : 0.95f,
+						    changed ? 40 : 41));
+			if (i == 3)
+				pt.request_lock(820.0f, 460.0f);
+			pt.update(d, t);
+			if (changed && looks < 0 && pt.predict(t, x0, y0, x1, y1) && 0.5f * (x0 + x1) > 1000.0f)
+				looks = i - 34;
+		}
+		check(looks > 0 && looks <= 10 && pt.predict(15.9, x0, y0, x1, y1) && 0.5f * (x0 + x1) > 1000.0f,
+		      "crossed and changed tracks: the presenter is followed again within 1 s (looks)",
+		      num((float)looks));
+	}
+	{
+		// For a moment two boxes show two parts of the presenter: three looks "beside them for certain". The first box
+		// ends; the other is the presenter, and was barred for good.
+		rig s;
+		for (int i = 0; i < 6; i++)
+			s.look({person(820.0f, 300.0f, 640.0f, 3)});
+		s.lock_at(820.0f, 460.0f);
+		for (int i = 0; i < 8; i++)
+			s.look({person(820.0f, 300.0f, 640.0f, 3)});
+		for (int i = 0; i < 3; i++)
+			s.look({person(760.0f, 340.0f, 600.0f, 3), dressed(960.0f, 300.0f, 640.0f, 0.85f, 41)});
+		for (int i = 0; i < 12; i++)
+			s.look({dressed(960.0f, 300.0f, 640.0f, 0.85f, 41)});
+		check(!s.fs.lost() && fabsf(s.followed_x() - 960.0f) < 50.0f,
+		      "one body in two boxes for three looks: followed on in the box that stays (x 960)",
+		      num(s.followed_x()));
+	}
+	{
 		// and he is still taken back: on the other side of the picture in his own clothes; near where he was lost
 		// in clothes that match less well (another light: 0.65)
 		for (int k = 0; k < 2; k++) {

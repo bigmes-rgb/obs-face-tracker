@@ -22,11 +22,17 @@ static inline float pd_box_iou(const pt_det &a, const pt_det &b)
 	return inter / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter);
 }
 
-// Colours of the clothing: a coarse colour histogram of the middle of the upper body. Used by the presenter lock
-// to tell people apart. (x0..y1 are in the coordinates of img.)
+// Colours of the clothing: a histogram of the middle of the upper body, its upper and lower half apart. Used by the
+// presenter lock to tell people apart. (x0..y1 are in the coordinates of img.) Its bins are brightness by warmth (how
+// much redder than blue), as clothing is mostly dark, grey or white: a histogram of red, green and blue put most people
+// in the same few bins. Each pixel counts for the four bins around its colour, by how near it is to each: with hard edges
+// a little more light moved a dark suit from one bin to the next. (Recorded services, 20 clips: 12.7 % of the other
+// people's looks were more like the presenter than a tenth of the presenter's own were; now 2.9 %.)
 static inline void pd_clothing_signature(const dlib::matrix<dlib::rgb_pixel> &img, pt_det &d, float x0, float y0,
 					 float x1, float y1)
 {
+	static const int LUM = 6, WARM = 5; // bins
+	static_assert(2 * LUM * WARM <= PT_SIG, "the histogram fits");
 	const float w = x1 - x0, h = y1 - y0;
 	const int ax0 = std::max(0, (int)(x0 + 0.25f * w)), ax1 = std::min((int)img.nc(), (int)(x1 - 0.25f * w));
 	const int ay0 = std::max(0, (int)(y0 + 0.20f * h)), ay1 = std::min((int)img.nr(), (int)(y0 + 0.60f * h));
@@ -35,16 +41,26 @@ static inline void pd_clothing_signature(const dlib::matrix<dlib::rgb_pixel> &im
 		d.sig[i] = 0.0f;
 	if (ax1 - ax0 < 2 || ay1 - ay0 < 2 || (ax1 - ax0) * (ay1 - ay0) < 20)
 		return;
-	int n = 0;
+	const int half = (ay1 - ay0) / 2;
 	for (int y = ay0; y < ay1; y++) {
+		const bool upper = y - ay0 < half;
+		float *const to = d.sig + (upper ? 0 : LUM * WARM);
+		const float share = 0.5f / (float)((upper ? half : ay1 - ay0 - half) * (ax1 - ax0));
 		for (int x = ax0; x < ax1; x++) {
 			const dlib::rgb_pixel &px = img(y, x);
-			d.sig[(px.red >> 6) * 16 + (px.green >> 6) * 4 + (px.blue >> 6)] += 1.0f;
-			n++;
+			const float lum = 0.299f * px.red + 0.587f * px.green + 0.114f * px.blue;
+			const float warm = (0.713f * (px.red - lum) - 0.564f * (px.blue - lum)) / 40.0f; // -1..1
+			const float l = std::min(1.0f, sqrtf(lum / 255.0f)) * (LUM - 1);
+			const float c = std::min(1.0f, std::max(0.0f, (warm + 1.0f) * 0.5f)) * (WARM - 1);
+			const int il = std::min(LUM - 2, (int)l), ic = std::min(WARM - 2, (int)c);
+			const float fl = l - (float)il, fc = c - (float)ic;
+			float *const b = to + il * WARM + ic;
+			b[0] += share * (1.0f - fl) * (1.0f - fc);
+			b[1] += share * (1.0f - fl) * fc;
+			b[WARM] += share * fl * (1.0f - fc);
+			b[WARM + 1] += share * fl * fc;
 		}
 	}
-	for (int i = 0; i < PT_SIG; i++)
-		d.sig[i] /= (float)n;
 	d.has_sig = true;
 }
 

@@ -1206,6 +1206,8 @@ int main(int argc, char **argv)
 	const bool stored_delay = argc > 2 && strcmp(argv[2], "stored-delay") == 0;
 	// predictive: the Predictive feel (the planner chooses the pan speed)
 	const bool predictive = argc > 2 && strcmp(argv[2], "predictive") == 0;
+	// lively: the Lively feel (the operator's hand)
+	const bool lively = argc > 2 && strcmp(argv[2], "lively") == 0;
 	const double LOOK_TAKES = slow_looks ? 0.45 : 0.0;
 	strict = follower;
 	std::mt19937 rng(5);
@@ -1236,6 +1238,8 @@ int main(int argc, char **argv)
 	}
 	if (predictive)
 		set.feel = "predictive";
+	if (lively)
+		set.feel = "lively";
 	v2.apply(set, (uint32_t)W, (uint32_t)H);
 #ifdef X70_VIA_BRAIN
 	pt.set_cam_shift([&v2](double a, double b, float &dx, float &dy) { return v2.camera_shift(a, b, dx, dy); });
@@ -1826,7 +1830,8 @@ int main(int argc, char **argv)
 		      has(",person,hold,"), "1");
 		check(has(",tracker,follow,\"camera follows (he moves right"), "camera follows, and why (who: tracker)",
 		      has(",tracker,follow,"), "1");
-		check(has("heading out of the comfort box"), "...the reason: he heads out of the comfort box", 1, "1");
+		check(has(lively ? "softly, from the start" : "heading out of the comfort box"),
+		      "...the reason: he heads out of the comfort box (Lively: softly, from the start)", 1, "1");
 		check(has(",tracker,stop,\"camera stops (he stopped"), "camera stops, and why (who: tracker)",
 		      has(",tracker,stop,"), "1");
 		check(has(",obs,recording-start,OBS recording started: service.mkv"), "the OBS recording (who: obs)",

@@ -44,19 +44,13 @@ void feel_normal(law_settings &s)
 	s.tilt_reframe_speed = 0.025f;
 }
 
+// The operator nobody notices: with him at once, softly, and he stays in the middle. The operator's hand (see
+// law_settings), with Normal's limits. (Until 27 Dec 2026 it was Normal with quicker decisions and harder pushes,
+// 1.2 / 2.0 / 8.0: still late on a small move, only faster.)
 void feel_lively(law_settings &s)
 {
-	s.accel = 1.2f;
-	s.decel = 2.0f;
-	s.jerk = 8.0f;
-	s.kp = 1.8f;
-	s.t_on = 0.08f;
-	s.heading_far = 1.2f;
-	s.confirm = 0.07f;
-	s.reframe_after = 1.5f;
-	s.reframe_speed = 0.06f;
-	s.tilt_reframe_after = 1.5f;
-	s.tilt_reframe_speed = 0.035f;
+	feel_normal(s);
+	s.hand_k = 0.9f;
 }
 
 void feel_predictive(law_settings &s)
@@ -88,6 +82,7 @@ void framing_law::reset()
 	last_pace = 0.0f;
 	plan_last_u = 0.0f;
 	cmd_prev = 0.0f;
+	hand_ok = hand_on = false;
 	last_vpan = 0.0f;
 	tilt_out_t = tilt_on_t = 0.0f;
 	tilt_f_ok = false;
@@ -102,6 +97,9 @@ void framing_law::reset()
 // (chosen on the head movement of 27 Dec 2026: 45 minutes of three sessions; see tilt_nod_test in tests/test-x70-law.cpp)
 static constexpr float TILT_DOWN_WAIT = 3.0f;
 static constexpr float TILT_DOWN_STOP = 0.6f;
+
+// The operator's hand with detector looks only (a few a second, no follower): asks for this much less.
+static constexpr float HAND_ROUGH = 1.6f;
 
 law_output framing_law::step(const law_input &in, float dt)
 {
@@ -417,6 +415,58 @@ law_output framing_law::step(const law_input &in, float dt)
 		o.vpan = clampf(o.vpan, -REACQUIRE_V * W, REACQUIRE_V * W);
 		o.flags |= LF_REACQUIRE;
 	}
+	const bool hand = set.hand_k > 0.0f && !catching && !reacquiring;
+	if (hand) {
+		if (!hand_ok) {
+			hand_mid = in.subj_pan;
+			hand_his = 0.0f;
+			hand_v = cmd_prev;
+			hand_a = 0.0f;
+			hand_on = cmd_prev != 0.0f;
+		}
+		const auto smooth = [](float x) {
+			x = clampf(x, 0.0f, 1.0f);
+			return x * x * (3.0f - 2.0f * x);
+		};
+		hand_mid += (in.subj_pan - hand_mid) * std::min(1.0f, dt / set.hand_place);
+		// (his speed of the moment, cautious; it is believed slowly, and given up quickly)
+		const float tau = std::fabs(vdec) < std::fabs(hand_his) ? set.hand_down : set.hand_up;
+		hand_his += (vdec - hand_his) * std::min(1.0f, dt / tau);
+		const float off = e + lead_now, a = std::fabs(off) / W;
+		const float left = std::fabs(in.subj_pan - hand_mid) / bh;
+		// a head slower to act than the one this was tuned with: a correction that lands later must ask for less
+		const float slow = clampf(in.head_lag, 0.0f, HEAD_LAG_MAX);
+		// (the fourth power: next to nothing near the middle, all of it beyond the comfort box. With the square the
+		// camera was still creeping 13 % of the time he stood, 28 Nov footage; so 7 %)
+		const float c2 = set.comfort * set.comfort, a4 = a * a * a * a;
+		float with = set.hand_ff * smooth((left - set.hand_near) / (set.hand_far - set.hand_near)) * hand_his;
+		// (detector looks only: he is seen later and less exactly, so less is asked for, and nothing for less)
+		const float rough = in.precise ? 1.0f : HAND_ROUGH;
+		float pull = set.hand_k * (REACT0 / (REACT0 + slow)) / rough * off * a4 / (a4 + c2 * c2);
+		if (off * hand_his < 0.0f) {
+			// he is on his way back to the middle: his speed is not taken on until he is nearly there, and the
+			// less is left to do the sooner he will be there by himself
+			with *= clampf(1.0f - (a - 0.01f) / 0.04f, 0.0f, 1.0f);
+			pull *= clampf(1.0f - set.hand_wait * std::fabs(hand_his) / std::max(1e-4f, std::fabs(off)),
+				       0.0f, 1.0f);
+		}
+		float want = with + pull;
+		if (std::fabs(want) < rough * set.hand_min * W * (hand_on ? 0.4f : 1.0f))
+			want = 0.0f;
+		// eased twice (critically damped): soft at the start, in the middle and at the end of every move
+		hand_a += (set.hand_rate * set.hand_rate * (want - hand_v) - 2.0f * set.hand_rate * hand_a) * dt;
+		hand_v += hand_a * dt;
+		if (want == 0.0f && std::fabs(hand_v) < 0.002f * W && std::fabs(hand_a) < 0.02f * W)
+			hand_v = hand_a = 0.0f;
+		if (hand_v != 0.0f && !hand_on)
+			o.start_why = START_SOFT;
+		hand_on = hand_v != 0.0f;
+		o.vpan = clampf(hand_v, -set.v_max * W, set.v_max * W);
+		o.vff = with;
+		o.trim = pull;
+		cmd_prev = o.vpan;
+	}
+	hand_ok = hand;
 	o.v_rule = o.vpan;
 	// While following, changes of speed are eased over cmd_tau: what is left of the rhythm of his steps and of the
 	// jitter of his measured place does not reach the head. (The head's own S-curve only limits how fast the speed may
@@ -424,7 +474,7 @@ law_output framing_law::step(const law_input &in, float dt)
 	// But once the camera is ahead of him by more than the comfort box (it ran past him: he stopped short, or the move
 	// started on a false reading), a slow-down is not eased: it brakes at once. (6 Dec replay: with the easing on
 	// every slow-down, a false start on a glitch of the measured place ran him out of the picture for a second.)
-	if (pm == pan_mode::follow && set.cmd_tau > 0.0f && cmd_prev != 0.0f) {
+	if (!hand && pm == pan_mode::follow && set.cmd_tau > 0.0f && cmd_prev != 0.0f) {
 		const bool slowing = sgn(o.vpan) != sgn(cmd_prev) || std::fabs(o.vpan) < std::fabs(cmd_prev);
 		const bool ahead = e * (float)sgn(cmd_prev) < -C;
 		if (!(slowing && ahead)) {
@@ -607,7 +657,7 @@ law_output framing_law::step(const law_input &in, float dt)
 			must_dir = tilt_dir;
 	}
 
-	o.pmode = planned ? (o.vpan != 0.0f ? pan_mode::follow : pan_mode::rest) : pm;
+	o.pmode = planned || hand ? (o.vpan != 0.0f ? pan_mode::follow : pan_mode::rest) : pm;
 	o.tmode = tm;
 	return o;
 }

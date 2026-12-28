@@ -1117,6 +1117,12 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 				say(by_tracker, "follow", LOG_INFO,
 				    "camera follows: he is far off (%.0f%% %s of the framing point), catching up",
 				    std::fabs(off), side);
+			else if (lw.start_why == x70::START_SOFT)
+				say(by_tracker, "follow", LOG_INFO,
+				    "camera follows (he moves %s at %.2f body heights/s, pace %.2f, %.0f%% off the framing "
+				    "point: softly, from the start)",
+				    in.subj_vpan > 0 ? "right" : "left", std::fabs(in.subj_vpan) / bh,
+				    std::fabs(lw.pace) / bh, std::fabs(off));
 			else if (lw.start_why == x70::START_DRIFT)
 				say(by_tracker, "follow", LOG_INFO,
 				    "camera follows: he drifted slowly %s out of the comfort box and kept going (%.0f%% off)",

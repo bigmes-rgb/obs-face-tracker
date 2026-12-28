@@ -1585,7 +1585,7 @@ static obs_properties_t *ftptz_properties(void *data)
 					    OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(p, obs_module_text("Calm: waits longer, moves gently"), "calm");
 		obs_property_list_add_string(p, obs_module_text("Normal"), "normal");
-		obs_property_list_add_string(p, obs_module_text("Lively: follows sooner and quicker"), "lively");
+		obs_property_list_add_string(p, obs_module_text("Lively: goes with them at once, softly"), "lively");
 		p = obs_properties_add_list(pp, "x70_tilt", obs_module_text("Tilt"), OBS_COMBO_TYPE_LIST,
 					    OBS_COMBO_FORMAT_STRING);
 		obs_property_list_add_string(p, obs_module_text("Calm: keeps the head room, ignores nods and bows"),

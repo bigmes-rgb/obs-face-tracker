@@ -190,12 +190,15 @@ static void dump(const char *name, const trace &tr)
 }
 
 static bool g_predictive = getenv("X70_PREDICTIVE") != nullptr; // the Predictive feel instead of Normal
+static bool g_lively = getenv("X70_LIVELY") != nullptr;         // the Lively feel instead of Normal
 static x70::law_settings normal_settings()
 {
 	x70::law_settings s;
 	x70::feel_normal(s);
 	if (g_predictive)
 		x70::feel_predictive(s);
+	if (g_lively)
+		x70::feel_lively(s);
 	if (const char *v = getenv("X70_PLAN")) { // tuning aid: "plan_centre=0.6,plan_change=0.2"
 		std::stringstream ss(v);
 		std::string kv;
@@ -233,10 +236,12 @@ static x70::law_settings normal_settings()
 	return s;
 }
 
-static void scenarios(const config &c, const char *label, bool strict)
+static void scenarios(const config &c, const char *label, bool strict, bool lively = false)
 {
 	printf("\n== Scenarios: %s\n", label);
-	const x70::law_settings set = normal_settings();
+	x70::law_settings set = normal_settings();
+	if (lively)
+		x70::feel_lively(set);
 	{
 		// a real walk across the stage: 1.2 picture widths in 5 s with a human start and stop
 		stage_path p = walk(1.2f, 2.0f, 7.0f, 14.0f);
@@ -604,6 +609,142 @@ static void footage(const std::vector<stage_path> &shots, const config &c, const
 		check(m.reversals_per_min <= 3.0f, "reversals per minute", m.reversals_per_min, "<= 3");
 		check(m.off_p99 <= 0.30f, "worst off-centre, 99th percentile (share of width)", m.off_p99, "<= 0.30");
 		check(m.tilt_moves_per_min <= 2.0f, "tilt moves per minute", m.tilt_moves_per_min, "<= 2");
+	}
+}
+
+// Lively, the operator's hand (27 Dec 2026, after a service: "it would move after the fact, in steps"; "I don't want him
+// leaning and the camera shooting"; "I should not feel the camera move"): what a viewer notices, against Normal.
+struct seen_s
+{
+	float top = 0.0f;    // the camera's top speed, widths / s
+	float push = 0.0f;   // its hardest push, widths / s^2
+	float start = 0.0f;  // s after he set off (the median of the draws)
+	float travel = 0.0f; // widths it turned in all
+	float off = 0.0f;    // where he stands at the end, share of the width off (the worst draw)
+	float past = 0.0f;   // widths it ran beyond his farthest point (the worst draw)
+};
+
+static seen_s seen(const stage_path &p, const config &c, const x70::law_settings &set, double t0)
+{
+	seen_s s;
+	std::vector<float> starts;
+	const int draws = 10;
+	for (unsigned sd = 1; sd <= draws; sd++) {
+		config cs = c;
+		cs.seed = sd;
+		const trace tr = run(p, cs, set);
+		const float W = tr.width_deg;
+		const size_t n = tr.t.size(), q = (size_t)std::lround(0.1 / tr.dt);
+		float top = 0.0f, push = 0.0f, travel = 0.0f, far_cam = 0.0f, far_him = 0.0f, off = 0.0f;
+		double start = 9.0;
+		for (size_t i = q; i < n; i++) {
+			if (tr.t[i] < t0)
+				continue;
+			const float v = std::fabs(tr.vcam[i]) / W;
+			top = std::max(top, v);
+			push = std::max(push, std::fabs(tr.vcam[i] - tr.vcam[i - q]) / W / 0.1f);
+			travel += v * (float)tr.dt;
+			if (v > 0.012f)
+				start = std::min(start, tr.t[i] - t0);
+			far_cam = std::max(far_cam, tr.cam[i] / W);
+			far_him = std::max(far_him, tr.subj[i] / W);
+			off = std::fabs(tr.err[i]) / W;
+		}
+		s.top += top / draws;
+		s.push += push / draws;
+		s.travel += travel / draws;
+		s.off = std::max(s.off, off);
+		s.past = std::max(s.past, far_cam - far_him);
+		starts.push_back((float)start);
+	}
+	std::sort(starts.begin(), starts.end());
+	s.start = starts[starts.size() / 2];
+	return s;
+}
+
+static void lively_hand_test(const config &c0)
+{
+	printf("\n== Lively: with him at once, softly\n");
+	// the church's own numbers: 27 Dec 2026, 18.7 degrees across, he fills 0.51 of the width, 17 pictures a second
+	config c = c0;
+	c.hfov = 18.67f;
+	c.video_delay = 0.18f;
+	c.delay_error = -0.02f;
+	c.frame_rate = 17.0f;
+	c.wifi = 0.03f;
+	x70::law_settings normal, lively;
+	x70::feel_normal(normal);
+	x70::feel_lively(lively);
+	normal.lead = lively.lead = 0.0f;
+	const float bh = 9.6f; // degrees
+	const auto path = [&](float out, float t_out, float hold, float t_back) {
+		stage_path p;
+		for (double t = 0; t <= 14.0; t += 1.0 / 240) {
+			float x = smoothstep((float)((t - 2.0) / t_out));
+			if (t_back > 0.0f)
+				x -= smoothstep((float)((t - 2.0 - t_out - hold) / t_back));
+			p.t.push_back(t);
+			p.pan.push_back(out * bh * x);
+			p.head.push_back(head_place());
+			p.body.push_back(bh);
+		}
+		return p;
+	};
+	const auto line = [](const char *what, const seen_s &s) {
+		printf("   %-34s starts %.2f s, top %.0f%% of the width/s, push %.0f%%/s2, turns %.1f%%, ends %.1f%% off, "
+		       "past him %.1f%%\n",
+		       what, s.start, 100 * s.top, 100 * s.push, 100 * s.travel, 100 * s.off, 100 * s.past);
+	};
+	{
+		// he leans, his feet where they were: the shoulders go 25 to 30 cm out, the middle of his body half of that.
+		// The operator lets him.
+		const stage_path p = path(0.08f, 0.7f, 0.6f, 0.7f);
+		const seen_s l = seen(p, c, lively, 2.0);
+		line("a lean, feet planted, Lively", l);
+		check(l.travel <= 0.01f, "a lean, feet planted: the camera stays (widths turned)", l.travel, "<= 0.01");
+	}
+	{
+		// his whole weight goes over, a quarter of a body height, and back again
+		const stage_path p = path(0.25f, 0.8f, 0.8f, 0.8f);
+		const seen_s n = seen(p, c, normal, 2.0), l = seen(p, c, lively, 2.0);
+		line("weight over and back, Normal", n);
+		line("weight over and back, Lively", l);
+		check(l.top <= 0.9f * n.top, "over and back: the camera's top speed, against Normal", l.top / n.top,
+		      "<= 0.9");
+		check(l.push <= 0.7f * n.push, "over and back: its hardest push, against Normal", l.push / n.push,
+		      "<= 0.7");
+		check(l.off <= 0.07f, "over and back: he stands near the middle afterwards", l.off, "<= 0.07");
+	}
+	{
+		// a third of a body height, and he stays
+		const stage_path p = path(0.35f, 0.9f, 0.0f, 0.0f);
+		const seen_s n = seen(p, c, normal, 2.0), l = seen(p, c, lively, 2.0);
+		line("a step, Normal", n);
+		line("a step, Lively", l);
+		check(l.start <= n.start - 0.05f, "a step: the camera sets off sooner than Normal by (s)",
+		      n.start - l.start, ">= 0.05");
+		check(l.push <= 0.8f * n.push, "a step: its hardest push, against Normal", l.push / n.push, "<= 0.8");
+		check(l.off <= 0.08f, "a step: he does not end up off to the side", l.off, "<= 0.08");
+		check(l.past <= 0.0f, "a step: the camera never runs past him", l.past, "<= 0");
+	}
+	{
+		// a walk of two body heights
+		const stage_path p = path(2.0f, 3.6f, 0.0f, 0.0f);
+		const seen_s n = seen(p, c, normal, 2.0), l = seen(p, c, lively, 2.0);
+		line("a walk, Normal", n);
+		line("a walk, Lively", l);
+		check(l.push <= n.push, "a walk: its hardest push, against Normal", l.push / n.push, "<= 1");
+		check(l.past <= 0.03f, "a walk: the camera does not run past him (share of width)", l.past, "<= 0.03");
+		check(l.off <= 0.08f, "a walk: he stands near the middle afterwards", l.off, "<= 0.08");
+	}
+	{
+		// he sways, a twelfth of a body height each way: nothing to see
+		stage_path p = path(0.0f, 1.0f, 0.0f, 0.0f);
+		for (size_t i = 0; i < p.t.size(); i++)
+			p.pan[i] = 0.08f * bh * std::sin(2.0f * 3.14159f * (float)p.t[i] / 2.5f);
+		const seen_s l = seen(p, c, lively, 2.0);
+		line("swaying, Lively", l);
+		check(l.top <= 0.025f, "swaying: the camera's top speed (widths / s)", l.top, "<= 0.025");
 	}
 }
 
@@ -1162,6 +1303,8 @@ int main(int argc, char **argv)
 	config c;
 	scenarios(c, "Normal feel, Medium box, video path 100 ms, follower", true);
 	real_test_scenarios(c);
+	scenarios(c, "Lively feel, Medium box, video path 100 ms, follower", false, true);
+	lively_hand_test(c);
 	{
 		config c2 = c;
 		c2.video_delay = 0.16f;
@@ -1173,6 +1316,7 @@ int main(int argc, char **argv)
 		config c2 = c;
 		c2.follower = false;
 		scenarios(c2, "stress: detector looks only (4 a second, 90 ms each)", false);
+		scenarios(c2, "Lively feel, detector looks only", false, true);
 	}
 	if (!g_predictive) { // the Predictive feel: the planner chooses the pan speed
 		g_predictive = true;

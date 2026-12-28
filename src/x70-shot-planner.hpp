@@ -113,7 +113,7 @@ public:
 	double known_ahead() const { return hn ? hb[hn - 1].t - last_t : 0.0; }
 
 private:
-	static constexpr int NH = 256; // his readings kept
+	static constexpr int NH = 512; // his readings kept (some seconds of them, however often they come)
 	static constexpr int NC = 512; // camera reports kept
 	static constexpr int NMAX = SHOT_PLAN_MAX;
 	static constexpr int NBACK = 8;       // his places kept behind the plan, for his speed

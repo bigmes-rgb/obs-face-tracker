@@ -31,11 +31,14 @@
 #include "x70-telemetry.hpp"
 
 #include "x70-v2-types.hpp"
+#include "x70-fast-line.hpp"
 
 struct x70v2_state
 {
 	x70v2_settings set;
 	x70::head_history hist;
+	x70::fast_line fast; // the second line to the head
+	bool tel_fast = false, tel_fast_said = false;
 	x70::stage_estimator est;
 	x70::framing_law law;
 	x70::camera_geometry geom;
@@ -117,7 +120,7 @@ private:
 	uint32_t width = 1920, height = 1080;
 	bool sized = false;
 	int protocol = 0;
-	bool tick_drive(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut,
+	bool tick_drive(double now, float second, x70::head_dev *dev, presenter_tracker &pt, bool head_cut,
 			bool following, bool paused, const x70v2_extra &extra, bool &save_calibration);
 
 	// the status (x70-status.hpp), recomputed every tick, read by the dock under the mutex
@@ -130,11 +133,13 @@ private:
 	static constexpr double STATUS_DWELL_S = 1.0;
 	int last_flags = 15;
 	bool have_flags = false;
+	int head_reason = 0; // why the head did not obey the tracker when it last answered (as out_s::held_reason)
 	double lost_since = -1.0;
 	int lock_answers_seen = 0;      // the presenter tracker's LOCK answers already seen
 	double lock_answer_t = -1.0;    // when the latest was answered
 	bool lock_answer_found = false; // ...and whether it found somebody
-	void update_status(double now, ptz_backend *dev, presenter_tracker &pt, bool paused, const x70v2_extra &extra);
+	void update_status(double now, x70::head_dev *dev, presenter_tracker &pt, bool paused,
+			   const x70v2_extra &extra);
 
 	// the picture against the head: background shift of each analysed picture (last 20 s)
 	struct gm_s
@@ -223,6 +228,8 @@ private:
 	static constexpr double LAW_GAP_S = 0.3;
 	// the head's reports stopped: nothing placed on the stage for BLIND_AFTER_S, the camera eases to a hold (its
 	// speeds times blind_k, 1 -> 0 over BLIND_EASE_S) until a picture of him is placed again
+	float crown = 0.0f;    // the crown of his head above the middle of his face, pixels, averaged
+	double crown_t = -1.0; // when that was last measured
 	double meas_t = -1e9;  // when a picture of him was last placed on the stage
 	double blind_t = -1.0; // when the hold began (-1: none)
 	float blind_k = 1.0f;
@@ -258,7 +265,7 @@ private:
 	int extra_follow_results0 = -1, extra_follow_ms0 = 0, extra_follow_starts0 = 0;
 	uint32_t lagged0 = 0, total0 = 0;
 	void *cpu_info = nullptr;
-	void stats(float second, const x70::law_input &in, bool found, ptz_backend *dev, const x70v2_extra &extra);
+	void stats(float second, const x70::law_input &in, bool found, x70::head_dev *dev, const x70v2_extra &extra);
 
 	// session log: every tick, up to 30 a second
 	FILE *session = nullptr;

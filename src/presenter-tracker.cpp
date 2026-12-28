@@ -25,6 +25,9 @@ static const float CORE_LEARN = 0.1f;
 // of a body. (28 Nov service: the presenter came back in at the picture's edge behind a raised hand. The looks had the
 // body's middle right once the shoulders were in view; what the camera got was up to 9 % of the picture off for 2 s.)
 static const float CORE_OFF = 0.08f, CORE_LEARN_OFF = 0.5f;
+static const float MID_TAU =
+	3.0f; // s. The visible middle of the body is learned this slowly: a lean is not a new middle
+static const float MID_MAX = 0.10f;    // ... and stays this close to the body core, body heights
 static const float CORE_KEEP = 0.6f;   // s. The core stands for the body this long after it was last measured
 static const float FOL_MEAS = 0.015f;  // follower box noise, body heights (0.3-0.4 % of the width on service footage)
 static const float FOL_JUMP = 0.35f;   // body heights: a follower result this far from the prediction is a jump
@@ -312,6 +315,9 @@ void presenter_tracker::start_track(const pt_det &d, double t)
 	tr.t_fol = 0.0;
 	tr.off_cx = tr.off_top = tr.off_core = 0.0f;
 	tr.off_ok = tr.core_off_ok = false;
+	tr.mid_off = 0.0f;
+	tr.has_mid_off = false;
+	tr.t_mid = 0.0;
 	tr.disagree = 0;
 	tr.with_pr = 0;
 	tr.part_of = tr.apart = 0;
@@ -720,6 +726,28 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						cx = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
 					}
 					if (cx > d.x0 && cx < d.x1) {
+						const float hips = sx + (tr.has_hip_off ? tr.hip_off : 0.0f);
+						// the head: eyes, ears and nose, in the upper half of the box
+						float hs = 0.0f;
+						int hn = 0;
+						for (int q = 0; q < 5; q++)
+							if (k[q][2] >= 0.35f && k[q][0] > d.x0 && k[q][0] < d.x1 &&
+							    k[q][1] < d.y0 + 0.5f * (d.y1 - d.y0)) {
+								hs += k[q][0];
+								hn++;
+							}
+						if (hn >= 3) {
+							const float lim = MID_MAX * tr.h;
+							const float o = std::max(
+								-lim,
+								std::min(lim, 0.5f * (hs / (float)hn + hips) - cx));
+							const float a = std::min(
+								1.0f, (float)std::max(0.0, t - tr.t_mid) / MID_TAU);
+							tr.mid_off = tr.has_mid_off ? tr.mid_off + a * (o - tr.mid_off)
+										    : o;
+							tr.has_mid_off = true;
+							tr.t_mid = t;
+						}
 						if (tr.id == presenter_id) {
 							look_core = cx;
 							look_core_ok = true;
@@ -834,6 +862,8 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 						m.x = 0.5f * (sx + (k[11][0] + k[12][0]) * 0.5f);
 					else
 						m.x = sx + (tr.has_hip_off ? 0.5f * tr.hip_off : 0.0f);
+					if (tr.has_mid_off)
+						m.x += tr.mid_off;
 					if (m.x <= d.x0 || m.x >= d.x1)
 						m.x = dcx;
 				}
@@ -1571,10 +1601,11 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	{
 		measurement m;
 		m.t = t;
-		m.x = fcx + (pr->core_off_ok ? pr->off_core : pr->off_cx);
+		m.x = fcx + (pr->core_off_ok ? pr->off_core + (pr->has_mid_off ? pr->mid_off : 0.0f) : pr->off_cx);
 		m.y_head = zt + (pr->has_head ? pr->head_y * pr->h : 0.5f * head_size(*pr));
 		m.body_h = pr->h;
 		m.precise = true;
+		m.crown = m.y_head - zt;
 		meas_q.push_back(m);
 		if (meas_q.size() > 256)
 			meas_q.erase(meas_q.begin());

@@ -8,6 +8,7 @@
 // this plugin's own releases are taken. The system's curl does the transfer (in Windows 10 and later, and in macOS),
 // run directly, without a shell.
 
+#include "x70-update-words.hpp"
 #include <string>
 
 namespace x70update {
@@ -28,9 +29,17 @@ int available();
 // That build is one OBS did not close cleanly with the last time it ran (x70brain::left_running()): the question
 // before switching to it says so.
 bool available_not_closed_cleanly();
-// One line for the dock and the X70 Head window: the plugin's own build and the tracking build in use, then what the
+// The short words for the dock and the X70 Head window (x70-update-words.hpp).
+words current_words();
+// The long line, for tooltips and the log: the plugin's own build and the tracking build in use, then what the
 // last check found ("Plugin build 100 · tracking build 102 (downloaded): ...").
 std::string status_line();
+// The plugin's own part: fetch the newest installer now, check it, and run it by itself when OBS closes (Windows asks
+// for permission then). Pressed again while it waits: do not run it.
+void plugin_button();
+// OBS is closing, after everything else: start the installer that waits, if any. It waits for OBS to be gone
+// (installer/installer-Windows.iss.in, /WAITPID).
+void run_installer();
 // The plugin is unloading: wait for a running check.
 void shutdown();
 

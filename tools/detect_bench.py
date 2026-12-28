@@ -123,8 +123,9 @@ def clip_names(which):
 # ---- build and run --------------------------------------------------------------------------------------------------
 SRC = ['tools/detect_bench.cpp', 'src/presenter-tracker.cpp', 'src/body-follower.cpp']
 # the closed loop also has the plugin's camera control, with the stand-ins for OBS of its own test
-LOOP_SRC = ['src/x70-v2.cpp', 'src/x70-telemetry.cpp', 'src/x70-stage-estimator.cpp', 'src/x70-framing-law.cpp',
-            'src/x70-calibration.cpp', 'src/x70-status.cpp', 'src/ptz-backend.cpp', 'tests/obs-stubs-v2.cpp']
+LOOP_SRC = ['src/x70-v2.cpp', 'src/x70-fast-line.cpp', 'src/x70-telemetry.cpp', 'src/x70-stage-estimator.cpp',
+            'src/x70-framing-law.cpp', 'src/x70-calibration.cpp', 'src/x70-status.cpp', 'src/ptz-backend.cpp',
+            'tests/obs-stubs-v2.cpp']
 
 
 def build(loop=False):

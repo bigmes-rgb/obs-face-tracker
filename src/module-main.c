@@ -70,6 +70,7 @@ bool obs_module_load(void)
 }
 
 void x70_update_shutdown(void);
+void x70_update_run_installer(void);
 void x70_brain_clean_exit(void);
 #ifdef WITH_DOCK
 void x70_head_links_shutdown(void);
@@ -85,4 +86,6 @@ void obs_module_unload()
 #endif // WITH_DOCK
 	// last: OBS closed cleanly, so a downloaded tracking build in use is taken again at the next start
 	x70_brain_clean_exit();
+	// and then the plugin's own update, when one was asked for: its installer waits until OBS is gone
+	x70_update_run_installer();
 }

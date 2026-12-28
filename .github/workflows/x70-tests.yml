@@ -107,6 +107,16 @@ jobs:
           ./test-x70-link $pp held-reply; rc=$?
           kill $HP $PP || true
           [ $rc -eq 0 ] || exit $rc
+          # the second line to the head (x70-fast-line.hpp), beside the first: healthy, then with the first line's replies
+          # held up for 1.2, 2.2 and 3 s: the reports and the speeds must not wait for it
+          g++ -O2 -std=c++17 -DWITH_PTZ_TCP $INC tests/test-x70-fast-line.cpp src/x70-fast-line.cpp tests/obs-stubs.cpp src/libvisca-thread.cpp src/ptz-backend.cpp libvisca.o libvisca_tcp.o -lpthread -o test-x70-fast-line
+          port=$((5700 + RANDOM % 150)); pp=$((port + 200)); up=$((port + 400))
+          python3 tests/pretend-head.py --port $port --udp-port $up --log head-line2.log & HP=$!
+          python3 tests/lag-proxy.py $pp $port --hold 13,17,22:1200,2200,3000 & PP=$!
+          sleep 0.7
+          ./test-x70-fast-line $port $up 8 && ./test-x70-fast-line $pp $up 27; rc=$?
+          kill $HP $PP || true
+          [ $rc -eq 0 ] || exit $rc
           # the last older-law speed the head received was a stop
           grep ' fine ' head-legacy-stop.log | tail -1 | grep -q ' fine 0.00 0.00$' || { echo "the last speed was not a stop"; exit 1; }
           echo "the last older-law speed the head received was a stop"
@@ -150,7 +160,7 @@ jobs:
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"
-          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-telemetry.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
           ./test-x70-v2 sessions
           ./test-x70-v2 sessions-detector detector-only
           ./test-x70-v2 sessions-own-feed own-feed
@@ -182,7 +192,7 @@ jobs:
           # the interface between the plugin and its tracking core must not change unnoticed
           python3 tools/brain_abi.py
           INC="-Istub -Iobs-src/libobs -Isrc"
-          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp src/x70-telemetry.cpp"
+          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp"
           # the tracking core as the release ships it, in two builds
           for b in 101 102; do
             g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden -Wall -Wextra -Werror -DX70_BRAIN_LIBRARY -DX70_BUILD=$b $INC src/x70-brain-core.cpp $CORE -o x70-brain-$b.so
@@ -230,3 +240,45 @@ jobs:
           else
             echo "this head firmware does not show the tracker's status yet: nothing to compare"
           fi
+
+  # The network code of the second line to the head differs on Windows (it finds the head in Windows' own table of
+  # connections): run there too, against the pretend head on the head's ports.
+  windows_line:
+    name: The second line to the head, on Windows
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Against the pretend head
+        shell: bash
+        run: |
+          set -e
+          g++ --version | head -1
+          g++ -O2 -std=c++17 -Wall -Itests/win-stub tests/test-x70-fast-line-win.cpp src/x70-fast-line.cpp -o line-win.exe -static -lws2_32 -liphlpapi
+          # The head's own UDP port lies in the range Windows hands out to any program (or keeps for Hyper-V): on some
+          # runners it is taken, and the pretend head then says so and ends. Another port does as well.
+          for up in 52381 5681 5682; do
+            python tests/pretend-head.py --port 5678 --udp-port $up --log head-win.log > head-win.txt 2>&1 & HP=$!
+            sleep 2
+            kill -0 $HP 2>/dev/null && break
+            cat head-win.txt
+          done
+          rc=0; ./line-win.exe 10 $up || rc=$?
+          kill $HP || true
+          for f in head-win.txt head-win.log; do echo "-- $f"; tail -n 3 $f || true; done
+          exit $rc
+
+  # "Install when OBS closes": the installer waits for OBS, then replaces the plugin without a question.
+  windows_installer:
+    name: The installer waits for OBS, on Windows
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: The real installer script, a pretend plugin and OBS
+        shell: pwsh
+        run: tests/test-installer-wait.ps1

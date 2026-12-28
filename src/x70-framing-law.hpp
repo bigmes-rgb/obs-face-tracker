@@ -63,10 +63,17 @@ struct law_settings
 	// ... and heading this far beyond it (in comfort box half-widths); otherwise following starts when he reaches
 	// the edge of the box
 	float heading_far = 1.5f;
-	float v_off = 0.10f;         // body heights / s: stopped
-	float t_off = 0.15f;         // s below that before the camera stops
-	float far_off = 0.30f;       // share of the width off the framing point: follow at once
-	float reframe_after = 2.5f;  // s outside the comfort box, standing, before a reframe
+	float v_off = 0.10f; // body heights / s: stopped
+	float t_off = 0.15f; // s below that before the camera stops
+	// A move starts gently, and may be as quick as it needs to be only once he has really travelled: the camera's top
+	// speed grows from glide_v to walk_v while he gets from glide_dist to walk_dist body heights from where he stood
+	// (or from glide_far to walk_far of the width off the framing point). (27 Dec 2026, a preacher at the podium: 114
+	// of 198 moves were a lean or a shift of his weight, each with a quick move there and often another one back.)
+	float glide_v = 0.08f, walk_v = 0.40f;       // widths / s (glide_v 0: every move as quick as it likes)
+	float glide_dist = 0.33f, walk_dist = 0.70f; // body heights
+	float glide_far = 0.13f, walk_far = 0.26f;   // share of the width
+	float far_off = 0.30f;                       // share of the width off the framing point: follow at once
+	float reframe_after = 2.5f;                  // s outside the comfort box, standing, before a reframe
 	float drift_dist = 0.15f;    // body heights he keeps going, slowly, once outside the comfort box: followed
 	float walk_grace = 0.6f;     // s after his walk the camera still never swings back (the wobble at its end)
 	float reframe_speed = 0.04f; // widths / s, the speed of a reframe
@@ -93,6 +100,17 @@ void feel_calm(law_settings &s);
 void feel_normal(law_settings &s);
 void feel_lively(law_settings &s);
 void feel_predictive(law_settings &s); // Normal, with the planner choosing the pan speed
+
+// Where the middle of his face belongs, share of the height from the top: the headroom chosen, but never so high that the
+// crown of his head comes closer to the edge than CROWN_ROOM. The closer the shot, the bigger the head: with "Tight"
+// (18 %) and a head-and-hips shot the crown stood 3 % from the edge, and every nod touched it (27 Dec 2026).
+// crown: how far the crown is above the middle of the face, share of the height (0: not known)
+static constexpr float CROWN_ROOM = 0.07f;
+inline float head_place(float headroom, float crown)
+{
+	const float need = crown > 0.0f ? crown + CROWN_ROOM : 0.0f;
+	return headroom > need ? headroom : need < 0.45f ? need : 0.45f;
+}
 
 struct law_input
 {
@@ -195,6 +213,8 @@ private:
 	float last_pace = 0.0f; // his pace (law_input::subj_vpan_pace) at the last step he was found
 	float cmd_prev = 0.0f;  // the pan speed asked for on the last step
 	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
+	float move_p0 = 0.0f;   // where he stood when the move the camera makes now began, degrees on the stage
+	bool gliding = false;   // that move may still be a lean: gently
 	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift
 	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it
 	int drift_side = 0;
@@ -207,6 +227,8 @@ private:
 	float tilt_cam0 = 0.0f, tilt_head0 = 0.0f;
 	float tilt_hold_t = 0.0f;
 	float tilt_together_t = 0.0f;
+	int tilt_dir = 0;         // which way tilt moved at the last step
+	int must_dir = 0;         // which way tilt last moved at once: +1 up (his head was cut off), -1 down
 	bool tilt_pinned = false; // tilt held after the head point stayed pinned at the top while tilt moved up
 	float cut_ago = 9.0f;     // s since the body box last touched the top of the picture (head_cut)
 };

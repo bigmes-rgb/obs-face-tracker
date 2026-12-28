@@ -180,9 +180,17 @@ jobs:
 
       - name: Build plugin
         run: |
+          # A command that fails must fail this step: PowerShell carries on by itself, and on 27 Dec 2026 a file that did
+          # not compile gave a green build and a release with the files of an older build, left in the kept build folder.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # and no plugin or tracking core of an earlier build can be taken for this one's
+          Get-ChildItem build -Recurse -Include face-tracker.dll,x70-brain.dll,obs-face-tracker.dll -ErrorAction SilentlyContinue | Remove-Item -Force
 
           cmake -S . -B build ${{ steps.obsdeps.outputs.PLUGIN_CMAKE_OPTIONS_PS }} -D X70_BUILD=${{ github.run_number }} -D "X70_UPLINK_URL=${{ vars.X70_UPLINK_URL }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config RelWithDebInfo -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config RelWithDebInfo --prefix "$(Resolve-Path -Path .)/release"
 
       - name: Package plugin
@@ -195,6 +203,9 @@ jobs:
           set -ex
           abi=$(sed -n 's/^#define X70_BRAIN_ABI \([0-9]*\).*/\1/p' src/x70-brain.hpp)
           lib=$(find build -name x70-brain.dll | head -n 1)
+          test -n "$lib"
+          # it must be this build's: linked after this checkout
+          test "$lib" -nt src/x70-brain.hpp
           cp "$lib" "package/x70-brain-${{ github.run_number }}-windows-x64-abi${abi}.dll"
           ls -l package
 
@@ -203,6 +214,13 @@ jobs:
         with:
           name: ${{ env.artifactName }}-windows-obs${{ matrix.obs }}-${{ matrix.arch }}
           path: package/*
+
+      # "Install when OBS closes": this very installer waits for OBS, then replaces the plugin
+      - name: The installer waits for OBS to close
+        timeout-minutes: 4
+        run: |
+          $setup = (Get-ChildItem package/*Installer.exe | Select-Object -First 1).FullName
+          tests/test-installer-wait.ps1 -Setup $setup -Plugin release/face-tracker/face-tracker.dll
 
       - name: 'Setup with onsdriver'
         uses: noris-plugins-for-obs/onsdriver@v0

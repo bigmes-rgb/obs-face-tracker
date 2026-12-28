@@ -88,7 +88,8 @@ public:
 	float get_zoom() override { return 1.0f; }
 	int proto = 2; // 1: an X70 head without protocol 2 (or its protocol answer was lost)
 	int protocol() override { return proto; }
-	int head_state(int) override { return joystick ? 2 : 0; }
+	double told_t = 0;
+	int head_state(int) override { return now - told_t > 1.0 ? -1 : joystick ? 2 : 0; } // (silent: not known)
 	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
 	void set_tracker_status(const tracker_status &s) override { trk.push_back({now, s.flags}); }
 	// A Wi-Fi spell: no reports from quiet_from to quiet_to; with quiet_cmds the commands are lost too (the head keeps
@@ -170,6 +171,7 @@ public:
 			r.st_pan = r.st_tilt = joystick ? 2 : 0;
 			r.flags = 15;
 			pending.push_back(r);
+			told_t = t;
 		}
 	}
 };
@@ -654,6 +656,43 @@ static int picture_scale_test(const std::string &dir)
 		      "< 1.05");
 		check(sure5 && std::fabs(k5 / K - 1.0f) < 0.08f, "...and its own scale after two more tilts", k5, "1.63 - 1.91");
 	}
+	// Tilt's scale is known; then the operator zooms in 1.4 times and only tilts (27 Dec 2026: 1.77 became 2.37). It is
+	// the head's gears, not the zoom: it stays, whether pan moved a moment ago or long before.
+	for (const double wait : {12.0, 130.0}) {
+		std::remove((dir + "/x70-learned.txt").c_str());
+		one_person_rig z(dir + (wait > 100.0 ? "-zoom-tilt-late" : "-zoom-tilt"), 30.0f);
+		z.tilt_k_true = K;
+		const float f_wide = z.F;
+		float s6 = 0.0f, k_before = 0.0f, worst = 0.0f;
+		bool sure6 = false;
+		const double z0 = 24.0 + wait;
+		for (double t = 0.0; t < z0 + 20.0; t += 0.001) {
+			if (t >= 6.0 && t < 8.5)
+				s6 += 2.2f * 0.001f;
+			z.F = t < z0 ? f_wide : 1.4f * f_wide;
+			z.head.joystick = (t >= 12.0 && t < 22.0) || (t >= z0 && t < z0 + 18.0);
+			z.head.joy_p = z.head.joy_t = 0.0f;
+			for (const double at : {13.0, 17.0, z0 + 1.0, z0 + 5.0, z0 + 9.0, z0 + 13.0}) {
+				if (t >= at && t < at + 1.5)
+					z.head.joy_t = 0.8f;
+				else if (t >= at + 2.0 && t < at + 3.5)
+					z.head.joy_t = -0.8f;
+			}
+			z.step(t, z.head.cam_p, s6, true);
+			const float k6 = z.v2.tilt_scale(sure6);
+			if (t < z0)
+				k_before = k6;
+			else
+				worst = std::max(worst, std::fabs(k6 / K - 1.0f));
+		}
+		z.finish();
+		check(sure6 && std::fabs(k_before / K - 1.0f) < 0.08f, "before the zoom: tilt's scale is known", k_before,
+		      "1.63 - 1.91");
+		check(worst < (wait > 100.0 ? 0.08f : 0.20f),
+		      wait > 100.0 ? "zoomed in, only tilts, pan moved long ago: it stays (off by)"
+				   : "zoomed in, only tilts, pan moved just before: it hardly moves (off by)",
+		      worst, wait > 100.0 ? "< 0.08" : "< 0.20");
+	}
 	// and a calibration that is right is left alone
 	{
 		std::remove((dir + "/x70-learned.txt").c_str());
@@ -898,6 +937,31 @@ static int head_reports_stop_test(const std::string &dir)
 		// that until he walks again, see docs/HANDOFF.md)
 		check(std::fabs(subj - phys) < 1.6f, "in the shot at the end, near the framing point (deg off)",
 		      std::fabs(subj - phys), "< 1.6");
+	}
+	// 27 Dec 2026, 14:56: tracking was blocked on the head when the Wi-Fi went away for 10 s. After a second without a
+	// report the log said "the head is free again", and the tracker set off to catch up with somebody.
+	printf("== somebody has the head (the joystick in hand) when its reports stop for 5 s: it stays theirs\n");
+	{
+		one_person_rig r(dir, 9.0f);
+		r.head.joystick = true;
+		r.head.quiet_from = 8.0;
+		r.head.quiet_to = 13.0;
+		double freed = 0.0, asked = 0.0, back = -1.0;
+		for (double t = 0.0; t < 18.0; t += 0.001) {
+			if (t >= 15.0) // then they let go of it
+				r.head.joystick = false;
+			r.step(t, r.head.cam_p, 2.5f, true);
+			if (t > 2.0 && t < 15.0) {
+				freed += r.v2.out.held_reason != 2 ? 0.001 : 0.0;
+				asked += r.head.want_p != 0.0f ? 0.001 : 0.0;
+			} else if (t >= 15.0 && back < 0.0 && r.v2.out.held_reason == 0) {
+				back = t - 15.0;
+			}
+		}
+		r.finish();
+		check(freed == 0.0, "taken for free while they had it (s)", freed, "0");
+		check(asked == 0.0, "...and asked to turn (s)", asked, "0");
+		check(back >= 0.0 && back < 0.2, "free as soon as they let go (s)", back, "< 0.2");
 	}
 	// 13 Dec 2026, 14:28: the reports stopped for 1.0-1.3 s nine times in five minutes. Twice the camera was turning
 	// after him at 3 degrees a second: it rolled on 4-5 degrees, past him (he had stopped), and when the reports came

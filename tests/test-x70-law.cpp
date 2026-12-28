@@ -296,6 +296,24 @@ static void scenarios(const config &c, const char *label, bool strict)
 		      "small step inside the box: worst camera travel (share of width)", worst,
 		      strict ? "<= 0.05" : "<= 0.10");
 	}
+	if (strict) {
+		// a lean or a shift of his weight that does leave the comfort box: the camera goes along gently (27 Dec 2026:
+		// 114 of 198 moves of a sermon were such shifts, each with a move as quick as for a walk)
+		stage_path p = move(0.11f, 2.0f, 2.7f, 10.0f);
+		float peak = 0.0f, off = 0.0f;
+		for (unsigned sd = 1; sd <= 10; sd++) {
+			config cs = c;
+			cs.seed = sd;
+			trace tr = run(p, cs, set);
+			for (size_t i = 0; i < tr.t.size(); i++)
+				if (tr.t[i] > 2.0 && tr.t[i] < 4.5)
+					peak = std::max(peak, std::fabs((float)tr.vcam[i]) / tr.width_deg);
+			off = std::max(off, scen_measure(p, tr, 2.0f, 2.7f).final_off);
+		}
+		check(peak <= 0.13f, "a lean out of the box: camera's top speed (widths / s)", peak, "<= 0.13");
+		check(off <= 0.10f, "...and he is inside the comfort box afterwards (share of width off)", off,
+		      "<= 0.10");
+	}
 	{
 		// sway: +/- 2.5 % of the width at 0.5 Hz, and gesturing noise
 		stage_path p;
@@ -672,13 +690,86 @@ static void tilt_flicker_test()
 	      "0 .. 0.6");
 }
 
+static std::string g_data_dir = "tests/data";
+
+// A tight shot with the headroom on Tight (27 Dec 2026, a test after the service): "his head is cut off, up at once" and
+// "his head is low, slowly down" took turns 20 times in 2 minutes, and the picture nodded. The person's own head movement
+// from that test, the camera as a head with an acceleration limit.
+static void tilt_nod_test()
+{
+	printf("\n== tilt: a tight shot, the person nods and looks about\n");
+	FILE *f = fopen((g_data_dir + "/head-2026-12-27-close.csv").c_str(), "r");
+	check(f != nullptr, "the recorded head movement is there", f ? 1 : 0, "1");
+	if (!f)
+		return;
+	x70::framing_law law;
+	x70::feel_normal(law.set);
+	const float H = 4.0f, place = 0.18f; // Tight
+	float cam = 0.0f, vc = 0.0f, crown_f = -1.0f, t = 0.0f, face = 0.0f, crown = 0.0f, last_t = 0.0f, cut_s = 0.0f;
+	float travel = 0.0f, last_move = -99.0f;
+	int turns = 0, at_once = 0, last_dir = 0;
+	bool cut = false;
+	x70::tilt_mode last = x70::tilt_mode::rest;
+	char line[128];
+	while (fgets(line, sizeof line, f)) {
+		if (sscanf(line, "%f,%f,%f", &t, &face, &crown) != 3)
+			continue;
+		if (crown_f < 0.0f) {
+			crown_f = crown;
+			cam = face - (0.5f - place); // the camera's middle, picture heights
+			last_t = t;
+			continue;
+		}
+		for (float u = last_t + 0.02f; u <= t; u += 0.02f) { // steps of 20 ms, the head where it was last seen
+			const float dt = 0.02f, top = 0.5f - (face + crown - cam);
+			cut = top <= (cut ? 24.0f : 12.0f) / 720.0f;
+			if (!cut)
+				crown_f += (crown - crown_f) * dt / 1.5f;
+			x70::law_input in;
+			in.t = u;
+			in.found = true;
+			in.width_deg = H * 16.0f / 9.0f;
+			in.height_deg = H;
+			in.body_deg = 0.9f * H;
+			in.subj_head = face * H;
+			in.head_y_deg = (0.5f - x70::head_place(place, crown_f)) * H;
+			in.head_cut = cut;
+			in.cam_tilt = cam * H;
+			in.cam_vtilt = vc * H;
+			const x70::law_output o = law.step(in, dt);
+			const float a = 0.6f * dt;
+			vc += std::max(-a, std::min(a, o.vtilt / H - vc));
+			cam += vc * dt;
+			travel += std::fabs(vc) * dt;
+			cut_s += cut ? dt : 0.0f;
+			at_once += o.tmode == x70::tilt_mode::must && last != x70::tilt_mode::must;
+			last = o.tmode;
+			const int dir = o.vtilt > 0.005f * H ? 1 : o.vtilt < -0.005f * H ? -1 : 0;
+			if (dir) {
+				turns += last_dir && dir != last_dir && u - last_move < 6.0f;
+				last_dir = dir;
+				last_move = u;
+			}
+			last_t = u;
+		}
+	}
+	fclose(f);
+	const float min = t / 60.0f;
+	printf("  (%.1f min; tilt travelled %.0f%% of the height a minute; the head cut off %.1f%% of the time)\n", min,
+	       100.0f * travel / min, 100.0f * cut_s / t);
+	check(turns <= 1, "tilt turned round within 6 s (times)", turns, "<= 1");
+	check(at_once / min <= 2.5f, "moves at once because the head was cut off (a minute)", at_once / min, "<= 2.5");
+	check(cut_s / t < 0.01f, "the head cut off (share of the time)", cut_s / t, "< 0.01");
+	check(x70::head_place(0.18f, 0.10f) == 0.18f, "a wider shot: the headroom chosen is kept", x70::head_place(0.18f, 0.10f),
+	      "0.18");
+}
+
 // A catch-up that ran past him, from the day (20 Dec 2026, 3:03:17 PM, the session log's inputs, played to the law as
 // they came). The camera stood 2-4 degrees (12-24 % of the picture) past him for 8 s, still following: a move back
 // against the direction of the catch-up was refused (the camera never swings back while following), and the move did
 // not end because it ends only when the camera is on him while he stands, and his speed, noisy, said he was not
 // standing at the moment the camera swept over him. The move must end where it ran past him, and the camera bring
 // him back.
-static std::string g_data_dir = "tests/data";
 static void stuck_past_him_test()
 {
 	printf("\n== a catch-up that ran past him while he stood (20 Dec 2026, 3:03 PM, the day's inputs)\n");
@@ -1208,6 +1299,7 @@ int main(int argc, char **argv)
 		check(e.deg < a.deg - 0.5f, "the reports stop while it goes after him: it stops (deg)", e.deg,
 		      "< without");
 	}
+	tilt_nod_test();
 	stuck_past_him_test();
 	found_again_test();
 	head_lag_tests();

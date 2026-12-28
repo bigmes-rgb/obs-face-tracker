@@ -37,6 +37,31 @@ Type: files; Name: "{code:GetLegacyDLLPath|{#MyAppName}.dll}"; Tasks: removeold0
 Type: files; Name: "{code:GetLegacyDLLPath|obs-{#MyAppName}.dll}"; Tasks: removeold1
 
 [Code]
+// Started by the plugin itself as OBS closes ("Install when OBS closes"), with /WAITPID=<OBS's process>: its files can be
+// replaced only once OBS is gone. Up to two minutes; then Setup goes on and Windows says so if a file is still in use.
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+function InitializeSetup(): Boolean;
+var
+  Pid: Integer;
+  H: THandle;
+begin
+  Pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Pid > 0 then
+  begin
+    H := OpenProcess($00100000, False, Pid); // SYNCHRONIZE
+    if H <> 0 then
+    begin
+      WaitForSingleObject(H, 120000);
+      CloseHandle(H);
+    end;
+  end;
+  Result := True;
+end;
 function GetLegacyDLLPath(Value: String): string;
 var
   OBSPath: string;

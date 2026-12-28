@@ -582,6 +582,13 @@ bool v2_handle::shot(double t, float margin, float weight, float &x, float &y)
 	return h.inst->ext("shot", in, out) && sscanf(out.c_str(), "%f %f", &x, &y) == 2;
 }
 
+bool v2_handle::belongs(float &x, float &y)
+{
+	std::lock_guard<std::mutex> lk(h.mtx);
+	std::string out;
+	return h.inst->ext("belongs", "", out) && sscanf(out.c_str(), "%f %f", &x, &y) == 2;
+}
+
 std::string v2_handle::calibration_text() const
 {
 	std::lock_guard<std::mutex> lk(h.mtx);

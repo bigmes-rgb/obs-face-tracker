@@ -165,6 +165,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-feed-match.cpp src/x70-feed-match.cpp -o test-x70-feed-match
           ./test-x70-feed-match
+      - name: When the dock says that OBS shows pictures late
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-late-pictures.cpp -o test-x70-late-pictures
+          ./test-x70-late-pictures
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"

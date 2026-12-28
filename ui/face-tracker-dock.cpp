@@ -23,6 +23,7 @@
 #include "x70-head-window.hpp"
 #include "x70-head-find.hpp"
 #include "tip-text.hpp"
+#include "x70-ndi-off.hpp"
 #include <QDateTime>
 #include <QToolTip>
 #include <QCursor>
@@ -510,6 +511,7 @@ FTDock::FTDock(QWidget *parent) : QFrame(parent)
 	}
 
 	connect(tools->shotButton, &QPushButton::clicked, this, &FTDock::shotButtonClicked);
+	connect(tools->lateButton, &QPushButton::clicked, this, [this]() { askNdiOff(); });
 
 	// ---- the X70 head: its line, its presets, a fix (x70-head-strip.hpp)
 	head = new FTDockHead();
@@ -879,9 +881,26 @@ void FTDock::updateStatus()
 	tools->set_recording(left >= 0);
 	tools->set_x70(true);
 	updateShot();
+	updateLate();
 	autoRecordStep(id, left >= 0);
 
 	updateHead(head_address, (int)reversed);
+}
+
+// NDI's two outputs of OBS's own picture (DistroAV's, by the names it gives them), as far as they run now
+static bool ndi_outputs_on()
+{
+	bool on = false;
+	obs_enum_outputs(
+		[](void *p, obs_output_t *o) {
+			const char *id = obs_output_get_id(o), *name = obs_output_get_name(o);
+			if (id && name && strncmp(id, "ndi_output", 10) == 0 && obs_output_active(o) &&
+			    (strstr(name, "Main Output") || strstr(name, "Preview Output")))
+				*(bool *)p = true;
+			return true;
+		},
+		&on);
+	return on;
 }
 
 // The smooth shot (src/x70-smooth-shot.hpp): on or off, and what it does right now.
@@ -963,6 +982,75 @@ void FTDock::shotButtonClicked()
 	}
 	x70shot::switch_on(name.toUtf8().constData());
 	updateShot();
+	// A picture OBS is late with is missed twice with the smooth shot: when it comes in and when it goes out.
+	if (ndi_outputs_on())
+		askNdiOff();
+}
+
+// OBS shows pictures late: said while it does, with the one thing a press can change.
+void FTDock::updateLate()
+{
+	late.add(now_s(), obs_get_lagged_frames(), obs_get_total_frames());
+	if (!late.show()) {
+		if (late_said)
+			blog(LOG_INFO, "[face-tracker] dock: OBS shows its pictures in time again");
+		late_said = false;
+		tools->set_late(QString(), QString(), QString());
+		return;
+	}
+	const bool ndi = ndi_outputs_on();
+	if (!late_said)
+		blog(LOG_INFO, "[face-tracker] dock: OBS shows %.1f%% of its pictures late (NDI output %s)",
+		     100.0f * late.share(), ndi ? "on" : "off");
+	late_said = true;
+	const QString line = QString::fromUtf8(obs_module_text("OBS is late with %1 % of its pictures: moves stutter"))
+				     .replace("%1", QString::number(std::max(1, (int)(100.0f * late.share() + 0.5f))));
+	tools->set_late(
+		line, ndi ? QString::fromUtf8(obs_module_text("NDI off...")) : QString(),
+		ndi ? QString::fromUtf8(obs_module_text(
+			      "OBS did not finish these pictures in time and showed the one before once more. In the "
+			      "stream, camera moves stutter.\nOBS's NDI output is on: every picture is copied once more for "
+			      "other computers on the network. If nothing receives it, turn it off."))
+		    : QString::fromUtf8(obs_module_text(
+			      "OBS did not finish these pictures in time and showed the one before once more. In the "
+			      "stream, camera moves stutter.\nWhat helps: close other programs, projector windows and "
+			      "Studio Mode on this computer, and remove sources that are not needed.")));
+}
+
+// Turns NDI's outputs off, in DistroAV's own window. True: its window is open.
+bool FTDock::askNdiOff()
+{
+	QString text = QString::fromUtf8(obs_module_text(
+		"OBS's NDI output is on. It copies every picture once more for other computers on the network, and that can "
+		"make OBS late: camera moves then stutter in the stream.\n\nIf nothing receives it, turn it off: DistroAV's "
+		"window opens with both outputs unticked. Press OK there."));
+	if (obs_is_live())
+		text += "\n\n" +
+			QString::fromUtf8(obs_module_text("OBS is live. This can wait until the stream is over."));
+	QMessageBox box(QMessageBox::Question, obs_module_text("Turn the NDI output off?"), text, QMessageBox::NoButton,
+			this);
+	QPushButton *go = box.addButton(obs_module_text("Open it"), QMessageBox::AcceptRole);
+	QPushButton *no = box.addButton(obs_module_text("Leave it on"), QMessageBox::RejectRole);
+	box.setDefaultButton(obs_is_live() ? no : go);
+	box.exec();
+	if (box.clickedButton() != go)
+		return false;
+	QPointer<FTDock> me(this);
+	auto by_hand = [me]() {
+		QMessageBox::information(
+			me, obs_module_text("Turn the NDI output off"),
+			obs_module_text("Open Tools, DistroAV NDI Settings, untick Main Output and Preview Output, "
+					"and press OK."));
+	};
+	const bool opened =
+		x70ndi::open_unticked(static_cast<QWidget *>(obs_frontend_get_main_window()), [me, by_hand](int n) {
+			blog(LOG_INFO, "[face-tracker] dock: NDI's window: %d output(s) unticked", n);
+			if (me && n <= 0)
+				by_hand();
+		});
+	if (!opened)
+		by_hand();
+	return opened;
 }
 
 // The head's service, without any widget: its link, finding it at a new address, and following an update started

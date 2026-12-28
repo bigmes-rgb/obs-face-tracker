@@ -65,6 +65,8 @@ public:
 	QPushButton *updateButton, *pluginButton;
 	X70ElidedLabel *shotLabel;
 	QPushButton *shotButton;
+	X70ElidedLabel *lateLabel;
+	QPushButton *lateButton;
 
 	explicit X70DockTools(QWidget *parent = nullptr) : QWidget(parent)
 	{
@@ -118,6 +120,19 @@ public:
 		sr->addWidget(shotLabel, 1);
 		sr->addWidget(shotButton, 0);
 		v->addWidget(shotRow);
+
+		// only while OBS shows pictures late: how many, and what can be done about it with one press
+		lateRow = new QWidget(this);
+		auto *lr = new QHBoxLayout(lateRow);
+		lr->setContentsMargins(2, 0, 0, 0);
+		lr->setSpacing(8);
+		lateLabel = new X70ElidedLabel(lateRow);
+		small(lateLabel, 0.92);
+		lateButton = small(new QPushButton(lateRow));
+		lr->addWidget(lateLabel, 1);
+		lr->addWidget(lateButton, 0);
+		lateRow->hide();
+		v->addWidget(lateRow);
 
 		// the things set once
 		panel = new QWidget(this);
@@ -263,6 +278,22 @@ public:
 		if (shotButton->toolTip() != t)
 			shotButton->setToolTip(t);
 	}
+	// OBS shows pictures late (an empty line: it does not, and the row is gone); an empty button: nothing to press
+	void set_late(const QString &line, const QString &button, const QString &tip)
+	{
+		lateRow->setVisible(!line.isEmpty());
+		if (line.isEmpty())
+			return;
+		if (lateLabel->styleSheet().isEmpty())
+			lateLabel->setStyleSheet("color:#e6c27a");
+		lateLabel->set_full(line);
+		lateButton->setVisible(!button.isEmpty());
+		if (lateButton->text() != button)
+			lateButton->setText(button);
+		const QString t = wrapped_tip(tip);
+		if (lateButton->toolTip() != t)
+			lateButton->setToolTip(t);
+	}
 	bool setup_open() const { return open_ || !x70_; }
 	// for the renderer: open or close Setup as a click would
 	void set_setup_open(bool open)
@@ -272,7 +303,7 @@ public:
 	}
 
 private:
-	QWidget *toolsRow, *panel, *footer, *pluginRow, *shotRow;
+	QWidget *toolsRow, *panel, *footer, *pluginRow, *shotRow, *lateRow;
 	QLabel *answer;
 	bool open_ = false, x70_ = false, news_ = false, has_plugin_ = false, plugin_news_ = false;
 

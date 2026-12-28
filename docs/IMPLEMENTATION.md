@@ -510,6 +510,16 @@ Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gap
 
 The session log's last four columns are its own: `shot_t` (when the lens saw the picture that goes out now), `shot_x`, `shot_y` (where it looks, off the camera's middle, shares of the outgoing picture), `shot_w` (1 the X70 is on air).
 
+## Pictures OBS shows late: stutter that no tracking can take out
+
+OBS puts a picture together 60 times a second. When it is not done in 16.7 ms, the picture before goes out once more and the next one jumps twice as far. While the camera stands nobody sees it. In a camera move it is a stutter, however smoothly the head turns.
+
+This was measured on the public stream of 27 Dec 2026, picture by picture (22 minutes, 2.6 of them with the X70 moving): 10.3 % of the pictures in moves were repeats, and each of those seconds had some. OBS's own count for the same minutes: 9.1 % late. Its profile of the whole service says where the time went, per picture: 16.7 ms in all, 7.5 ms drawing, and 6.0 ms fetching the finished picture back from the graphics chip. That fetching is done for DistroAV's "NDI Main Output" alone (the stream is encoded on the chip itself). "NDI Preview Output" draws and fetches the preview on top. Nothing at the church receives either.
+
+What the video also says about the head itself: while it stands, the picture stands (less than 0.3 of a pixel). After a stop the picture passes its resting place by 0.6 of a pixel in the median stop and by 3 in the worst tenth (of 1920). So a stop does not shake.
+
+The dock says it now while it happens: "OBS is late with 9 % of its pictures: moves stutter" (from 2 % over 20 s, gone again under 0.7 %; `src/x70-late-pictures.hpp`). If NDI's outputs are on, the line has a button, "NDI off...": it opens DistroAV's own window with both outputs unticked, to be confirmed there with OK (`ui/x70-ndi-off.hpp`). The same is offered when the smooth shot is switched on: with it, a picture OBS is late with is missed twice, on the way in and on the way out. What is left after that is not known before the next service; the minute's numbers in OBS's log say it (`obs_lagged`).
+
 ## Settings: what you choose, and what it works out
 
 With the updated head and plugin, the filter's window and the phone page show only choices of taste. They hide the ones the tracker now works out itself:

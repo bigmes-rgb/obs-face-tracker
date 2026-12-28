@@ -42,6 +42,9 @@ struct x70v2_state
 	bool tel_fast = false, tel_fast_said = false;
 	x70::stage_estimator est;
 	x70::framing_law law;
+	// where the middle of his face belongs in the camera's picture (shares, from the top left), as the law uses it: for
+	// the preview; below 0: not known yet
+	float belongs_x = -1.0f, belongs_y = -1.0f;
 	x70::shot_desk shot; // where the pictures that go out a second later should look (the smooth shot)
 	x70::camera_geometry geom;
 	x70::camera_calibrator cal;     // the button's scripted calibration

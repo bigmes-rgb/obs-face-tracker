@@ -1873,6 +1873,10 @@ int main(int argc, char **argv)
 		      f_before > 0.0f ? f_after / f_before : 0.0f, "1");
 		check(shot_told > shot_asked * 0.95, "the smooth shot got its answers on through it (share)",
 		      (float)shot_told / std::max(1, shot_asked), "> 0.95");
+		float bx = 0.0f, by = 0.0f;
+		const bool told = v2.belongs(bx, by);
+		check(told && std::fabs(bx - v2.set.frame_x) < 0.03f && by > 0.1f && by < 0.5f,
+		      "the preview is told where his face belongs (share down the picture)", by, "0.1-0.5");
 		check(shot_most <= 0.0601f, "...within the crop's room (share)", shot_most, "<= 0.06");
 		std::string msg;
 		check(!x70brain::load_library(swap_lib, msg), "the same build again is refused", 0, "0");

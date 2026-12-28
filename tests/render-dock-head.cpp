@@ -176,6 +176,8 @@ int main(int argc, char **argv)
 			tools->set_shot("Smooth shot: on (another camera is on air)", 1, "Switch off", "");
 		else
 			tools->set_shot("Smooth shot: on, placing the X70's picture", 1, "Switch off", "");
+		if (st.recording)
+			tools->set_late("OBS is late with 9 % of its pictures: moves stutter", "NDI off...", "");
 		tools->set_setup_open(st.setup_open);
 		if (st.up.tracking) {
 			const auto w = x70update::say_it(st.up);

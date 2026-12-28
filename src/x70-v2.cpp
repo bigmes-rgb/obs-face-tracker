@@ -991,8 +991,10 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	// Where he belongs is meant in the picture that goes out: with the smooth shot on, that is a crop of the camera's.
 	const float closer = shot.closer();
 	const float place_y = x70::head_place(set.head_y, closer * crown / (float)height);
-	in.frame_x_deg = geom.pan_of((0.5f + (set.frame_x - 0.5f) / closer) * (float)width);
-	in.head_y_deg = geom.tilt_of((0.5f + (place_y - 0.5f) / closer) * (float)height);
+	belongs_x = 0.5f + (set.frame_x - 0.5f) / closer;
+	belongs_y = 0.5f + (place_y - 0.5f) / closer;
+	in.frame_x_deg = geom.pan_of(belongs_x * (float)width);
+	in.head_y_deg = geom.tilt_of(belongs_y * (float)height);
 	in.head_cut = head_cut;
 	// Pan that turns the picture the wrong way runs away: every correction moves him further off, and the next is
 	// bigger (about 14 degrees in 2 s on the X70's own feed, where the off-air check never holds). Hold the head

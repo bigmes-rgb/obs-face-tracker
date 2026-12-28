@@ -145,6 +145,15 @@ public:
 			      v2.button_message;
 			return true;
 		}
+		// where the middle of the presenter's face belongs in the camera's picture: "<x> <y>", shares from the top left
+		if (what && strcmp(what, "belongs") == 0) {
+			if (v2.belongs_x < 0.0f)
+				return false;
+			char b[64];
+			snprintf(b, sizeof b, "%.5f %.5f", v2.belongs_x, v2.belongs_y);
+			out = b;
+			return true;
+		}
 		// The smooth shot: "<when the picture came in> <margin> <weight>" -> "<x> <y>", shares of the outgoing picture
 		// (x70-shot-desk.hpp)
 		if (what && strcmp(what, "shot") == 0) {

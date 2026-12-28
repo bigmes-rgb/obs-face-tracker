@@ -3457,8 +3457,14 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 		ov_rect(W - cr, ct, W, H - cb);
 
 	// the tolerance box: where his face may be without the camera moving
-	const float fx = set.frame_x * W, cw = set.comfort * W;
-	const float hy = set.head_y * H, ch = std::max(0.06f * H, 0.04f * H);
+	// (as the tracking has it: raised for the room above the crown, and nearer the middle with the smooth shot on)
+	float bx = set.frame_x, by = set.head_y;
+	if (!s->v2->belongs(bx, by)) {
+		bx = set.frame_x;
+		by = set.head_y;
+	}
+	const float fx = bx * W, cw = set.comfort * W;
+	const float hy = by * H, ch = std::max(0.06f * H, 0.04f * H);
 	ov_color(effect, OV_BOX);
 	ov_frame(fx - cw, hy - ch, fx + cw, hy + ch, 0.5f * t);
 	ov_rect(fx - 2.0f * t, hy - 0.25f * t, fx + 2.0f * t, hy + 0.25f * t); // framing point: a small cross

@@ -1258,10 +1258,10 @@ int main()
 		check(noise < 20.0f, "... and one look with the shoulders wrong does not move it", num(noise) + " px");
 	}
 
-	printf("turned to one side: the camera aims at the middle of what one sees\n");
-	// 27 Dec 2026, a preacher at the podium for 30 minutes: against the middle of his box, the model's shoulders were
-	// 5.7 % of the picture's width to the right, his hips 0.7 %, his face 2.5 % to the left. The aim (the middle of
-	// shoulders and hips) was 3.3 % to the right of him, and he stood that much left of the picture's middle.
+	printf("an arm goes out to the side: the camera's aim stays on the body\n");
+	// 27 Dec 2026, a preacher at the podium for 30 minutes: they stood 3.3 % of the picture's width left of its middle.
+	// The pose model's answers were read in the wrong order (put right in person-detect-core.hpp), which put the
+	// shoulders beside the body. The aim is the middle of shoulders and hips, with nothing learned on top.
 	{
 		presenter_tracker pt;
 		pt.manual = true;
@@ -1271,16 +1271,7 @@ int main()
 		for (int i = 0; i < 60; i++) {
 			t += 0.3;
 			pt_det d = person_kp(640.0f, 60.0f, 650.0f, 1);
-			for (int k : {5, 6})
-				d.kp[k][0] += 73.0f;
-			for (int k : {11, 12})
-				d.kp[k][0] += 9.0f;
-			for (int k = 0; k < 5; k++) {
-				d.kp[k][0] = 640.0f - 32.0f + 8.0f * (float)(k - 2);
-				d.kp[k][1] = 60.0f + 0.08f * 650.0f;
-				d.kp[k][2] = 0.9f;
-			}
-			if (i >= 40) // an arm goes out: the box grows, he does not move
+			if (i >= 40) // an arm goes out: the box grows, they do not move
 				d.x1 += 150.0f;
 			pt.update({d}, t);
 			std::vector<presenter_tracker::measurement> ms;
@@ -1293,7 +1284,7 @@ int main()
 				jump = std::max(jump, fabsf(aim - before_arm));
 		}
 		check(fabsf(before_arm - 640.0f) < 0.012f * 1280.0f,
-		      "the aim is on the middle of him (within 1.2 % of the width)",
+		      "the aim is on the middle of the body (within 1.2 % of the width)",
 		      num((before_arm - 640.0f) / 12.8f) + " %");
 		check(jump < 0.003f * 1280.0f, "an arm going out does not move it", num(jump) + " px");
 	}

@@ -96,7 +96,7 @@ public:
 	struct measurement
 	{
 		double t;     // when that picture arrived
-		float x;      // the visible middle of the body (body core + mid_off), or the box middle without a pose
+		float x;      // body core (middle of shoulders and hips), or the box middle when the pose is not known
 		float y_head; // middle of the face (from the pose), or a head's height below the box top
 		float body_h; // box height
 		bool precise; // from the per-frame follower
@@ -149,13 +149,6 @@ private:
 		double t_core; // when the core was last measured
 		float hip_off; // hips' middle minus shoulders' middle, px (smoothed)
 		bool has_hip_off;
-		// Where people see him in the picture, less the body core, px: the middle between his head and his hips,
-		// averaged over MID_TAU. He stands turned to one side for most of a sermon, and the model's shoulders are
-		// then off to the side of what one sees. (27 Dec 2026: the core was 3 % of the width beside the middle of
-		// his box for the whole message, 99 % of the time to the same side, and he stood that much off the middle.)
-		float mid_off;
-		bool has_mid_off;
-		double t_mid; // when it was last measured
 		// follower
 		bool fol;     // positions between looks come from the follower
 		double t_fol; // its last result

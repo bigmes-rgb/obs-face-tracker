@@ -153,6 +153,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor
           ./test-pose-anchor
+      - name: The size of the detector's input (some grey under every picture, or it misses small people)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-detector-input.cpp -o test-detector-input
+          ./test-detector-input
       - name: How often the detector, the follower and the pose run
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-work-pace.cpp -o test-work-pace

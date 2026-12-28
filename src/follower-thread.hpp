@@ -54,7 +54,7 @@ private:
 	bool model_changed = false, model_bad = false, pose_changed = false, pose_ok = false;
 	double taken_t = 0.0; // the last picture taken
 	float run_ms = 0.0f;  // what a picture takes, averaged
-	paced pictures;       // when the next picture is due
+	follow_pace pictures; // when the next picture is due
 	std::shared_ptr<texture_object> frame;
 	double frame_t = 0.0;
 	bool frame_new = false;

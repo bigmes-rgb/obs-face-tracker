@@ -20,6 +20,9 @@ struct work_pace
 	// were as steady as 15. For the same time, 15 pictures of which 5 had the pose were 15 times as jumpy: the
 	// follower's own box breathes.)
 	float follow = 0.45f;
+	// ... and while they move quickly in the picture. (Recordings played at double speed, over 0.9 body heights a second:
+	// with 8 pictures a second the box was half as far off them again as without a limit, with this it is not.)
+	float follow_quick = 0.85f;
 	float alert_s = 3.0f; // s the detector runs without a limit when something is new
 
 	// s from the start of one run to the start of the next, of something that takes ms
@@ -38,6 +41,45 @@ public:
 
 private:
 	double next = 0.0, last = 0.0;
+};
+
+// The follower: more pictures while who is followed moves quickly in the picture.
+class follow_pace {
+public:
+	bool due(const work_pace &p, double t, float ms) const
+	{
+		return pictures.due(t) || (quick(t) && t - taken_t >= work_pace::gap(ms, p.follow_quick) - 1e-6);
+	}
+	// A picture was taken; ms: what one takes
+	void ran(const work_pace &p, double t, float ms)
+	{
+		pictures.ran(t, work_pace::gap(ms, quick(t) ? p.follow_quick : p.follow));
+		taken_t = t;
+	}
+	// Where they are in the picture of time t
+	void at(double t, const float box[4])
+	{
+		const float x = 0.5f * (box[0] + box[2]), h = std::max(1.0f, box[3] - box[1]);
+		const double dt = t - box_t;
+		if (dt <= 0.0 || dt > 0.5)
+			speed = 0.0f;
+		else
+			speed += 0.5f * (std::fabs(x - box_x) / (h * (float)dt) - speed);
+		if (speed > QUICK)
+			quick_to = t + HOLD;
+		else if (dt <= 0.0)
+			quick_to = 0.0;
+		box_t = t;
+		box_x = x;
+	}
+	bool quick(double t) const { return t < quick_to; }
+
+private:
+	static constexpr float QUICK = 0.35f; // body heights a second
+	static constexpr double HOLD = 0.7;   // s after the last picture in which they were that quick
+	paced pictures;
+	double taken_t = 0.0, box_t = 0.0, quick_to = 0.0;
+	float box_x = 0.0f, speed = 0.0f;
 };
 
 // The detector: without a limit until somebody has been followed for a while, when they are lost, and when somebody else

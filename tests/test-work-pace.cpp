@@ -26,13 +26,14 @@ struct use_s
 	double look, follow;
 	double sum() const { return look + follow; }
 };
-static use_s run(float look_ms, float follow_ms, double from = 5.0)
+// speed: how quickly they move in the picture, body heights a second
+static use_s run(float look_ms, float follow_ms, float speed = 0.0f, double from = 5.0)
 {
 	const work_pace p;
-	paced pictures;
+	follow_pace pictures;
 	look_pace looks;
 	use_s u = {0, 0};
-	double look_t = -9.0, look_end = -9.0, fol_end = -9.0;
+	double look_t = -9.0, look_end = -9.0, fol_end = -9.0, fol_t = -9.0;
 	const float box[4] = {500.0f, 100.0f, 700.0f, 600.0f};
 	for (int i = 0; i < 30 * 25; i++) {
 		const double t = i / 30.0;
@@ -46,8 +47,14 @@ static use_s run(float look_ms, float follow_ms, double from = 5.0)
 			look_end = t + 1e-3 * look_ms;
 			u.look += count ? 1e-3 * look_ms : 0.0;
 		}
-		if (t >= fol_end && pictures.due(t)) {
-			pictures.ran(t, work_pace::gap(follow_ms, p.follow));
+		if (fol_t >= 0.0 && t >= fol_end) {
+			const float x = 500.0f * speed * (float)fol_t, b[4] = {x, 100.0f, x + 200.0f, 600.0f};
+			pictures.at(fol_t, b);
+			fol_t = -9.0;
+		}
+		if (fol_t < 0.0 && pictures.due(p, t, follow_ms)) {
+			pictures.ran(p, t, follow_ms);
+			fol_t = t;
 			fol_end = t + 1e-3 * follow_ms;
 			u.follow += count ? 1e-3 * follow_ms : 0.0;
 		}
@@ -64,6 +71,28 @@ int main()
 		check(u.sum() < 85.0, "both together well below one thread, %", u.sum());
 		check(u.look > 20.0, "... and both still at work: the detector, %", u.look);
 		check(u.follow > 40.0, "... the follower, %", u.follow);
+	}
+	printf("== the same PC, they walk quickly: more pictures of the follower\n");
+	{
+		const use_s u = run(182.0f, 56.0f, 1.0f);
+		check(u.follow > 75.0, "one body height a second: the follower, %", u.follow);
+		check(u.sum() < 115.0, "... both together, for as long as it lasts, %", u.sum());
+		check(run(182.0f, 56.0f, 0.15f).follow < 50.0, "a step to the side is not quick, %",
+		      run(182.0f, 56.0f, 0.15f).follow);
+		const work_pace p;
+		follow_pace f;
+		for (int i = 0; i < 20; i++) { // 10 pictures of a quick walk, then they stand
+			const float x = 60.0f * (float)std::min(i, 10), b[4] = {x, 100.0f, x + 200.0f, 600.0f};
+			f.at(10.0 + 0.1 * i, b);
+			if (i == 2)
+				check(f.quick(10.0 + 0.1 * i), "noticed by their third picture", i);
+		}
+		check(!f.quick(12.0), "they have stood for 1 s: over", 0);
+		const float far_off[4] = {900.0f, 100.0f, 1100.0f, 600.0f};
+		f.at(13.0, far_off);
+		check(!f.quick(13.0), "somewhere else after a second without them: not a quick walk", 0);
+		f.at(13.0, far_off);
+		check(!f.quick(13.0) && p.follow_quick > p.follow, "the same picture twice: no speed", 0);
 	}
 	printf("== everything takes twice as long\n");
 	{

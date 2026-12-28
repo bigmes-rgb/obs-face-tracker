@@ -19,7 +19,7 @@
 //   fol_pose   1: the follower's box is put on the body by the pose model, 15 times a second; 0: bare boxes, 30 a second
 //   manual     1: LOCK on the presenter at the start; 0: automatic
 //   pace       1: each part runs as often as its share of a thread allows (work-pace.hpp); 0: as often as it can. The
-//              shares themselves: look_share, fol_share, alert_s
+//              shares themselves: look_share, fol_share, quick_share, alert_s
 //   cam        1: the tracker is told how the camera turned
 //   crop_h     use only the top rows of the picture
 //   win        a file, one row per frame: left and top edge of a window of the picture. The plugin then sees that window,
@@ -155,11 +155,11 @@ int main(int argc, char **argv)
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {
-		{"model", "tiny"}, {"look_ms", "50"},  {"pipe_ms", "33"},   {"follow", "1"},  {"manual", "1"},
-		{"cam", "1"},      {"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"}, {"fol_ms", "0"},
-		{"pace", "1"},     {"look_share", ""}, {"fol_share", ""},   {"alert_s", ""},  {"cache", ""},
-		{"key", ""},       {"fps", "30"},      {"win", ""},         {"win_w", "400"}, {"fol_pose", "1"},
-		{"loop", "0"},     {"truth", ""},      {"session", ""}};
+		{"model", "tiny"}, {"look_ms", "50"},  {"pipe_ms", "33"},   {"follow", "1"},     {"manual", "1"},
+		{"cam", "1"},      {"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},
+		{"pace", "1"},     {"look_share", ""}, {"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},
+		{"cache", ""},     {"key", ""},        {"fps", "30"},       {"win", ""},         {"win_w", "400"},
+		{"fol_pose", "1"}, {"loop", "0"},      {"truth", ""},       {"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -305,13 +305,16 @@ int main(int argc, char **argv)
 
 	const bool fol_pose = opt["fol_pose"] == "1";
 	work_pace shares;
-	const std::pair<const char *, float *> share_names[] = {
-		{"look_share", &shares.look}, {"fol_share", &shares.follow}, {"alert_s", &shares.alert_s}};
+	const std::pair<const char *, float *> share_names[] = {{"look_share", &shares.look},
+								{"fol_share", &shares.follow},
+								{"quick_share", &shares.follow_quick},
+								{"alert_s", &shares.alert_s}};
 	for (const auto &n : share_names)
 		if (!opt[n.first].empty())
 			*n.second = (float)atof(opt[n.first].c_str());
 	const bool pace = opt["pace"] == "1";
-	paced fol_pace;
+	follow_pace fol_pace;
+	float fol_took = 0.0f; // ms
 	look_pace lp_pace;
 	bool fol_with_pose = false, fol_ok = false;
 	float fol_box[5];    // the follower's own box in that picture, and its score
@@ -531,6 +534,7 @@ int main(int argc, char **argv)
 				}
 				ms_fol += ms_now() - m0;
 				n_fol++;
+				fol_pace.at(fol_pic / fps, r);
 				const bool used = pt.follow_update(fol_pic / fps, r[0], r[1], r[2], r[3], fol_box[4]);
 				printf("F %ld %.2f %.2f %.2f %.2f %.3f %d\n", fol_pic, r[0], r[1], r[2], r[3],
 				       fol_box[4], (int)used);
@@ -538,7 +542,7 @@ int main(int argc, char **argv)
 			fol_pic = -1;
 		}
 		if (use_follow && fol_pic < 0 && pt.following() && fol.started() && pic(i) &&
-		    (!fol_pose || i - fol_taken >= 2) && (!pace || fol_pace.due(t))) {
+		    (!fol_pose || i - fol_taken >= 2) && (!pace || fol_pace.due(shares, t, fol_took))) {
 			fol_pic = fol_taken = i;
 			const double m0 = ms_now();
 			fol_ok = loop && perfect_eyes
@@ -548,7 +552,8 @@ int main(int argc, char **argv)
 			ms_fol += ms_now() - m0;
 			fol_with_pose = fol_pose && fol_ok;
 			fol_done = t + fol_s + (fol_with_pose ? pose_s : 0.0);
-			fol_pace.ran(t, pace ? work_pace::gap((float)(1e3 * (fol_done - t)), shares.follow) : 0.0);
+			fol_took = (float)(1e3 * (fol_done - t));
+			fol_pace.ran(shares, t, fol_took);
 			busy += fol_done - t;
 			n_fols++;
 			n_fol_poses += fol_with_pose;

@@ -86,10 +86,10 @@ bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t
 {
 	pthread_mutex_lock(&mutex);
 	const bool take = !busy && !frame_new && !(pose_ok && t >= taken_t && t - taken_t < PICTURE_EVERY) &&
-			  pictures.due(t);
+			  pictures.due(SHARES, t, run_ms);
 	if (take) {
 		taken_t = t;
-		pictures.ran(t, work_pace::gap(run_ms, SHARES.follow));
+		pictures.ran(SHARES, t, run_ms);
 		frame = tex;
 		frame_t = t;
 		frame_new = true;
@@ -264,6 +264,8 @@ void follower_thread::loop()
 			busy = false;
 			// a new anchor or a stop arrived meanwhile: this result belongs to the old start
 			if (ok && is_following && !anchor_new && !stop_req) {
+				const float b[4] = {r.x0, r.y0, r.x1, r.y1};
+				pictures.at(r.t, b);
 				results.push_back(r);
 				if (results.size() > 64)
 					results.erase(results.begin());

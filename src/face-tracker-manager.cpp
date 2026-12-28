@@ -394,7 +394,7 @@ inline void face_tracker_manager::stage_to_detector()
 
 	bool wait = (next_tick_stage_to_detector - tick_cnt) > 0;
 #ifdef WITH_NCNN
-	// while the follower has them and nothing is new, the detector rests as long as it works (work-pace.hpp)
+	// while the follower has them and nothing is new, the detector keeps to its share of a thread (work-pace.hpp)
 	if (auto *d = detector_engine == engine_person && presenter.following()
 			      ? dynamic_cast<face_detector_person *>(detect)
 			      : nullptr) {

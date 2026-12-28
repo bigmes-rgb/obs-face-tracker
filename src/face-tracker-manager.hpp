@@ -80,6 +80,9 @@ public: // properties
 	bool follow_pose = false;                // it has been given the pose model
 	std::shared_ptr<texture_object> det_tex; // the picture now (or last) in the detector, to start the follower on
 	double det_tex_t = 0.0;
+	work_pace shares;           // how much of a processor thread the detector may take (work-pace.hpp)
+	look_pace pace;             // ... and when it may take all of it
+	double look_start_s = -1e9; // when the last look began
 	const texture_object *follow_offered = nullptr;
 	double follow_last_t = 0.0;                                    // picture time of the follower's latest result
 	float follow_latency = 0.0f;                                   // how old its knowledge is on average, s

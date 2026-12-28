@@ -23,8 +23,9 @@
 #include <sys/resource.h>
 #endif
 
-// s between two pictures taken with the pose model on: every second one of 30 a second
-static const double POSE_EVERY = 0.055;
+// s between two pictures taken with the pose model on, at least: every second one of 30 a second
+static const double PICTURE_EVERY = 0.055;
+static const work_pace SHARES;
 
 follower_thread::follower_thread()
 {
@@ -84,9 +85,11 @@ bool follower_thread::model_error()
 bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t)
 {
 	pthread_mutex_lock(&mutex);
-	const bool take = !busy && !frame_new && !(pose_ok && t >= taken_t && t - taken_t < POSE_EVERY);
+	const bool take = !busy && !frame_new && !(pose_ok && t >= taken_t && t - taken_t < PICTURE_EVERY) &&
+			  pictures.due(t);
 	if (take) {
 		taken_t = t;
+		pictures.ran(t, work_pace::gap(run_ms, SHARES.follow));
 		frame = tex;
 		frame_t = t;
 		frame_new = true;
@@ -254,8 +257,10 @@ void follower_thread::loop()
 				r.x1 = b[2] * s;
 				r.y1 = b[3] * s;
 			}
-			r.ms = (int)((os_gettime_ns() - t0) / 1000000);
+			const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;
+			r.ms = (int)ms;
 			pthread_mutex_lock(&mutex);
+			run_ms = run_ms <= 0.0f ? ms : run_ms + 0.1f * (std::min(ms, 4.0f * run_ms) - run_ms);
 			busy = false;
 			// a new anchor or a stop arrived meanwhile: this result belongs to the old start
 			if (ok && is_following && !anchor_new && !stop_req) {

@@ -1,5 +1,5 @@
 #pragma once
-// The smooth shot: the stream runs about a second late, so for every picture that goes out it is already known where
+// The smooth shot: the stream runs about two seconds late, so for every picture that goes out it is already known where
 // the presenter goes next, and a small crop puts the picture where a cameraman who knew that would have put it. The
 // motor keeps following as before; the crop takes out what the motor cannot do in time.
 //
@@ -41,7 +41,7 @@ state_s state();
 // The live inputs seen in a scene, for the one that is streamed: not the X70's own feed (the source the PTZ filter is
 // on) when there is another.
 std::vector<std::string> choices(obs_source_t *scene, obs_source_t *own);
-bool switch_on(const char *source); // the stream runs a second late from now on: the picture stands for that second
+bool switch_on(const char *source); // the stream runs two seconds late from now on: the picture stands for those
 // live: only the crop goes; the delay stays until switch_off(false), else the stream would jump
 void switch_off(bool live);
 

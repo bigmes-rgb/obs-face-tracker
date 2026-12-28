@@ -1117,15 +1117,15 @@ static int turn_round_test(const std::string &dir)
 	return failures;
 }
 
-// The smooth shot: the stream goes out a second late, and for each picture going out the core says where in the camera's
+// The smooth shot: the stream goes out two seconds late, and for each picture going out the core says where in the camera's
 // picture it should look (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a
 // spell without the head's reports, Release. What a viewer sees must be nearer to him and softer than the camera's own
 // picture, never outside the room the crop has, and never with a jump.
 static int smooth_shot_test(const std::string &dir)
 {
-	printf("== the smooth shot: the picture that goes out a second later, against the camera's own\n");
-	const float hfov = 13.0f, room = 0.06f, out_w = hfov / (1.0f + 2.0f * room);
-	const double late = 1.0;
+	printf("== the smooth shot: the picture that goes out two seconds later, against the camera's own\n");
+	const double late = 2.0;
+	const float hfov = 13.0f, room = 0.08f, out_w = hfov / (1.0f + 2.0f * room);
 	one_person_rig r(dir, hfov);
 	r.tilt_k_true = 1.0f;
 	{
@@ -1223,7 +1223,7 @@ static int smooth_shot_test(const std::string &dir)
 	show("a walk, reports missing:", spell);
 	show("all of it:", all);
 	check(unanswered == 0, "pictures it had no answer for", (double)unanswered, "0");
-	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.06");
+	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.08");
 	check(all.off < 0.85f * all.off_cam, "off the middle on average (share of the camera's own)",
 	      all.off / all.off_cam, "< 0.85");
 	check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
@@ -1233,8 +1233,8 @@ static int smooth_shot_test(const std::string &dir)
 	      lean.way / lean.way_cam, "< 0.5");
 	check(std::max(lean.push, std::max(step.push, walk.push)) < 0.35f, "never a jolt: the hardest push (widths/s2)",
 	      std::max(lean.push, std::max(step.push, walk.push)), "< 0.35");
-	check(spell.push < 1.4f * spell.push_cam, "reports missing in mid-walk: hardly harder than the camera itself",
-	      spell.push / spell.push_cam, "< 1.4");
+	check(spell.push < 1.2f * spell.push_cam, "reports missing in mid-walk: hardly harder than the camera itself",
+	      spell.push / spell.push_cam, "< 1.2");
 	float last = 1.0f;
 	for (const shown_s &q : shown)
 		if (q.t > 56.0)

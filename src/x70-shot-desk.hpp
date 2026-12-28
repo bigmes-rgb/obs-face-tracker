@@ -1,6 +1,6 @@
 #pragma once
 // The smooth shot's desk in the tracking core: collects where he was and where the lens pointed, as both become known,
-// and answers for each picture that goes out (about a second old by then) where it should look (x70-shot-planner.hpp).
+// and answers for each picture that goes out (about two seconds old by then) where it should look (x70-shot-planner.hpp).
 // The crop itself is drawn by the OBS filter (x70-smooth-shot.cpp), which asks through the core's ext("shot").
 // Nothing here knows OBS: tests/test-x70-v2.cpp runs it in the loop.
 
@@ -42,10 +42,8 @@ private:
 	};
 	std::deque<look_s> waiting; // until the head's reports cover them
 	shot_planner pan, tilt;
-	double asked = -1e18, tick_t = -1.0, ask_t = -1.0, away_t = -1e18;
+	double asked = -1e18, tick_t = -1.0, away_t = -1e18;
 	float margin_in_use = 0.0f, scale = 1.0f;
-	float sure = 0.0f; // 1 while the lens's angle is known for the picture going out; back up over a second
-	float stay[2] = {0.0f, 0.0f}, stay_v[2] = {0.0f, 0.0f}; // where the crop stays while it is not known
 	bool tilt_too = true;
 };
 

@@ -222,6 +222,20 @@ With the crop on top, the motor matters only by how far behind it gets in a walk
 - The last row is better still under the planner, but the motor alone gets restless with it (out-and-back 4.2,
   calm 28.9): only for when the crop is on air.
 
+The proposed values, by the law's names (Lively has 0.4 / 0 / 0.10 / 9): `hand_ff` 0.1, `lead` 0.055, `lookahead` 0.15,
+`hand_rate` 13. Each held-out service with them, motor alone / with the planner (1.0 s known ahead, margin 0.08):
+
+| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| A | 4.5 / 3.3 | 6.6 / 1.2 | 41 / 10 | 10.6 / 4.9 | 6.6 / 0.0 | 2.5 / 1.7 | 0.1 / 0.0 | 17.6 / 9.2 |
+| B | 5.8 / 4.0 | 11.5 / 2.0 | 53 / 16 | 9.0 / 5.9 | 2.0 / 0.1 | 3.3 / 3.1 | 0.1 / 0.0 | 24.8 / 12.0 |
+| C | 5.6 / 4.0 | 8.8 / 1.7 | 54 / 13 | 11.0 / 5.7 | 7.0 / 0.0 | 3.2 / 2.9 | 0.2 / 0.0 | 28.6 / 14.5 |
+| D | 6.0 / 4.2 | 14.8 / 2.8 | 65 / 18 | 11.0 / 6.4 | 5.1 / 0.0 | 3.4 / 3.1 | 0.0 / 0.1 | 26.4 / 22.1 |
+| E | 3.6 / 2.3 | 0.9 / 0.0 | 12 / 1 | 5.3 / 2.8 | 1.8 / 0.0 | 0.2 / 0.2 | 0.0 / 0.0 | 5.3 / 4.0 |
+
+With 2.0 s known ahead (default settings, not searched for 2 s): Lively as it is 3.8 / 2.2 / 13 / 4.5 / 0.0 / 1.6 /
+1.5 / 11.4; with the proposed values 3.7 / 1.5 / 10 / 4.4 / 0.0 / 1.6 / 1.5 / 11.5.
+
 ## The best combinations found
 
 | | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |

@@ -19,6 +19,13 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
           ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: The smooth shot's planner (where the outgoing picture looks; made-up movement; the motor alone must fail)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-shot.cpp src/x70-shot-planner.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-shot
+          ./test-x70-shot
+          # the same checks with the crop left in the middle: the motor alone must not pass them all
+          if ./test-x70-shot motor > shot-motor-alone.txt; then echo "the motor alone passed every check"; exit 1; fi
+          tail -n 1 shot-motor-alone.txt
       - name: Steady following on the 6 Dec sermon (his real walk in a 9 degree picture; surges, small corrections, framing)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon

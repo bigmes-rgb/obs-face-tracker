@@ -926,13 +926,13 @@ void FTDock::updateShot()
 		line = obs_module_text("Smooth shot: on (another camera is on air)");
 		level = 1;
 	} else if (s.there && s.enabled)
-		line = obs_module_text("Smooth shot: off (still 1 s late until the stream ends)");
+		line = obs_module_text("Smooth shot: off (still 2 s late until the stream ends)");
 	else
 		line = obs_module_text("Smooth shot: off");
 	tools->set_shot(
 		line, level, obs_module_text(on ? "Switch off" : "Switch on"),
 		obs_module_text(
-			"The stream and the recording run one second late, picture and sound together. In that second the "
+			"The stream and the recording run two seconds late, picture and sound together. In that time the "
 			"plugin already sees where the presenter goes, and places the X70's picture the way a good "
 			"camera operator would. The X70's picture is shown a little closer; the other cameras stay as "
 			"they are. Switch it on before you go live. It stays on for the next time."));
@@ -975,8 +975,9 @@ void FTDock::shotButtonClicked()
 			name = a->data().toString();
 		}
 		if (!ok_if_live(this, obs_module_text("Smooth shot while OBS is live?"),
-				obs_module_text("The stream stands still for one second, once, and runs a second late "
-						"from then on."),
+				obs_module_text(
+					"The stream stands still for two seconds, once, and runs two seconds late "
+					"from then on."),
 				obs_module_text("Switch it on")))
 			return;
 	}

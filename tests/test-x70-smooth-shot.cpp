@@ -59,8 +59,19 @@ static bool on_air_at(double t)
 	return t < 14.0 || t >= 19.0;
 }
 
+// The flash and the beep: a tenth of a second long, at uneven times, so that sound a whole second off is not taken for
+// sound in step.
+static bool beat(double t)
+{
+	const double q = std::fmod(t, 5.0);
+	for (double b : {0.0, 0.7, 1.8, 3.1})
+		if (q >= b && q < b + 0.1)
+			return true;
+	return false;
+}
+
 // One picture: a hall that slides with the camera, a bright bar for the presenter, the frame's number in stripes at
-// the lower left, a flash block at the top right in the first tenth of every second.
+// the lower left, a flash block at the top right with every beat.
 static void draw(uint8_t *y, double t, int number, bool x70, bool code)
 {
 	const double off = off_at(t), slide = x70 ? 0.4 * std::sin(0.5 * t) : 0.0;
@@ -97,7 +108,7 @@ static void draw(uint8_t *y, double t, int number, bool x70, bool code)
 			for (int j = 212 + b * 10; j < 222 + b * 10; j++)
 				memset(y + j * W + 60, (number >> b) & 1 ? 220 : 20, 200);
 		for (int j = 40; j < 90; j++)
-			memset(y + j * W + 460, std::fmod(t, 1.0) < 0.1 ? 235 : 20, 160);
+			memset(y + j * W + 460, beat(t) ? 235 : 20, 160);
 	}
 }
 
@@ -139,7 +150,7 @@ static void run(camera *c)
 			// 1 kHz with the flash
 			for (size_t i = 0; i < snd.size(); i++) {
 				const double ts = t + (double)i / 48000;
-				snd[i] = std::fmod(ts, 1.0) < 0.1 ? 0.5f * (float)std::sin(6283.185 * ts) : 0.0f;
+				snd[i] = beat(ts) ? 0.5f * (float)std::sin(6283.185 * ts) : 0.0f;
 			}
 			struct obs_source_audio a = {};
 			a.data[0] = (const uint8_t *)snd.data();
@@ -298,7 +309,7 @@ static double median(std::vector<double> v)
 	return v[v.size() / 2];
 }
 
-// picture and sound: at each second, when does the flash come out and when the beep?
+// picture and sound: at each beat, when does the flash come out and when the beep?
 static void in_sync(double a, double b, double &apart, int &n)
 {
 	std::vector<double> fl, be, d;
@@ -426,7 +437,7 @@ int main()
 	shown_part = 1.0 / 1.16;
 	const double t_on = now_s();
 	obs_source_filter_add(prog, shot);
-	ui_run(21.0);
+	ui_run(22.0);
 	const double t_end = now_s();
 	const x70shot::state_s st = x70shot::state();
 	{
@@ -457,8 +468,8 @@ int main()
 			}
 		}
 		const double l = median(late) - 0.10 - PROG_LATE;
-		check(std::fabs(l - 1.0) < 0.035, "the picture comes out later by (s)", l,
-		      "1.0, two frames either way");
+		check(std::fabs(l - 2.0) < 0.035, "the picture comes out later by (s)", l,
+		      "2.0, two frames either way");
 		check(repeated + skipped <= frames / 50, "frames shown twice or left out (of about 1000)",
 		      repeated + skipped, "<= 2 %");
 		check(cuts >= 2, "cuts of the switcher in that time", cuts, ">= 2");
@@ -475,8 +486,8 @@ int main()
 		check(std::fabs(apart - apart0) < 0.02, "sound against picture: changed by (s)", apart - apart0,
 		      "within 0.02");
 	}
-	check(obs_source_get_sync_offset(prog) == 1025000000, "the sound's offset now (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+	check(obs_source_get_sync_offset(prog) == 2025000000, "the sound's offset now (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
 	check(st.there && st.enabled && !strcmp(st.source, "program"), "the dock is told which source it is on",
 	      st.there, "1");
 	check(st.on_air && st.steering, "...and that the X70 is on air and the picture is placed", st.steering, "1");
@@ -509,8 +520,8 @@ int main()
 	obs_source_set_enabled(shot, true);
 	shown_part = 1.0 / 1.16;
 	ui_run(4.0);
-	check(obs_source_get_sync_offset(prog) == 1025000000, "on again: (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+	check(obs_source_get_sync_offset(prog) == 2025000000, "on again: (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
 	obs_source_filter_remove(prog, shot);
 	obs_source_release(shot);
 	shown_part = 1.0;
@@ -552,14 +563,14 @@ int main()
 		ui_run(1.5);
 		x70shot::state_s q = x70shot::state();
 		check(q.there && q.enabled && q.crop && !strcmp(q.source, "program"), "...it is on", q.there, "1");
-		check(obs_source_get_sync_offset(prog) == 1025000000, "...the sound's offset (ms)",
-		      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+		check(obs_source_get_sync_offset(prog) == 2025000000, "...the sound's offset (ms)",
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
 		x70shot::switch_off(true);
 		ui_run(0.4);
 		q = x70shot::state();
-		check(q.enabled && !q.crop && obs_source_get_sync_offset(prog) == 1025000000,
+		check(q.enabled && !q.crop && obs_source_get_sync_offset(prog) == 2025000000,
 		      "off during the stream: no crop, the delay stays (ms)",
-		      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
 		x70shot::switch_on("program");
 		check(x70shot::state().crop && obs_source_filter_count(prog) == 1, "on again: still one filter",
 		      (double)obs_source_filter_count(prog), "1");

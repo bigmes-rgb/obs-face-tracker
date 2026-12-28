@@ -95,7 +95,7 @@ struct smooth_shot
 	gs_effect_t *effect = nullptr;
 	gs_eparam_t *p_mid = nullptr, *p_part = nullptr, *p_size = nullptr;
 	// settings
-	std::atomic<int> delay_ms{1000};
+	std::atomic<int> delay_ms{2000};
 	std::atomic<float> room{0.08f}; // each side, share of the outgoing width
 	std::atomic<bool> crop{true};
 	// video thread
@@ -247,7 +247,7 @@ void sound_follow(bool delayed, int ms)
 
 const char *shot_name(void *)
 {
-	return obs_module_text("X70 Smooth Shot (holds the stream back a second)");
+	return obs_module_text("X70 Smooth Shot (holds the stream back two seconds)");
 }
 
 void drop_held(smooth_shot *s)
@@ -262,7 +262,7 @@ void drop_held(smooth_shot *s)
 void shot_update(void *data, obs_data_t *settings)
 {
 	auto *s = (smooth_shot *)data;
-	s->delay_ms = (int)std::min(2000LL, std::max(1000LL, (long long)obs_data_get_int(settings, "delay_ms")));
+	s->delay_ms = (int)std::min(2500LL, std::max(1500LL, (long long)obs_data_get_int(settings, "delay_ms")));
 	s->room = (float)std::min(12.0, std::max(2.0, obs_data_get_double(settings, "room"))) * 0.01f;
 	s->crop = obs_data_get_bool(settings, "crop");
 }
@@ -317,7 +317,7 @@ void shot_remove(void *data, obs_source_t *parent)
 
 void shot_defaults(obs_data_t *settings)
 {
-	obs_data_set_default_int(settings, "delay_ms", 1000);
+	obs_data_set_default_int(settings, "delay_ms", 2000);
 	obs_data_set_default_double(settings, "room", 8.0);
 	obs_data_set_default_bool(settings, "crop", true);
 }
@@ -328,7 +328,7 @@ obs_properties_t *shot_properties(void *)
 	obs_properties_add_text(
 		pp, "about",
 		obs_module_text(
-			"The stream runs a second late, picture and sound together. In that second the plugin already "
+			"The stream runs two seconds late, picture and sound together. In that time the plugin already "
 			"sees where the presenter goes, and places the picture the way a good camera operator would. "
 			"Switch it on before you go live."),
 		OBS_TEXT_INFO);
@@ -339,7 +339,7 @@ obs_properties_t *shot_properties(void *)
 		p,
 		obs_module_text("While the X70 is on air its picture is shown this much closer; the other cameras are "
 				"not touched. Zoom the X70 out a little to get the framing you had."));
-	p = obs_properties_add_int_slider(pp, "delay_ms", obs_module_text("Hold the stream back"), 1000, 2000, 100);
+	p = obs_properties_add_int_slider(pp, "delay_ms", obs_module_text("Hold the stream back"), 1500, 2500, 100);
 	obs_property_int_set_suffix(p, " ms");
 	return pp;
 }

@@ -493,14 +493,28 @@ The smooth shot takes the waiting out. The picture that goes to the stream is he
 
 **Switching it on.** In the Face Tracker dock, "Smooth shot: off", Switch on, before going live, in the scene that is streamed. The plugin finds the picture that is streamed by itself (the one live input to be seen in the scene that is not the X70's own feed; it asks when there are more). It stays on for the next time. Pressed during a stream it asks first: the stream stands still for one second, once. Switched off during a stream only the crop goes, softly; the delay goes when the stream has ended.
 
-**What it costs.** The stream, the recording and what is monitored from OBS run one second late. The X70's picture is shown 12 % closer (6 % room on each side), so the X70 is zoomed out a little to get the framing back, and the picture is resampled. About 190 MB of memory for 1080p60. It needs the X70's own feed in OBS besides the switcher's program, as at the church, or the X70 streamed directly.
+**What it costs.** The stream, the recording and what is monitored from OBS run one second late. The X70's picture is shown 16 % closer (8 % room on each side; the filter's slider goes from 2 to 12), so the X70 is zoomed out a little to get the framing back, and the picture is resampled: 1655 of its 1920 columns are on air, still more than the 1280 the public stream shows. About 190 MB of memory for 1080p60. It needs the X70's own feed in OBS besides the switcher's program, as at the church, or the X70 streamed directly.
 
 | Part | Where | What it does |
 | --- | --- | --- |
 | Is the X70 on air? | `src/x70-feed-match.*` | The switcher does not say which camera is on air. Every program picture is compared with the X70's own feed, patch by patch (a title laid over a part changes nothing). On the service of 27 Dec: 0.98 and more while the X70 was on air, under 0.14 on another camera, and five cuts of five were seen as cuts, from one picture to the next. The comparison also measures how much later the program comes in than the own feed. The crop is there on exactly the X70's pictures; the other cameras are not touched. |
 | Delay, sound, crop | `src/x70-smooth-shot.*` (OBS filter "X70 Smooth Shot") | Holds the frames, one out for each one in. Adds the delay to the sync offset of every live sound input; an offset set by hand stays and comes back. One log line a minute. |
-| Where he was, where the lens pointed | `src/x70-shot-desk.*` (tracking core) | Puts his places on the stage once the head's reports cover them. Over a spell without reports the crop stays where it is. |
+| Where he was, where the lens pointed | `src/x70-shot-desk.*` (tracking core) | Puts his places on the stage once the head's reports cover them. Over a spell without reports the crop stays where it is, and goes back to the plan in 1.5 s, softly. |
 | Where to look | `src/x70-shot-planner.*` (tracking core) | Plans the picture's path over the next second. |
+
+**What it should bring.** Two measures; neither is the real head with the smooth shot on, which has not run yet.
+
+| | Off the middle, average | More than 12 % off | Travel he did not ask for | Hard pushes | At rest more than 8 % off | Moves while he stands |
+| --- | --- | --- | --- | --- | --- | --- |
+| *Four services kept aside (28 Nov, 6, 13, 20 Dec), simulated head* | | | | | | |
+| Camera alone, Normal | 5.4 % | 9.5 % of the time | 69 % of a width a minute | 10.4 a minute | 9.5 % of the time | 11 % of the time |
+| Camera alone, Lively | 5.4 % | 9.8 % | 51 % | 3.1 | 0.1 % | 24 % |
+| Lively and the smooth shot | 3.3 % | 2.4 % | 18 % | 0.1 | 0 % | 16 % |
+| *Sermon of 27 Dec, the real head's own reports (on Normal)* | | | | | | |
+| As it was | 5.5 % | 10.9 % | 74 % | 13.5 | 12 % | 9 % |
+| With the crop laid over it | 4.3 % | 6.4 % | 39 % | 0.5 | 1.6 % | 15 % |
+
+The last column is the price: the picture goes along a little more often while he stands, at speeds of about half a percent of the width a second. The planner's settings were searched on the sermon of 27 Dec (three framings) and on made-up movement, with the loop test's limits as a condition; the average of the ten best was taken, not the best one, and judged on the four services the search had not seen. More room helps further (10 %: 2.9 % off on average, 12 %: 2.7 %) and costs that much more of the picture.
 
 The tracking core part is updated while OBS runs, like the rest of the tracking. The filter, the dock's switch and the comparison come with the installer.
 

@@ -82,10 +82,12 @@ bool shot_desk::ask(double now, double t_arrival, float margin, const head_histo
 	const float to[2] = {pan.at(tc, w) / w, tilt_too ? tilt.at(tc, ht) / ht : 0.0f};
 	// Where the lens pointed has to be known. Over a spell without reports (Wi-Fi) that outlasts the second the
 	// pictures wait, the crop stays where it is, running out softly, and the picture moves as the camera does; then it
-	// goes over to the plan again within a second. (Back to the middle instead, the picture jolted in mid-walk.)
+	// goes over to the plan again, in 1.5 s along a curve that starts and ends without a push. (Back to the middle
+	// instead, the picture jolted in mid-walk; within a second, the way back alone could push twice as hard as a
+	// good start of the camera.)
 	const bool known = h.known(tc - 0.1, tc + 0.1);
-	sure = known ? std::min(1.0f, sure + dt) : 0.0f;
-	const float k = sure * sure * (3.0f - 2.0f * sure);
+	sure = known ? std::min(1.0f, sure + dt / 1.5f) : 0.0f;
+	const float k = sure * sure * sure * (10.0f - 15.0f * sure + 6.0f * sure * sure);
 	float *said[2] = {&said_x, &said_y};
 	for (int i = 0; i < 2; i++) {
 		const float was = *said[i];

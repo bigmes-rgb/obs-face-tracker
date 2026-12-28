@@ -420,10 +420,10 @@ int main()
 
 	printf("== switched on\n");
 	obs_data_t *fs = obs_data_create();
-	obs_data_set_double(fs, "room", 6.0);
+	obs_data_set_double(fs, "room", 8.0);
 	obs_source_t *shot = obs_source_create("x70_smooth_shot", "smooth shot", fs, nullptr);
 	obs_data_release(fs);
-	shown_part = 1.0 / 1.12;
+	shown_part = 1.0 / 1.16;
 	const double t_on = now_s();
 	obs_source_filter_add(prog, shot);
 	ui_run(21.0);
@@ -507,7 +507,7 @@ int main()
 		check(std::fabs(l2) < 0.05, "off: the picture is on time (late by, s)", l2, "0");
 	}
 	obs_source_set_enabled(shot, true);
-	shown_part = 1.0 / 1.12;
+	shown_part = 1.0 / 1.16;
 	ui_run(4.0);
 	check(obs_source_get_sync_offset(prog) == 1025000000, "on again: (ms)",
 	      (double)obs_source_get_sync_offset(prog) * 1e-6, "1025");

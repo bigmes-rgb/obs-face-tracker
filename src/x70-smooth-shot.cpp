@@ -18,7 +18,7 @@
 
 namespace {
 
-// The crop, resampled sharply (Catmull-Rom without its corners, five reads: the picture is only 12 % larger): 'mid' the
+// The crop, resampled sharply (Catmull-Rom without its corners, five reads: the picture is only 16 % larger): 'mid' the
 // middle of the crop in the full picture, 'part' how much of the full picture goes out.
 const char *EFFECT = R"(
 uniform float4x4 ViewProj;
@@ -96,7 +96,7 @@ struct smooth_shot
 	gs_eparam_t *p_mid = nullptr, *p_part = nullptr, *p_size = nullptr;
 	// settings
 	std::atomic<int> delay_ms{1000};
-	std::atomic<float> room{0.06f}; // each side, share of the outgoing width
+	std::atomic<float> room{0.08f}; // each side, share of the outgoing width
 	std::atomic<bool> crop{true};
 	// video thread
 	std::deque<held_s> held;
@@ -318,7 +318,7 @@ void shot_remove(void *data, obs_source_t *parent)
 void shot_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, "delay_ms", 1000);
-	obs_data_set_default_double(settings, "room", 6.0);
+	obs_data_set_default_double(settings, "room", 8.0);
 	obs_data_set_default_bool(settings, "crop", true);
 }
 

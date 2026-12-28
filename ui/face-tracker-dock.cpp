@@ -1254,7 +1254,9 @@ void FTDock::switchTracking()
 						     "OBS is live. Switching to tracking build %1 pauses the tracking for a "
 						     "moment; it picks the presenter up again at its next look.\n\n"
 						     "Switch now?"))
-					     .arg(tracking_new)) == QMessageBox::Yes;
+					     .arg(tracking_new),
+				     // (No under the keys: the question comes up by itself when the check is done)
+				     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
 		if (go)
 			x70update::start(x70update::what::switch_any);
 	}

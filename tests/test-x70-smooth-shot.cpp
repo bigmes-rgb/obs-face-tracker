@@ -3,6 +3,17 @@
 // by frame and sample by sample. Needs libobs (Ubuntu: libobs-dev, obs-studio for its data) and an X display (xvfb-run).
 //   g++ -O2 -std=c++17 -I/usr/include/obs -I<dir with plugin-macros.generated.h> tests/test-x70-smooth-shot.cpp
 //       src/x70-smooth-shot.cpp src/x70-feed-match.cpp -lobs -lX11 -lpthread -o test-x70-smooth-shot
+//
+// It must pass in each of these ways (environment), because OBS times sound differently in each:
+//   (nothing)                     the camera stamps its frames and sound with the computer's clock; a sound offset of
+//                                 25 ms was set by hand before
+//   X70_TEST_HAND_MS=0            no offset set by hand: OBS does not move running sound from an offset of exactly 0
+//   X70_TEST_STAMPS=card          the camera stamps with a clock of its own, as a capture card under DirectShow does
+//                                 (the church's Cam Link): OBS then times its sound by its pictures' stamps
+//   X70_TEST_SOUND_LATE_MS=40     ... and hands its sound over that long after it was taken, in pieces that come
+//   X70_TEST_SOUND_JITTER_MS=4    unevenly
+// Until 28 Dec 2026 only the first was run, and it passed, while with the card's stamps the sound came two seconds
+// after the picture or crackled, and from an offset of 0 it stayed two seconds ahead.
 #include <obs-module.h>
 #include <obs-nix-platform.h>
 #include <util/platform.h>
@@ -32,6 +43,16 @@ bool obs_module_load(void)
 {
 	return true;
 }
+
+static int env_ms(const char *name, int otherwise)
+{
+	const char *v = getenv(name);
+	return v && *v ? atoi(v) : otherwise;
+}
+static const bool CARD_STAMPS = getenv("X70_TEST_STAMPS") && strcmp(getenv("X70_TEST_STAMPS"), "card") == 0;
+static const int64_t HAND_NS = (int64_t)env_ms("X70_TEST_HAND_MS", 25) * 1000000;
+static const double SOUND_LATE = env_ms("X70_TEST_SOUND_LATE_MS", 0) * 1e-3;
+static const int SOUND_JITTER_MS = env_ms("X70_TEST_SOUND_JITTER_MS", 0);
 
 static int failures = 0;
 static void check(bool ok, const char *what, double value, const char *cond)
@@ -141,16 +162,19 @@ static void run(camera *c)
 		f.width = W;
 		f.height = H;
 		f.format = VIDEO_FORMAT_NV12;
-		f.timestamp = (uint64_t)(due * 1e9);
+		// (the card's own clock started when the card did; the computer's has run since it was switched on)
+		f.timestamp = CARD_STAMPS ? (uint64_t)((t + 0.05) * 1e9) : (uint64_t)(due * 1e9);
 		video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_FULL, f.color_matrix, f.color_range_min,
 					    f.color_range_max);
 		f.full_range = true;
 		obs_source_output_video(c->source, &f);
 		if (c->program) {
-			// 1 kHz with the flash
+			// 1 kHz with the flash; in between a quiet low tone, in which a break in the sound shows. A real card
+			// hands a piece of sound over once it is full: SOUND_LATE after its first sample.
 			for (size_t i = 0; i < snd.size(); i++) {
-				const double ts = t + (double)i / 48000;
-				snd[i] = beat(ts) ? 0.5f * (float)std::sin(6283.185 * ts) : 0.0f;
+				const double ts = t - SOUND_LATE + (double)i / 48000;
+				snd[i] = beat(ts) ? 0.5f * (float)std::sin(6283.185 * ts)
+						  : 0.05f * (float)std::sin(2.0 * M_PI * 250.0 * ts);
 			}
 			struct obs_source_audio a = {};
 			a.data[0] = (const uint8_t *)snd.data();
@@ -158,7 +182,9 @@ static void run(camera *c)
 			a.speakers = SPEAKERS_MONO;
 			a.format = AUDIO_FORMAT_FLOAT;
 			a.samples_per_sec = 48000;
-			a.timestamp = f.timestamp;
+			a.timestamp = f.timestamp - (uint64_t)(SOUND_LATE * 1e9);
+			if (SOUND_JITTER_MS > 0)
+				os_sleep_ms((uint32_t)(rand() % (SOUND_JITTER_MS + 1)));
 			obs_source_output_audio(c->source, &a);
 		}
 	}
@@ -217,6 +243,7 @@ static int last_number = 0;
 static std::mutex mx;
 static std::vector<out_s> outs;
 static std::vector<std::pair<double, bool>> beeps; // time, on
+static std::vector<double> breaks;                 // when the quiet tone jumped: the sound was cut or pieced together
 
 // how much of the full picture comes out (the crop's room is known here); the blocks are wide enough to be read
 // wherever the crop is
@@ -271,6 +298,13 @@ static void raw_audio(void *, size_t, struct audio_data *a)
 {
 	const float *v = (const float *)a->data[0];
 	std::lock_guard<std::mutex> lk(mx);
+	// the quiet tone (250 Hz at 0.05) steps by 0.0016 a sample at most; the beep is left out
+	static float before = 0.0f;
+	for (uint32_t i = 0; i < a->frames; i++) {
+		if (std::fabs(v[i]) < 0.06f && std::fabs(before) < 0.06f && std::fabs(v[i] - before) > 0.01f)
+			breaks.push_back((double)a->timestamp * 1e-9 + i / 48000.0);
+		before = v[i];
+	}
 	for (uint32_t i = 0; i + 48 <= a->frames; i += 48) {
 		float p = 0;
 		for (int k = 0; k < 48; k++)
@@ -408,8 +442,8 @@ int main()
 	obs_source_t *own_f = obs_source_create("x70_test_own", "tracker", nullptr, nullptr);
 	obs_source_filter_add(own, own_f);
 	x70shot::tracker(&me, ask);
-	obs_source_inc_showing(own);                // (hidden in the scene, but its filter runs)
-	obs_source_set_sync_offset(prog, 25000000); // set by hand before: must survive
+	obs_source_inc_showing(own);               // (hidden in the scene, but its filter runs)
+	obs_source_set_sync_offset(prog, HAND_NS); // set by hand before: must survive
 	obs_set_output_source(0, prog);
 	obs_source_set_audio_mixers(own, 0);
 	obs_add_raw_video_callback(nullptr, raw_video, nullptr);
@@ -423,8 +457,10 @@ int main()
 		std::lock_guard<std::mutex> lk(mx);
 		in_sync(t0 + 1.0, t0 + 3.9, apart0, n);
 		check(n >= 2, "flashes with their beep", n, ">= 2");
-		check(std::fabs(apart0 - 0.025) < 0.025, "beep after flash as set by hand (s)", apart0,
-		      "0.025, a frame either way");
+		// (with a card's own stamps and its sound handed over late, OBS itself has the sound two frames late)
+		check(std::fabs(apart0 - HAND_NS * 1e-9) < (CARD_STAMPS ? 0.04 : 0.025),
+		      "beep after flash as set by hand (s)", apart0,
+		      CARD_STAMPS ? "what was set, within 0.04" : "what was set, a frame either way");
 		outs.clear();
 		beeps.clear();
 	}
@@ -483,11 +519,21 @@ int main()
 		check(100 * worst < 0.6, "...at most (%)", 100 * worst, "< 0.6");
 		in_sync(t_on + 4.0, t_end, apart, n);
 		check(n >= 10, "flashes with their beep", n, ">= 10");
-		check(std::fabs(apart - apart0) < 0.02, "sound against picture: changed by (s)", apart - apart0,
-		      "within 0.02");
+		// As set by hand, with the filter on. (Not "as it was before the filter": without the filter OBS itself has
+		// the sound up to 30 ms late, by how the camera stamps its frames and whether an offset was set, and there are
+		// two or three flashes to measure that by. A flash is seen at the next picture, 8 ms late on average, so sound
+		// exactly in step measures as 8 ms early.)
+		printf("  (before the filter: %+.3f s; with it: %+.3f s)\n", apart0, apart);
+		check(std::fabs(apart - HAND_NS * 1e-9) < 0.025,
+		      "sound against picture with the filter on: off what was set by (s)", apart - HAND_NS * 1e-9,
+		      "within 0.025");
+		int cut = 0;
+		for (double b : breaks)
+			cut += b > t_on + 5.0 && b < t_end - 0.1;
+		check(cut == 0, "breaks in the sound once the delay is full", cut, "0");
 	}
-	check(obs_source_get_sync_offset(prog) == 2025000000, "the sound's offset now (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
+	check(obs_source_get_sync_offset(prog) == HAND_NS + 2000000000, "the sound's offset now (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "by hand + 2000");
 	check(st.there && st.enabled && !strcmp(st.source, "program"), "the dock is told which source it is on",
 	      st.there, "1");
 	check(st.on_air && st.steering, "...and that the X70 is on air and the picture is placed", st.steering, "1");
@@ -510,8 +556,8 @@ int main()
 	obs_source_set_enabled(shot, false);
 	shown_part = 1.0;
 	ui_run(3.0);
-	check(obs_source_get_sync_offset(prog) == 25000000, "off: the sound's offset is the one set by hand (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+	check(obs_source_get_sync_offset(prog) == HAND_NS, "off: the sound's offset is the one set by hand (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "as by hand");
 	{
 		std::lock_guard<std::mutex> lk(mx);
 		const double l2 = outs.empty() ? 9 : outs.back().t - t0 - outs.back().number / 60.0 - 0.10 - PROG_LATE;
@@ -520,14 +566,14 @@ int main()
 	obs_source_set_enabled(shot, true);
 	shown_part = 1.0 / 1.16;
 	ui_run(4.0);
-	check(obs_source_get_sync_offset(prog) == 2025000000, "on again: (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
+	check(obs_source_get_sync_offset(prog) == HAND_NS + 2000000000, "on again: (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "by hand + 2000");
 	obs_source_filter_remove(prog, shot);
 	obs_source_release(shot);
 	shown_part = 1.0;
 	ui_run(1.0);
-	check(obs_source_get_sync_offset(prog) == 25000000, "taken away: (ms)",
-	      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+	check(obs_source_get_sync_offset(prog) == HAND_NS, "taken away: (ms)",
+	      (double)obs_source_get_sync_offset(prog) * 1e-6, "as by hand");
 	check(!x70shot::state().there, "...and the dock is told", x70shot::state().there, "0");
 	{
 		std::lock_guard<std::mutex> lk(mx);
@@ -563,14 +609,14 @@ int main()
 		ui_run(1.5);
 		x70shot::state_s q = x70shot::state();
 		check(q.there && q.enabled && q.crop && !strcmp(q.source, "program"), "...it is on", q.there, "1");
-		check(obs_source_get_sync_offset(prog) == 2025000000, "...the sound's offset (ms)",
-		      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
+		check(obs_source_get_sync_offset(prog) == HAND_NS + 2000000000, "...the sound's offset (ms)",
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "by hand + 2000");
 		x70shot::switch_off(true);
 		ui_run(0.4);
 		q = x70shot::state();
-		check(q.enabled && !q.crop && obs_source_get_sync_offset(prog) == 2025000000,
+		check(q.enabled && !q.crop && obs_source_get_sync_offset(prog) == HAND_NS + 2000000000,
 		      "off during the stream: no crop, the delay stays (ms)",
-		      (double)obs_source_get_sync_offset(prog) * 1e-6, "2025");
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "by hand + 2000");
 		x70shot::switch_on("program");
 		check(x70shot::state().crop && obs_source_filter_count(prog) == 1, "on again: still one filter",
 		      (double)obs_source_filter_count(prog), "1");
@@ -580,9 +626,9 @@ int main()
 		      "on another source: it moves there", (double)obs_source_filter_count(prog), "0");
 		x70shot::switch_off(false);
 		ui_run(0.4);
-		check(!x70shot::state().enabled && obs_source_get_sync_offset(prog) == 25000000,
+		check(!x70shot::state().enabled && obs_source_get_sync_offset(prog) == HAND_NS,
 		      "off: the sound's offset is the one set by hand (ms)",
-		      (double)obs_source_get_sync_offset(prog) * 1e-6, "25");
+		      (double)obs_source_get_sync_offset(prog) * 1e-6, "as by hand");
 	}
 
 	x70shot::gone(&me);

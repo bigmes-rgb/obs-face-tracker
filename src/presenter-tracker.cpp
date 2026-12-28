@@ -1515,7 +1515,8 @@ bool presenter_tracker::follow_update(double t, float x0, float y0, float x1, fl
 	if (t <= pr->t_state)
 		return true; // not newer than what is known: nothing to add
 	(void)y1;            // the height comes from the looks: the follower's box size drifts
-	if (score < 0.3f) {
+	// (a result that is not a number is a bad one: it passed the tests below, each a comparison)
+	if (!(score >= 0.3f) || !std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1)) {
 		fol_bad = true;
 		return false;
 	}

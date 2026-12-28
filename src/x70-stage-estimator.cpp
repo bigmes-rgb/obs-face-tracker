@@ -280,7 +280,11 @@ void stage_estimator::refresh(const head_history &h)
 
 bool stage_estimator::place(const measurement &m, const camera_geometry &g, const head_history &h)
 {
-	if (!g.valid() || m.body_h <= 1.0f)
+	if (!g.valid() || !(m.body_h > 1.0f))
+		return false;
+	// (a measurement that is not a number passed every test here, each a comparison, and stayed in the estimate)
+	if (!std::isfinite(m.x) || !std::isfinite(m.y_head_top) || !std::isfinite(m.body_h) ||
+	    !std::isfinite(m.y_eyes) || !std::isfinite(m.t_arrival))
 		return false;
 	const double tc = m.t_arrival - g.video_delay;
 	float hp, ht;

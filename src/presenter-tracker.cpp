@@ -1141,9 +1141,25 @@ void presenter_tracker::update(const std::vector<pt_det> &dets, double t)
 			qh = q->h;
 		}
 	}
+	// The operator points at somebody: that there is somebody is certain, and a box the detector is not sure of will do.
+	// (Uncut shots of 29 Nov 2026: in wide shots, people of 60 to 75 px in a picture 360 px high scored 0.31 to 0.44,
+	// and LOCK on them took somebody bigger in the audience.)
+	int pointed = -1;
+	for (size_t di = 0; di < dets.size() && have_request; di++) {
+		const pt_det &d = dets[di];
+		const float cut = 0.1f * (d.y1 - d.y0);
+		if (d.score < conf_keep || req_x < d.x0 - cut || req_x > d.x1 + cut || req_y < d.y0 - cut ||
+		    req_y > d.y1 + cut)
+			continue;
+		const auto off = [&](const pt_det &o) {
+			return hypotf(0.5f * (o.x0 + o.x1) - req_x, 0.75f * o.y0 + 0.25f * o.y1 - req_y);
+		};
+		if (pointed < 0 || off(d) < off(dets[pointed]))
+			pointed = (int)di;
+	}
 	const size_t known = tracks.size(); // (those after them were born in this look)
 	for (size_t di = 0; di < dets.size(); di++) {
-		if (!det_used[di] && dets[di].score >= conf_new) {
+		if (!det_used[di] && (dets[di].score >= conf_new || (int)di == pointed)) {
 			bool same_body = false;
 			if (qh > 0.0f) {
 				const pt_det &a = dets[di];

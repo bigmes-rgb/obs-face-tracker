@@ -1289,6 +1289,37 @@ int main()
 		check(jump < 0.003f * 1280.0f, "an arm going out does not move it", num(jump) + " px");
 	}
 
+	printf("== LOCK on somebody small, in a wide shot\n");
+	{
+		// 29 Nov 2026: people on the stage 65 px high (of 360), scored 0.31 to 0.44, and the audience in front
+		const auto shot = [](float small_score) {
+			std::vector<pt_det> r = {person(700.0f, 300.0f, 130.0f, 1), person(1040.0f, 500.0f, 180.0f, 2),
+						 person(400.0f, 480.0f, 200.0f, 3)};
+			r[0].score = small_score;
+			return r;
+		};
+		const auto locked_x = [&](float small_score, float x, float y) {
+			presenter_tracker pt;
+			pt.manual = true;
+			double t = 0.0;
+			for (int i = 0; i < 6; i++) {
+				if (i == 3)
+					pt.request_lock(x, y);
+				t += 0.2;
+				pt.update(shot(small_score), t);
+			}
+			float b[4] = {0, 0, 0, 0};
+			return pt.predict(t, b[0], b[1], b[2], b[3]) ? 0.5f * (b[0] + b[2]) : -1.0f;
+		};
+		check(fabsf(locked_x(0.35f, 700.0f, 330.0f) - 700.0f) < 20.0f,
+		      "pointed at, seen with a score of 0.35: they are LOCKed, not the audience",
+		      num(locked_x(0.35f, 700.0f, 330.0f)));
+		check(fabsf(locked_x(0.2f, 700.0f, 330.0f) - 700.0f) > 100.0f,
+		      "a score of 0.2 is furniture: whoever is nearest", num(locked_x(0.2f, 700.0f, 330.0f)));
+		check(fabsf(locked_x(0.35f, 1040.0f, 540.0f) - 1040.0f) < 20.0f, "pointed at the audience: that person",
+		      num(locked_x(0.35f, 1040.0f, 540.0f)));
+	}
+
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;
 }

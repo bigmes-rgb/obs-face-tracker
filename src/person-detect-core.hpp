@@ -9,6 +9,7 @@
 #include "pt-det.hpp"
 
 #define PD_INPUT_SIZE 416 // the longer side of the network's input, pixels
+#define PD_GREY 16        // at least this much grey under or beside the picture (when there is room)
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits
 #define PD_NMS_IOU 0.45f
 
@@ -271,8 +272,11 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 		*ego_dy = dy / r * scale;
 	}
 	// The network takes any size that is a multiple of 32: only as much grey as that needs is added. (A 16:9 picture
-	// in a square input was 44 % grey, and the network works as hard on grey as on the picture.)
-	const int iw = (tw + 31) / 32 * 32, ih = (th + 31) / 32 * 32;
+	// in a square input was 44 % grey, and the network works as hard on grey as on the picture.) But some grey always:
+	// it was trained with it, and without any it found 45 people of under 90 px where it finds 59 with 32 rows of it
+	// (pictures of 640 x 296; for 16:9 it is 22 rows).
+	const int iw = std::min(PD_INPUT_SIZE, (tw + PD_GREY + 31) / 32 * 32);
+	const int ih = std::min(PD_INPUT_SIZE, (th + PD_GREY + 31) / 32 * 32);
 	ncnn::Mat padded;
 	ncnn::copy_make_border(resized, padded, 0, ih - th, 0, iw - tw, ncnn::BORDER_CONSTANT, 114.0f);
 

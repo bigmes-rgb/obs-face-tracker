@@ -392,7 +392,7 @@ The camera now works the way broadcast trackers do:
 | --- | --- | --- | --- | --- |
 | Calm | 0.94 s | 2.2 % | 0.1 | |
 | Normal | 0.81 s | 4.1 % | 0.5 | |
-| Lively | 0.51 s | 3.4 % | 0.5 | |
+| Lively | 0.63 s | 7.1 % | 0.7 | since 27 Dec 2026 the operator's hand, below; before: 0.51 s, 3.4 %, 0.5 |
 | Large box | — | 2.4 % | 0.0 | ignores most single steps |
 
 **Standard moves:**
@@ -402,7 +402,23 @@ The camera now works the way broadcast trackers do:
 - A step that ends inside the comfort box: the camera does not move (0 out of 10 noise draws).
 - Sway, gestures and nods: no movement at all.
 
-**Lag pass condition changed from 0.7 s to 0.85 s.** The audit's sketch reached 0.65 s, but it also chased single steps that ended inside the box. Making the camera calm on those, as Sony's and Seervision's deadband trackers are, costs about 0.15 s of lag on this preacher, because most of his moves are single steps. "Lively" gets 0.51 s if you prefer responsiveness.
+**Lag pass condition changed from 0.7 s to 0.85 s.** The audit's sketch reached 0.65 s, but it also chased single steps that ended inside the box. Making the camera calm on those, as Sony's and Seervision's deadband trackers are, costs about 0.15 s of lag on this preacher, because most of his moves are single steps. "Lively" got 0.51 s that way until 27 Dec 2026.
+
+**Lively: the operator's hand (27 Dec 2026).** The owner after a service: on small moves the camera "would move after the fact, in steps", and Lively "was just faster speed, still after the fact". What was asked for: with him as he moves, always centred, and so gentle that nobody feels the camera move.
+
+- *Why the old rules cannot do it.* They decide first and move then. On a small move that is late, and quick once it goes. Deciding sooner does not help: in his first third of a second a lean and the start of a walk look alike. His speed, how far he is from where he stood, and hips against shoulders together tell them apart 60 to 74 times in 100 (hips against shoulders alone: a coin toss). A camera that set off early on such a guess was tried first and was worse than Normal: it swung out and back with the leans.
+- *What it does instead.* Nothing is decided. The pan speed is one smooth motion from two pulls, eased twice: how far off centre he is (next to nothing near the middle, half at the edge of the Tolerance box, all of it beyond) and his own speed, taken on only as far as he has really left the place where he has been standing. When he is on his way back to the middle by himself, it lets him. Pursuit, catching up from far off and the first moments after he is found again are the rules of before.
+- *Detector looks only* (no follower): he is seen later and less exactly, so it asks for 1.6 times less.
+
+Simulated on his recorded movement from five services (17 pictures a second, 180 ms video delay, the real head's lag), a viewer's measures:
+
+| | Off centre, mean | Camera turns after he has stopped, share of its travel | Push, rms (%/s²) | Hard pushes a minute | He stands more than 8 % off, still camera |
+| --- | --- | --- | --- | --- | --- |
+| Normal | 5.3 % | 68 | 13.2 | 11.2 | 8.6 % |
+| Lively before | 4.8 % | 72 | 14.7 | 11.8 | 5.6 % |
+| Lively now | 5.2 % | 49 | 9.2 | 3.7 | 0.1 % |
+
+In all eight cases tried (this one, 9 and 30 pictures a second, Wi-Fi gaps, delay wrong by ±50 ms, a noisier place, no follower) the last four columns beat both Normal and the Lively of before. A walk ends on him instead of 8 to 9 % past him. What it costs: he is more than 12 % off 9.3 % of the time (Normal 9.1, Lively before 7.1); the camera turns back 2.7 times a minute (2.3, 3.0); while he stands the camera drifts slowly (more than 1 % of the width a second) 25 % of the time against 12 %, and quick moves while he stands go from 5.4 to 3.8 %. **Not yet tried on the real head**, where very slow pans may show the motor's steps. Normal and Calm are unchanged.
 
 **Stress cases** (all run in CI): video delay 60 or 160 ms; delay calibration wrong by ±30 ms; focal length wrong by ±10 %; detector only, without the follower; Wi-Fi stalls of 200 ms every 5 s; OBS at 60 fps. None shows back-and-forth above 1 per minute.
 

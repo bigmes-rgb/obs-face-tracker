@@ -810,7 +810,8 @@ static void tilt_flicker_test()
 	for (int i = 0; i < 90; i++) { // 3 s: the box touches the top on two looks out of three
 		in.t = i * dt;
 		in.head_cut = i % 3 != 0;
-		in.subj_head = in.head_cut ? 0.55f * H : in.head_y_deg + 0.04f * H; // above the picture, or the pose's head
+		in.subj_head = in.head_cut ? 0.55f * H
+					   : in.head_y_deg + 0.04f * H; // above the picture, or the pose's head
 		const x70::law_output o = law.step(in, dt);
 		if (i > 0 && o.tmode != last)
 			changes++;
@@ -901,8 +902,8 @@ static void tilt_nod_test()
 	check(turns <= 1, "tilt turned round within 6 s (times)", turns, "<= 1");
 	check(at_once / min <= 2.5f, "moves at once because the head was cut off (a minute)", at_once / min, "<= 2.5");
 	check(cut_s / t < 0.01f, "the head cut off (share of the time)", cut_s / t, "< 0.01");
-	check(x70::head_place(0.18f, 0.10f) == 0.18f, "a wider shot: the headroom chosen is kept", x70::head_place(0.18f, 0.10f),
-	      "0.18");
+	check(x70::head_place(0.18f, 0.10f) == 0.18f, "a wider shot: the headroom chosen is kept",
+	      x70::head_place(0.18f, 0.10f), "0.18");
 }
 
 // A catch-up that ran past him, from the day (20 Dec 2026, 3:03:17 PM, the session log's inputs, played to the law as
@@ -966,8 +967,8 @@ static void stuck_past_him_test()
 				back_at = v[0];
 		}
 	}
-	printf("  (%d rows; the camera passed him at %.2f s; on the day it went on following for the rest, %.1f s)\n", rows,
-	       past_at, day_follow / 30.0);
+	printf("  (%d rows; the camera passed him at %.2f s; on the day it went on following for the rest, %.1f s)\n",
+	       rows, past_at, day_follow / 30.0);
 	check(past_at > 1.0 && past_at < 2.5, "the day's camera ran past him (s into the record)", past_at, "1 - 2.5");
 	check(ended_at >= 0.0 && ended_at - past_at < 0.5, "the move ends there (s after it passed him)",
 	      ended_at < 0.0 ? 99.0 : ended_at - past_at, "< 0.5");
@@ -1031,7 +1032,8 @@ static void head_lag_tests()
 		std::mt19937 rng(7);
 		std::uniform_real_distribution<float> ud(0.0f, 1.0f);
 		std::normal_distribution<float> nd(0.0f, 1.0f);
-		const x70::profile_limits lim{0.7f * 16.0f, 1.2f * 16.0f, 4.0f * 16.0f}; // Normal, a picture 16 degrees wide
+		const x70::profile_limits lim{0.7f * 16.0f, 1.2f * 16.0f,
+					      4.0f * 16.0f}; // Normal, a picture 16 degrees wide
 		std::deque<std::pair<double, float>> link;
 		x70::profile_state hp;
 		float want = 0.0f, cmd = 0.0f, target = 0.0f;
@@ -1039,7 +1041,9 @@ static void head_lag_tests()
 		for (double t = 0.0; t < 120.0; t += 0.001) {
 			if (t >= next_change) { // a move: 0.3-3 s at 1-8 degrees a second either way, or a stop
 				const float u = ud(rng);
-				want = mode == standing || u < 0.3f ? 0.0f : (ud(rng) < 0.5f ? -1.0f : 1.0f) * (1.0f + 7.0f * ud(rng));
+				want = mode == standing || u < 0.3f
+					       ? 0.0f
+					       : (ud(rng) < 0.5f ? -1.0f : 1.0f) * (1.0f + 7.0f * ud(rng));
 				next_change = t + 0.3 + 2.7 * ud(rng);
 			}
 			if (t >= next_tick) { // the plugin's tick: the speed out (eased, as the law's are)
@@ -1054,13 +1058,15 @@ static void head_lag_tests()
 				link.pop_front();
 			}
 			x70::profile_step(hp, target, lim, 0.001f);
-			if (mode == vstart) { // the head's motor starts and stops at a full step a second (0.8 degrees/s)
+			if (mode ==
+			    vstart) { // the head's motor starts and stops at a full step a second (0.8 degrees/s)
 				if (target == 0.0f && std::fabs(hp.v) < 0.8f)
 					hp.v = hp.a = 0.0f;
 			}
 			if (t >= next_report) {
 				next_report += 0.025;
-				const bool spell = mode == spells && std::fmod(t, 5.0) > 4.6; // 0.4 s without a report every 5 s
+				const bool spell = mode == spells &&
+						   std::fmod(t, 5.0) > 4.6; // 0.4 s without a report every 5 s
 				if (!spell)
 					m.reported(t, std::round((hp.v + 0.01f * nd(rng)) * 100.0f) / 100.0f);
 			}
@@ -1122,7 +1128,8 @@ static void head_path_tests()
 			const float v0 = sp.v;
 			x70::profile_step(sp, target, lim, 0.001f);
 			pan += 0.5f * (v0 + sp.v) * 0.001f;
-			const bool spell = std::fmod(t, 3.0) > 0.4 && std::fmod(t, 3.0) < 1.4; // 1 s without reports, mid-move
+			const bool spell = std::fmod(t, 3.0) > 0.4 &&
+					   std::fmod(t, 3.0) < 1.4; // 1 s without reports, mid-move
 			if (std::fmod(t, 0.025) < 0.001 && !spell) {
 				hp.reported(t, pan, 0.0f, sp.v, 0.0f);
 				last_rep_t = t;
@@ -1195,7 +1202,8 @@ static void head_path_tests()
 		std::vector<x70::head_path::point> pts;
 		if (after && last && hp.path(after->t, 0.13f, 0.01f, pts)) {
 			const float e1 = std::fabs(pts.back().pan - after->pan);
-			const float e0 = std::fabs(last->pan + last->v * (float)std::min(0.25, after->t - last->t) - after->pan);
+			const float e0 =
+				std::fabs(last->pan + last->v * (float)std::min(0.25, after->t - last->t) - after->pan);
 			err.push_back(e1);
 			err_held.push_back(e0);
 			if (after->t > 0.9 && std::fabs(after->pan) > 6.0f) { // 2:53:05 PM: 0.93 s, 6.6 degrees
@@ -1281,18 +1289,129 @@ static void spell_placement_tests()
 			h.add({t, cam(t), 0.0f, 5.0f, 0.0f});
 		std::vector<x70::head_history::sample> path;
 		for (double t = 1.0; t <= 1.8 + 1e-9; t += 0.01)
-			path.push_back({t, cam(t) - 0.1f * (float)(t - 1.0), 0.0f, 5.0f, 0.0f}); // 0.08 short at the end
+			path.push_back(
+				{t, cam(t) - 0.1f * (float)(t - 1.0), 0.0f, 5.0f, 0.0f}); // 0.08 short at the end
 		h.set_ahead(path);
 		h.add({1.8, cam(1.8), 0.0f, 5.0f, 0.0f});
 		float p = 0.0f, tl = 0.0f;
 		h.at(1.4, p, tl);
 		check(std::fabs(p - cam(1.4)) < 0.01f, "the spell bridged with the path (deg off at its middle)",
 		      std::fabs(p - cam(1.4)), "< 0.01");
-		check(!h.known(1.2, 1.3) && !h.spanned(1.4), "...not counted as reported, nor as a straight line", 0, "0");
+		check(!h.known(1.2, 1.3) && !h.spanned(1.4), "...not counted as reported, nor as a straight line", 0,
+		      "0");
 		x70::head_history s;
 		s.add({1.0, cam(1.0), 0.0f, 5.0f, 0.0f});
 		s.add({1.8, cam(1.8), 0.0f, 5.0f, 0.0f});
 		check(s.spanned(1.4), "without a path the spell is a straight line, not placed", 0, "0");
+	}
+}
+
+// A tick much longer than usual (OBS held up for a moment) while the camera's speed is changing, and a place that is
+// not a number. Lively's hand eases its speed twice over; taken in one step, a tick of a quarter second overshot, and
+// one of half a second sent the camera off at full speed: the wrong way after he had stopped (audit, 28 Dec 2026).
+static void held_up_tick_tests()
+{
+	printf("== a tick much longer than usual; a place that is not a number\n");
+	struct rig
+	{
+		x70::framing_law law;
+		std::mt19937 g{7};
+		double t = 1000.0, cam = 0, camv = 0, him = 0, himv = 0, cmd = 0, vest = 0;
+		float W = 9.0f;
+		bool bad = false; // the next place is not a number
+		x70::law_output step(float dt)
+		{
+			for (double left = dt; left > 1e-9; left -= 0.005) {
+				const double h = std::min(left, 0.005);
+				camv += (cmd - camv) * std::min(1.0, h / 0.12);
+				cam += camv * h;
+				him += himv * h;
+			}
+			t += dt;
+			std::normal_distribution<double> n(0, 1);
+			vest += (himv - vest) * std::min(1.0, dt / 0.25);
+			x70::law_input in;
+			in.t = t;
+			in.found = true;
+			in.subj_pan = bad ? NAN : (float)(him + 0.03 * n(g));
+			in.subj_vpan = (float)(vest + 0.15 * n(g));
+			in.subj_vpan_quick = (float)(vest + 0.3 * n(g));
+			in.subj_vpan_pace = (float)vest;
+			in.subj_age = 0.08f;
+			in.body_deg = 5.0f;
+			in.cam_pan = (float)cam;
+			in.cam_vpan = (float)camv;
+			in.width_deg = W;
+			in.height_deg = W * 9 / 16;
+			bad = false;
+			const x70::law_output o = law.step(in, dt);
+			cmd = std::isfinite(o.vpan) ? o.vpan : 320.0; // (what the head's speed limit made of it)
+			return o;
+		}
+	};
+	for (const bool lively : {true, false}) {
+		double most = 0.0, back = 0.0;
+		bool finite = true;
+		for (const bool at_stop : {false, true})
+			for (const float stall : {0.15f, 0.25f, 0.5f}) {
+				rig r;
+				if (lively)
+					x70::feel_lively(r.law.set);
+				else
+					x70::feel_normal(r.law.set);
+				for (int i = 0; i < 300; i++)
+					r.step(1 / 60.f);
+				r.himv =
+					2.0; // he sets off, walks 4 s, stops; the long tick 0.3 s after the one or the other
+				bool done = false;
+				for (double tt = 0; tt < 8.0;) {
+					float dt = 1 / 60.f;
+					if (!done && tt >= (at_stop ? 4.3 : 0.3)) {
+						dt = stall;
+						done = true;
+					}
+					if (tt + dt >= 4.0)
+						r.himv = 0.0;
+					const x70::law_output o = r.step(dt);
+					tt += dt;
+					finite = finite && std::isfinite(o.vpan);
+					if (done) {
+						most = std::max(most, (double)o.vpan);
+						back = std::min(back, (double)o.vpan);
+					}
+				}
+			}
+		const char *f = lively ? "Lively" : "Normal";
+		printf("  %s:\n", f);
+		check(finite, "the speed asked for is always a number", finite, "1");
+		// (Normal sets off later and catches up: 3.1 deg/s with ticks of the usual length too)
+		const double lim = lively ? 3.0 : 3.5;
+		check(most <= lim, "he walks 2 deg/s: never asks for more than (deg/s)", most,
+		      lively ? "<= 3.0" : "<= 3.5");
+		check(back >= -0.4, "...and never turns back fast after he stopped (deg/s)", back, ">= -0.4");
+
+		// one place that is not a number, in mid-walk: the camera stands for that tick and goes on with him
+		rig r;
+		if (lively)
+			x70::feel_lively(r.law.set);
+		else
+			x70::feel_normal(r.law.set);
+		for (int i = 0; i < 300; i++)
+			r.step(1 / 60.f);
+		r.himv = 2.0;
+		bool ok = true;
+		double top = 0.0, late = 0.0;
+		for (int i = 0; i < 360; i++) {
+			r.bad = i == 120;
+			const x70::law_output o = r.step(1 / 60.f);
+			ok = ok && std::isfinite(o.vpan) && std::isfinite(o.vtilt);
+			top = std::max(top, std::fabs((double)o.vpan));
+			if (i >= 300)
+				late = std::max(late, (double)o.vpan);
+		}
+		check(ok, "a place that is not a number: the speed asked for stays a number", ok, "1");
+		check(top <= lim, "...and stays his speed, not full speed (deg/s)", top, lively ? "<= 3.0" : "<= 3.5");
+		check(late > 1.0, "...and the camera goes on with him afterwards (deg/s)", late, "> 1.0");
 	}
 }
 
@@ -1449,6 +1568,7 @@ int main(int argc, char **argv)
 	head_lag_tests();
 	head_path_tests();
 	spell_placement_tests();
+	held_up_tick_tests();
 
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures;

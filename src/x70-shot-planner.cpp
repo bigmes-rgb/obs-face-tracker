@@ -265,8 +265,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	const double t_h = hn ? hb[hn - 1].t : -1e18; // his newest reading
 	const double t_c = cn ? cb[cn - 1].t : -1e18; // the camera's newest report
 	const double t0 = (double)first * h;
-	int known = (int)std::floor((t_h - t0) / h + 1e-9) + 1; // steps with his place known
-	known = std::max(0, std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h))));
+	// steps with his place known (none before his first reading: the count is limited before it becomes an int)
+	int known = (int)std::max(0.0, std::min((double)NMAX, std::floor((t_h - t0) / h + 1e-9) + 1.0));
+	known = std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h)));
 	// the plan is the same length whatever is known ahead, so that it weighs staying against going the same way
 	const int n = std::max(
 		8, std::min(NMAX, std::max(known + (int)std::lround(set.tail / h), (int)std::lround(set.span / h))));
@@ -504,7 +505,8 @@ float shot_planner::at(double t, float width_deg)
 	const double m = set.margin * w, lin = m * std::max(0.0f, std::min(0.98f, set.margin_plan));
 	auto inside = [&](double raw) {
 		const double a = std::fabs(raw), room = m - lin;
-		return a <= lin ? raw : (raw > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((a - lin) / room));
+		return a <= lin || room <= 0.0 ? std::max(-m, std::min(m, raw))
+					       : (raw > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((a - lin) / room));
 	};
 	double cam = 0.0, vcam = 0.0;
 	if (!camera_at(t, cam, &vcam)) {

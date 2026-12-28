@@ -103,6 +103,11 @@ public:
 	void set_speed_deg(float pan, float tilt) override
 	{
 		os_atomic_set_long(&v2_set_ns_ms, (long)(os_gettime_ns() / 1000000ULL));
+		// (a speed that is not a number became full speed to the right in the limit below)
+		if (!std::isfinite(pan))
+			pan = 0.0f;
+		if (!std::isfinite(tilt))
+			tilt = 0.0f;
 		os_atomic_set_long(&v2_pan, (long)lroundf((std::max)(-320.0f, (std::min)(320.0f, pan)) * 100.0f));
 		os_atomic_set_long(&v2_tilt, (long)lroundf((std::max)(-320.0f, (std::min)(320.0f, tilt)) * 100.0f));
 	}

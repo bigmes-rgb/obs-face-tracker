@@ -86,7 +86,8 @@ technique Draw
 struct held_s
 {
 	struct obs_source_frame *f;
-	double t; // when it came in, s
+	double t;    // when it came in, s
+	uint64_t ns; // the same, as OBS counts it
 };
 
 struct smooth_shot
@@ -130,6 +131,13 @@ x70::feed_match match;
 double now_s()
 {
 	return (double)obs_get_video_frame_time() * 1e-9;
+}
+
+// one picture of OBS's, s
+double tick_s()
+{
+	const double t = (double)obs_get_frame_interval_ns() * 1e-9;
+	return t > 0.001 && t < 0.1 ? t : 1.0 / 60.0;
 }
 
 // the brightness plane of a frame
@@ -176,7 +184,14 @@ bool shrink(const struct obs_source_frame *f, double t, x70::feed_thumb &out)
 	if (!l)
 		return false;
 	out.t = t;
-	x70::feed_shrink(l, step, (int)f->linesize[0], (int)f->width, (int)f->height, out);
+	// (a frame stored bottom row first, as some capture cards give RGB: read from its last row upwards, or the X70
+	// would never be found on air)
+	const int stride = (int)f->linesize[0];
+	if (f->flip)
+		x70::feed_shrink(l + (ptrdiff_t)(f->height - 1) * stride, step, -stride, (int)f->width, (int)f->height,
+				 out);
+	else
+		x70::feed_shrink(l, step, stride, (int)f->width, (int)f->height, out);
 	return true;
 }
 
@@ -203,16 +218,28 @@ bool of_the_hall(obs_source_t *src)
 	return false;
 }
 
+std::atomic<bool> sound_again{false}; // a source's offset is on its way in two steps: come back soon
+
 void sound_set(obs_source_t *src, int64_t want)
 {
 	obs_data_t *p = obs_source_get_private_settings(src);
 	const int64_t ours = obs_data_get_int(p, DELAY_KEY);
 	if (ours != want) {
-		// what somebody set by hand stays: only our part of the offset is taken out and put in
-		obs_source_set_sync_offset(src, obs_source_get_sync_offset(src) - ours + want);
-		obs_data_set_int(p, DELAY_KEY, want);
-		blog(LOG_INFO, "smooth shot: sound of '%s' %+lld ms", obs_source_get_name(src),
-		     (long long)((want - ours) / 1000000));
+		const int64_t now = obs_source_get_sync_offset(src);
+		if (now == 0 && want != 0) {
+			// From exactly nothing OBS does not move sound that is running: it goes on appending it where the
+			// last piece ended, and the sound stayed two seconds ahead of the picture until OBS was started
+			// again. From any other offset it does. So a billionth of a second first, the rest a moment later.
+			obs_source_set_sync_offset(src, 1);
+			obs_data_set_int(p, DELAY_KEY, 1);
+			sound_again = true;
+		} else {
+			// what somebody set by hand stays: only our part of the offset is taken out and put in
+			obs_source_set_sync_offset(src, now - ours + want);
+			obs_data_set_int(p, DELAY_KEY, want);
+			blog(LOG_INFO, "smooth shot: sound of '%s' %+lld ms", obs_source_get_name(src),
+			     (long long)((want - ours) / 1000000));
+		}
 	}
 	obs_data_release(p);
 }
@@ -238,7 +265,9 @@ void sound_follow(bool delayed, int ms)
 	const uint64_t now = os_gettime_ns();
 	if (w == sound_want && now < next)
 		return;
-	next = now + 2000000000ULL; // (a microphone added later is found too)
+	// (every two seconds: a microphone added later is found too; sooner while an offset is on its way in two steps,
+	// with time for a piece of sound to pass in between)
+	next = now + (w != sound_want || sound_again.exchange(false) ? 200000000ULL : 2000000000ULL);
 	sound_want = w;
 	obs_queue_task(OBS_TASK_UI, sound_task, nullptr, false);
 }
@@ -350,11 +379,15 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	const double now = now_s(), delay = s->delay_ms * 0.001;
 	obs_source_t *parent = obs_filter_get_parent(s->context);
 
-	// switched off for a while, the source restarted: start afresh
-	if (s->last_in >= 0.0 && (now < s->last_in || now - s->last_in > 0.5))
+	const uint64_t now_ns = obs_get_video_frame_time();
+	// Nothing came in for longer than the delay (the source restarted, the filter was off for a while): all that is
+	// held is too old, start afresh. A shorter gap is left to the skipping below: the picture stands for as long as
+	// the gap was and goes on at the right moment. (Starting afresh after half a second made 2.6 s of still picture
+	// out of a hiccup of 0.6 s.)
+	if (s->last_in >= 0.0 && (now < s->last_in || now - s->last_in > delay))
 		drop_held(s);
 	s->last_in = now;
-	s->held.push_back({frame, now});
+	s->held.push_back({frame, now, now_ns});
 
 	x70::feed_thumb th;
 	if (shrink(frame, now, th)) {
@@ -367,16 +400,20 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	}
 	// One frame out for each one in, so the delay adds no unevenness of its own; it is put right only when the time
 	// is off by more than a frame and a half (OBS skipped, the camera stalled, the setting changed).
-	const double slack = 1.5 / 60.0;
+	const double tick = tick_s(), slack = 1.5 * tick;
+	// The picture is held one frame less than the sound's offset: by how frames fall on OBS's pictures the hold wanders
+	// by a frame, and so the sound comes with the picture or up to two frames after it, never before it (sound that is
+	// early is noticed much sooner than sound that is late).
+	const double hold = delay - tick;
 	const double age = now - s->held.front().t;
-	if (!s->filled && age < delay)
+	if (!s->filled && age < hold - 0.5 * tick)
 		return nullptr; // the picture stands while the delay fills
-	if (s->filled && age < delay - slack) {
+	if (s->filled && age < hold - slack) {
 		s->m_waited++;
 		return nullptr;
 	}
 	s->filled = true;
-	while (s->held.size() > 1 && now - s->held.front().t > delay + slack) {
+	while (s->held.size() > 1 && now - s->held.front().t > hold + slack) {
 		obs_source_release_frame(parent, s->held.front().f);
 		s->held.pop_front();
 		s->m_skipped++;
@@ -384,6 +421,12 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	const held_s out = s->held.front();
 	s->held.pop_front();
 	s->shown = out.t;
+	// The frame goes on with its time moved by as long as it was held. OBS times a capture card's own sound by its
+	// pictures' time stamps: with the old stamp it delayed that sound by itself (and on top of the offset set here
+	// the sound came two seconds after the picture, or crackled, because two seconds is exactly where OBS decides
+	// whether the stamps have jumped). With the stamp moved, OBS sees a camera that is simply on time, and the sound
+	// of every source is delayed in one way, by its offset.
+	out.f->timestamp += now_ns - out.ns;
 	return out.f;
 }
 
@@ -446,8 +489,22 @@ void place(smooth_shot *s, double now)
 void shot_tick(void *data, float)
 {
 	auto *s = (smooth_shot *)data;
-	if (!s->gone && the_shot == s && obs_filter_get_parent(s->context))
-		sound_follow(obs_source_enabled(s->context), s->delay_ms);
+	if (s->gone || !obs_filter_get_parent(s->context))
+		return;
+	const bool enabled = obs_source_enabled(s->context);
+	// switched off: no frame comes by any more, so what is held (half a gigabyte at 1080p60) is given back here
+	if (!enabled && !s->held.empty())
+		drop_held(s);
+	{
+		// (the one that was in charge has gone, a copy of the filter say: this one takes over)
+		std::lock_guard<std::mutex> l(mutex);
+		if (!the_shot) {
+			the_shot = s;
+			match.reset();
+		}
+	}
+	if (the_shot == s)
+		sound_follow(enabled, s->delay_ms);
 }
 
 void shot_render(void *data, gs_effect_t *)

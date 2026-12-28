@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <random>
 
@@ -217,6 +218,33 @@ int main(int argc, char **argv)
 		x70::feed_shrink(nullptr, 1, 0, 0, 0, z);
 		x70::feed_shrink(black.data(), 1, 8, 8, 8, z);
 		check(z.contrast == 0.0f, "no picture, a tiny picture: nothing", z.contrast, "0");
+	}
+	{
+		// A frame stored bottom row first (some capture cards give RGB so): read from its last row upwards it is the
+		// same picture. (Read as it lies it is upside down, and the X70 was never found on air.)
+		std::vector<uint8_t> up((size_t)W * H), down((size_t)W * H);
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < W; x++)
+				up[(size_t)y * W + x] =
+					(uint8_t)(40 + (x * 3 + y * 5) % 160 + ((x / 16 + y / 9) % 2) * 40);
+		for (int y = 0; y < H; y++)
+			memcpy(&down[(size_t)(H - 1 - y) * W], &up[(size_t)y * W], (size_t)W);
+		x70::feed_thumb a, b, c;
+		x70::feed_shrink(up.data(), 1, W, W, H, a);
+		x70::feed_shrink(down.data() + (size_t)(H - 1) * W, 1, -W, W, H, b);
+		x70::feed_shrink(down.data(), 1, W, W, H, c);
+		x70::feed_patches pa, pb, pc;
+		x70::feed_cut(a, pa);
+		x70::feed_cut(b, pb);
+		x70::feed_cut(c, pc);
+		float apart = 0.0f;
+		for (size_t i = 0; i < a.v.size(); i++)
+			apart = std::max(apart, std::fabs(a.v[i] - b.v[i]));
+		check(apart == 0.0f && x70::feed_alike(pa, pb) >= x70::feed_alike(pa, pa),
+		      "a frame stored bottom row first, read upwards: the same picture (largest difference)", apart,
+		      "0");
+		check(x70::feed_alike(pa, pc) < 0.7f, "...read as it lies: not the same", x70::feed_alike(pa, pc),
+		      "< 0.7");
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;

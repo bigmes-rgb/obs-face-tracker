@@ -522,9 +522,17 @@ The planner's settings were searched on the sermon of 27 Dec (three framings) an
 
 The tracking core part is updated while OBS runs, like the rest of the tracking. The filter, the dock's switch and the comparison come with the installer.
 
+**Sound and picture together (audit, 28 Dec 2026).** Three things the first release had wrong, none of which its test saw, because the test's camera stamped its frames with the computer's clock and a sound offset had been set by hand:
+
+- A capture card under DirectShow (the church's Cam Link, which also carries the sound) stamps frames and sound with a clock of its own, and OBS then times that source's sound by its pictures' stamps. A frame held for two seconds and passed on with its old stamp made OBS delay the sound by itself, on top of the offset set here: the sound came two seconds after the picture, or crackled, because two seconds is exactly where OBS decides whether stamps have jumped. A held frame now goes on with its stamp moved by as long as it was held, so OBS sees a camera that is on time and every source's sound is delayed in one way, by its offset.
+- From an offset of exactly 0, OBS does not move sound that is running; it stayed two seconds ahead until OBS was started again. The offset now goes in two steps (a billionth of a second, then the rest a fifth of a second later).
+- The picture is held one frame less than the sound's offset. By how frames fall on OBS's own pictures the hold wanders by a frame; so the sound comes with the picture or up to two frames after it, and never before it.
+
+A gap in the camera's frames shorter than the delay (a USB hiccup, OBS held up) now shows as a still of the gap's length, and again two seconds later; before, half a second without frames emptied the delay and the picture stood for 2.6 s.
+
 **Before going back to an older version of the plugin, switch the smooth shot off.** An older version does not know the filter: the picture would be on time, and the sound two seconds late.
 
-Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement, 53 checks; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: delay, no frame lost or doubled, crop on exactly the X70's pictures, sound in step, the switch). The last one needs OBS's library and a display, so it is run by hand, not in CI.
+Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement, 53 checks; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: delay, no frame lost or doubled, crop on exactly the X70's pictures, sound in step and without breaks, the switch). The last one needs OBS's library and a display, so it is run by hand, not in CI, and in four ways (see its first lines): the computer's clock or a capture card's own stamps, an offset set by hand or none, sound handed over late and unevenly.
 
 The session log's last four columns are its own: `shot_t` (when the lens saw the picture that goes out now), `shot_x`, `shot_y` (where it looks, off the camera's middle, shares of the outgoing picture), `shot_w` (1 the X70 is on air).
 

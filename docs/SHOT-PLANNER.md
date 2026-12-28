@@ -222,6 +222,22 @@ With the crop on top, the motor matters only by how far behind it gets in a walk
 - The last row is better still under the planner, but the motor alone gets restless with it (out-and-back 4.2,
   calm 28.9): only for when the crop is on air.
 
+## The best combinations found
+
+| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| wanted | 3 | 2 | under 33 | 5 | 0.3 | 2 | about 0 | 11 |
+| motor alone | 5.2 | 9.1 | 48 | 9.1 | 3.7 | 2.7 | 0.1 | 22.4 |
+| as it is: 1.0 s, margin 0.08, Lively as it is | 3.6 | 2.2 | 15 | 5.2 | 0.0 | 2.2 | 0.0 | 11.9 |
+| ... with the proposed motor settings (fourth row above) | 3.5 | 1.5 | 12 | 5.1 | 0.0 | 2.2 | 0.0 | 12.0 |
+| ... and the frames' times exact | 3.5 | 1.4 | 11 | 5.0 | 0.0 | 2.1 | 0.0 | 10.1 |
+| ... and margin 0.10 instead (times 20 ms off) | 3.4 | 0.8 | 9 | 5.2 | 0.0 | 2.2 | 0.0 | 11.4 |
+| 1.5 s, proposed motor settings, times exact | 3.6 | 1.5 | 11 | 4.5 | 0.0 | 1.9 | 0.5 | 10.1 |
+
+With the proposed motor settings and the frames' times right, every wanted value is reached but two: off-centre (3.5
+against 3) and, by a hair, out-and-back moves (2.1 against 2). Off-centre 3 is reached by `pan(3)`, at 3.3 out-and-back
+moves a minute.
+
 ## Where it is worse than the motor alone
 
 - The stream is a second late, and the picture is cropped: 86 % of the camera's pixels across at margin 0.08 (or the

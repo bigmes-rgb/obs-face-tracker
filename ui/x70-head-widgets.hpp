@@ -4,6 +4,7 @@
 // card, so the head's page, the dock and this window look like one product. Header-only, no OBS: the offscreen render
 // test (tests/render-head-window.cpp) draws them against tests/mock-head.py.
 
+#include "tip-text.hpp"
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
@@ -573,9 +574,9 @@ public:
 		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 		setFocusPolicy(Qt::StrongFocus);
 		setCursor(Qt::OpenHandCursor);
-		setToolTip(
+		setToolTip(wrapped_tip(
 			"Drag to turn the camera; let go to stop. With this selected, the arrow keys drive too (hold "
-			"Shift for full speed).");
+			"Shift for full speed)."));
 	}
 	int heightForWidth(int w) const override { return std::min(w, 220); }
 	bool hasHeightForWidth() const override { return true; }

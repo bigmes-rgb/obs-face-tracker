@@ -640,7 +640,7 @@ void x70v2_state::update_status(double now, x70::head_dev *dev, presenter_tracke
 		const bool at_once = st.level == x70::status_level::problem ||
 				     shown.level == x70::status_level::problem || st.id == x70::st_driving ||
 				     st.id == x70::st_preset || st.id == x70::st_paused ||
-				     st.id == x70::st_calibrating || st.id == x70::st_off;
+				     st.id == x70::st_calibrating || st.id == x70::st_blocked || st.id == x70::st_off;
 		if (shown_since < 0.0 || st.id == shown.id || at_once || now - shown_since >= STATUS_DWELL_S) {
 			if (st.id != shown.id || shown_since < 0.0)
 				shown_since = now;

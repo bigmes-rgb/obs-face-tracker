@@ -1836,7 +1836,7 @@ int main(int argc, char **argv)
 		check(id_of(a) == x70::st_no_head, "no answer from the camera: no camera connection", id_of(a), "1");
 		a = in;
 		a.tracking = false;
-		check(id_of(a) == x70::st_blocked, "CW/CCW button out: tracking is blocked", id_of(a), "40");
+		check(id_of(a) == x70::st_blocked, "CW/CCW button out: tracking is off", id_of(a), "40");
 		a = in;
 		a.motors = false;
 		check(id_of(a) == x70::st_motors_off, "motors off", id_of(a), "41");

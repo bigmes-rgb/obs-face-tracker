@@ -209,9 +209,10 @@ public:
 		name = name_;
 		here = here_;
 		going = going_;
-		setToolTip(saved ? "Click to aim here. The \xe2\x8b\xaf corner (or a right-click) renames, replaces or "
-				   "deletes it."
-				 : "Empty: click to save where the camera points now.");
+		setToolTip(wrapped_tip(
+			saved ? "Click to aim here. The \xe2\x8b\xaf corner (or a right-click) renames, replaces or "
+				"deletes it."
+			      : "Empty: click to save where the camera points now."));
 		update();
 	}
 	QSize sizeHint() const override { return QSize(150, 64); }
@@ -768,10 +769,10 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		stop = button("STOP", bar, "danger");
 		stop->setMinimumWidth(96);
 		stop->setMinimumHeight(40);
-		stop->setToolTip(
+		stop->setToolTip(wrapped_tip(
 			"Stops every movement at once (Ctrl+.), sent before anything else waiting. The tracking "
 			"then stays off until \"Follow the presenter\" is switched on again (an older head build "
-			"pauses it for 3 s). The joystick still works.");
+			"pauses it for 3 s). The joystick still works."));
 		hl->addWidget(stop);
 		QObject::connect(stop, &QPushButton::clicked, [this]() {
 			stop_stick();
@@ -881,7 +882,7 @@ HeadWindow::HeadWindow(QWidget *parent, const x70_head_hooks &hooks_) : QWidget(
 		waiting = pc.first;
 		wait_find = button("Look for it now", waiting, "primary");
 		auto *settings = button("Type its address by hand", waiting, "ghost");
-		settings->setToolTip("The Face Tracker filter's own window, where the head's address is.");
+		settings->setToolTip(wrapped_tip("The Face Tracker filter's own window, where the head's address is."));
 		pc.second->addSpacing(6);
 		pc.second->addWidget(hbox(waiting, {nullptr, wait_find, settings, nullptr}));
 		QObject::connect(wait_find, &QPushButton::clicked, [this]() {
@@ -1054,7 +1055,8 @@ QWidget *HeadWindow::build_control()
 		sw_follow = new SwitchRow("Follow the presenter", c);
 		c->body->addWidget(head_only(sw_follow));
 		auto *ts = button("Tracking settings in OBS", c, "link");
-		ts->setToolTip("The Face Tracker filter's own window: who to follow, the feel, the framing.");
+		ts->setToolTip(
+			wrapped_tip("The Face Tracker filter's own window: who to follow, the feel, the framing."));
 		c->body->addWidget(ts, 0, Qt::AlignLeft);
 		sw_follow->clicked = [this]() {
 			follow_sent = clock_s();
@@ -1109,7 +1111,8 @@ QWidget *HeadWindow::build_control()
 				"while. If the camera moved, presets and limits are off by as much: save them again, "
 				"or set the limits again under Setup.");
 			auto *ok = button("It did not move", moved_row, "link");
-			ok->setToolTip("Keeps the presets and limits as they are and puts this note away.");
+			ok->setToolTip(
+				wrapped_tip("Keeps the presets and limits as they are and puts this note away."));
 			mr->addWidget(ml, 1);
 			mr->addWidget(ok, 0, Qt::AlignTop);
 			QObject::connect(ok, &QPushButton::clicked, [this]() { cmd("/set?mvok=1"); });
@@ -1135,9 +1138,10 @@ QWidget *HeadWindow::build_control()
 		trace->setMinimumHeight(34);
 		c->body->addWidget(trace);
 		joy_speed = new Segmented({"Precise", "Normal", "Fast"}, c);
-		joy_speed->setToolTip("How fast the camera turns with the stick fully over (this window, the head's "
-				      "page and the joystick box): Precise 0.4, Normal 1, Fast 2 picture widths a "
-				      "second.");
+		joy_speed->setToolTip(
+			wrapped_tip("How fast the camera turns with the stick fully over (this window, the head's "
+				    "page and the joystick box): Precise 0.4, Normal 1, Fast 2 picture widths a "
+				    "second."));
 		joy_speed->chosen = [this](int i) {
 			static const char *v2[] = {"0.2", "0.5", "1"};
 			cmd(std::string("/set?jsc=") + v2[i]);
@@ -1427,8 +1431,9 @@ QWidget *HeadWindow::build_setup()
 		cal_bar->hide();
 		cal_card->body->addWidget(cal_bar);
 		cal_go = button("Calibrate now", cal_card);
-		cal_go->setToolTip("The camera turns a few degrees and comes back (about 10 s) while the tracker "
-				   "watches the picture. Best with someone standing still in view.");
+		cal_go->setToolTip(
+			wrapped_tip("The camera turns a few degrees and comes back (about 10 s) while the tracker "
+				    "watches the picture. Best with someone standing still in view."));
 		cal_card->body->addWidget(cal_go, 0, Qt::AlignLeft);
 		QObject::connect(cal_go, &QPushButton::clicked, [this]() {
 			ask_live("Calibrate while OBS is live?",
@@ -2457,7 +2462,7 @@ void HeadWindow::refresh_calibration()
 	cal_dir_tilt->setText(s.inv[1] ? "flipped" : "as built");
 	box_flip_lr->setEnabled(s.jon != 0);
 	box_flip_ud->setEnabled(s.jon != 0);
-	box_flip_lr->setToolTip(s.jon ? "" : "The joystick box is not switched on.");
+	box_flip_lr->setToolTip(wrapped_tip(s.jon ? "" : "The joystick box is not switched on."));
 	auto dd = [&](int a, double v) {
 		const double d = s.deg(a, v);
 		if (!std::isnan(d))
@@ -2568,19 +2573,21 @@ QWidget *HeadWindow::build_software()
 		core_line = label("", c);
 		core_plugin = label("", c, "dim");
 		core_update = button("Update tracking now", c);
-		core_update->setToolTip("Fetches the newest tracking from GitHub and switches to it while OBS runs. "
-					"Tracking pauses for a moment and picks the presenter up again. While OBS "
-					"streams or records, it asks first.");
+		core_update->setToolTip(
+			wrapped_tip("Fetches the newest tracking from GitHub and switches to it while OBS runs. "
+				    "Tracking pauses for a moment and picks the presenter up again. While OBS "
+				    "streams or records, it asks first."));
 		c->body->addWidget(core_line);
 		auto *inst = button("Plugin installer on GitHub", c, "link");
-		inst->setToolTip("For a newer plugin build (the camera link, the detector, the dock, this window): "
-				 "close OBS, run the installer, open OBS.");
+		inst->setToolTip(
+			wrapped_tip("For a newer plugin build (the camera link, the detector, the dock, this window): "
+				    "close OBS, run the installer, open OBS."));
 		c->body->addWidget(hbox(c, {core_update, nullptr, inst}));
 		core_plugin_button = button("", c);
 		core_plugin_button->setToolTip(
-			"The dock, the camera link and the detector can only be replaced while OBS is "
-			"closed. This fetches their installer now and runs it by itself when you "
-			"close OBS; Windows asks for permission once.");
+			wrapped_tip("The dock, the camera link and the detector can only be replaced while OBS is "
+				    "closed. This fetches their installer now and runs it by itself when you "
+				    "close OBS; Windows asks for permission once."));
 		QObject::connect(core_plugin_button, &QPushButton::clicked, [this]() {
 			if (hooks.plugin_update)
 				hooks.plugin_update();
@@ -2930,7 +2937,7 @@ QWidget *HeadWindow::build_system()
 					 !d.isEmpty();
 			wf_save->setEnabled(any && d_ok && lk);
 			wf_d->setStyleSheet(d_ok ? QString() : QString("border-color:%1").arg(BAD));
-			wf_d->setToolTip(d_ok ? "" : "At least 8 characters.");
+			wf_d->setToolTip(wrapped_tip(d_ok ? "" : "At least 8 characters."));
 		};
 		for (QLineEdit *e : {wf_s, wf_p, wf_s2, wf_p2, wf_d})
 			QObject::connect(e, &QLineEdit::textChanged, check);
@@ -2958,7 +2965,8 @@ QWidget *HeadWindow::build_system()
 		mk("Recent events", log_text);
 		mk("Why it moves (or not)", diag_text);
 		auto *copy = button("Copy the report", diag_body);
-		copy->setToolTip("Both, with the head's build and address, ready to paste into a message.");
+		copy->setToolTip(
+			wrapped_tip("Both, with the head's build and address, ready to paste into a message."));
 		dv->addWidget(copy, 0, Qt::AlignLeft);
 		QObject::connect(copy, &QPushButton::clicked, [this, copy]() {
 			QString r =
@@ -3246,7 +3254,8 @@ void HeadWindow::refresh()
 	if (!hl.where.empty() && detail_full.isEmpty())
 		detail_full = qs(hl.where);
 	show_detail();
-	detail->setToolTip(detail_full + (hl.calibration.empty() ? QString() : "\n\n" + qs(hl.calibration)));
+	detail->setToolTip(
+		wrapped_tip(detail_full + (hl.calibration.empty() ? QString() : "\n\n" + qs(hl.calibration))));
 	who->set(hl.who_lvl, qs(hl.who), false);
 
 	// up: the head answered in the last 4 s (one request that failed does not take the window away)
@@ -3255,7 +3264,7 @@ void HeadWindow::refresh()
 		conn->set(s.ust > 0 ? 2 : 3, s.ust > 0 ? "Restarting" : "Not answering");
 	else
 		conn->set(1, QString("Connected  \xc2\xb7  build %1").arg(s.fw));
-	conn->setToolTip(qs(s.error));
+	conn->setToolTip(wrapped_tip(qs(s.error)));
 	stop->setEnabled(true); // sent first, tried again for 5 s while the head does not answer; the window says
 				// whether it got there
 	for (QWidget *w : needs_head)

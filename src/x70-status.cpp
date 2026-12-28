@@ -46,7 +46,8 @@ status make_status(const status_in &in)
 		return st;
 	}
 	if (!in.tracking || in.held_reason == 1) {
-		set(st_blocked, status_level::problem);
+		// (amber: somebody switched it off on purpose, nothing is broken)
+		set(st_blocked, status_level::attention);
 		return st;
 	}
 	if (in.calibrating) {
@@ -245,10 +246,10 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 		snprintf(d, sizeof d, "Tracking is paused. Press Resume in the Face Tracker dock to carry on.");
 		break;
 	case st_blocked:
-		snprintf(h, sizeof h, "Tracking is blocked");
+		snprintf(h, sizeof h, "Tracking off (joystick or head)");
 		snprintf(d, sizeof d,
-			 "The CW/CCW switch on the joystick box, \"Follow the presenter\" in the X70 Head "
-			 "window, or the head's page has tracking switched off. The joystick still works.");
+			 "Switch it back on where it was switched off: the button on the joystick box, or \"Follow the "
+			 "presenter\" in the X70 Head window. The joystick still drives the camera.");
 		break;
 	case st_motors_off:
 		snprintf(h, sizeof h, "The motors are off");

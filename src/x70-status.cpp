@@ -248,8 +248,8 @@ void status_words(const status &st, std::string &headline, std::string &detail, 
 	case st_blocked:
 		snprintf(h, sizeof h, "Tracking off (joystick or head)");
 		snprintf(d, sizeof d,
-			 "Switch it back on where it was switched off: the button on the joystick box, or \"Follow the "
-			 "presenter\" in the X70 Head window. The joystick still drives the camera.");
+			 "Switch it back on with the button on the joystick box, in the X70 Head window or on the "
+			 "head's page. The joystick still drives the camera.");
 		break;
 	case st_motors_off:
 		snprintf(h, sizeof h, "The motors are off");

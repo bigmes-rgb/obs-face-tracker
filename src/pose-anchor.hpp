@@ -17,7 +17,7 @@
 class pose_anchor {
 public:
 	// A pose whose core or face is this far (body heights) from where the last ones had it is somebody else's
-	static constexpr float NEAR = 0.25f;
+	static constexpr float NEAR_BODY = 0.25f;
 	// Neither a body nor the follower's box on it moves this far (body heights) between two pictures
 	static constexpr float JUMP = 0.12f;
 	static constexpr int JUMP_AGREE = 6; // unless this many poses in a row put it there
@@ -59,7 +59,7 @@ public:
 			core = sx + 0.5f * off;
 		}
 		if (!have) {
-			if (std::fabs(core - cx) > NEAR * h)
+			if (std::fabs(core - cx) > NEAR_BODY * h)
 				return false;
 			core_last = core;
 			core0 = core - cx; // the box is where it was started: the body core sits here in it
@@ -86,7 +86,8 @@ public:
 				have_face = true;
 			}
 			const float ny = face - face0 - raw[1];
-			if (have_face && (std::fabs(ny - dy) <= NEAR * h || std::fabs(face - face_last) <= JUMP * h))
+			if (have_face &&
+			    (std::fabs(ny - dy) <= NEAR_BODY * h || std::fabs(face - face_last) <= JUMP * h))
 				dy = ny;
 			face_last = face;
 		}

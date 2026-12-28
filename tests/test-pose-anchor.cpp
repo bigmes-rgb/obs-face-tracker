@@ -1,8 +1,32 @@
 // The follower's box put where the body is (src/pose-anchor.hpp): what it must follow, and what it must not.
 //   g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor && ./test-pose-anchor
-#include "../src/pose-anchor.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
+#include "../src/pt-det.hpp"
+// Windows' own headers define these names, and in the plugin they come before pose-anchor.hpp. (27 Dec 2026: a constant
+// in there was called NEAR, and the plugin did not compile on Windows.)
+#define near
+#define far
+#define NEAR near
+#define FAR far
+#define small char
+#define interface struct
+#define IN
+#define OUT
+#define ERROR 0
+#include "../src/pose-anchor.hpp"
+#undef near
+#undef far
+#undef NEAR
+#undef FAR
+#undef small
+#undef interface
+#undef IN
+#undef OUT
+#undef ERROR
 
 static int failures = 0;
 

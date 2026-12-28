@@ -11,6 +11,7 @@
 #include "plugin-macros.generated.h"
 #include "x70-smooth-shot.hpp"
 #include "x70-feed-match.hpp"
+#include "help-tip.hpp"
 
 #define SHOT_ID "x70_smooth_shot"
 #define MAX_SPEED 0.6f                // of the crop, widths a second
@@ -364,10 +365,9 @@ obs_properties_t *shot_properties(void *)
 	obs_property_t *p =
 		obs_properties_add_float_slider(pp, "room", obs_module_text("Room to move, each side"), 2.0, 12.0, 0.5);
 	obs_property_float_set_suffix(p, " %");
-	obs_property_set_long_description(
-		p,
-		obs_module_text("While the X70 is on air its picture is shown this much closer; the other cameras are "
-				"not touched. Zoom the X70 out a little to get the framing you had."));
+	set_help(p,
+		 obs_module_text("While the X70 is on air its picture is shown this much closer; the other cameras are "
+				 "not touched. Zoom the X70 out a little to get the framing you had."));
 	p = obs_properties_add_int_slider(pp, "delay_ms", obs_module_text("Hold the stream back"), 1500, 2500, 100);
 	obs_property_int_set_suffix(p, " ms");
 	return pp;

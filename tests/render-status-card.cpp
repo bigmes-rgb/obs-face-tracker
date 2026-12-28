@@ -33,7 +33,7 @@ int main(int argc, char **argv)
 		{"offair", x70::st_offair, x70::status_level::attention, 0, 7, -1, 15},
 		{"calibrating", x70::st_calibrating, x70::status_level::attention, 0, -1, 42, 9},
 		{"learning", x70::st_learning, x70::status_level::attention, 0, -1, -1, 0},
-		{"blocked", x70::st_blocked, x70::status_level::problem, 0, -1, -1, 15},
+		{"blocked", x70::st_blocked, x70::status_level::attention, 0, -1, -1, 15},
 		{"off", x70::st_off, x70::status_level::off, 0, -1, -1, 15},
 		// the Calibrate and Record buttons' answers
 		{"cal-refused", x70::st_following, x70::status_level::good, 1, -1, -1, 15,

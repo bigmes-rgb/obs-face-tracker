@@ -5,6 +5,7 @@
 #include <util/platform.h>
 #include <string>
 #include <algorithm>
+#include "tip-text.hpp"
 #include <QMenu>
 #include <QAction>
 #include <QWindow>
@@ -319,9 +320,10 @@ void FTWidget::setLockable(bool l)
 	if (l == lockable)
 		return;
 	lockable = l;
-	setToolTip(l ? QString::fromUtf8(obs_module_text(
-			       "Double-click a person to LOCK on them: the camera follows only that person."))
-		     : QString());
+	setToolTip(
+		wrapped_tip(l ? QString::fromUtf8(obs_module_text(
+					"Double-click a person to LOCK on them: the camera follows only that person."))
+			      : QString()));
 }
 
 void FTWidget::mouseDoubleClickEvent(QMouseEvent *event)

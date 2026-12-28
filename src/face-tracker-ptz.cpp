@@ -821,8 +821,7 @@ static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
 	for (int a = 0; a < 2; a++) {
 		switch (dev->head_state(a)) {
 		case 1:
-			return "Calibrate did not start: tracking is blocked on the head's page or the joystick box. Allow "
-			       "tracking, then press again.";
+			return "Calibrate did not start: tracking is off at the joystick or head. Switch it on, press again.";
 		case 2:
 			return "Calibrate did not start: the joystick is in hand. Let go, wait 2 seconds, press again.";
 		case 4:
@@ -1727,8 +1726,7 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_set_visible(p, show_release);
 		obs_properties_add_group(
 			props, "g_who",
-			person ? obs_module_text(
-					 "1. Who to follow    (green corners = the person followed, grey = everyone else)")
+			person ? obs_module_text("1. Who to follow    (green = followed, grey = everyone else)")
 			       : obs_module_text("1. Who to follow    (blue = faces found, green = the one followed)"),
 			OBS_GROUP_NORMAL, pp);
 	}
@@ -2029,9 +2027,7 @@ static obs_properties_t *ftptz_properties(void *data)
 					      "tools/score_recording.py gives the tracking numbers for a whole service "
 					      "from it."));
 		obs_property_t *pda = obs_properties_add_bool(
-			pp, "debug_always_show",
-			obs_module_text("Also draw them while this camera is on air (they WILL show in the stream and "
-					"recordings)"));
+			pp, "debug_always_show", obs_module_text("Also draw them on air (viewers WILL see them)"));
 		set_help(pda,
 			 obs_module_text("The boxes are drawn into this camera's picture. While it is on air that "
 					 "picture is what goes out, so leave this off for services. The Face Tracker "

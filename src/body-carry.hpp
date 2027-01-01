@@ -19,6 +19,7 @@
 #include <deque>
 #include <vector>
 #include "pt-det.hpp"
+#include "grey-compare.hpp"
 #include "grey-shrink.hpp"
 
 class body_carry {
@@ -366,9 +367,12 @@ private:
 	// inside the picture count, and at least two thirds of it have to be.
 	// Only the first 'count' rows.
 	// part: all of each row (0), or its left (-1) or right (1) half
-	float unlike(const pic_s &p, int x, int y, size_t count, int part = 0) const
+	// best: another place is this unlike: as soon as this one cannot be less, it is not looked at any further (1e9)
+	// (then it does not matter either what is missing of the picture there)
+	float unlike(const pic_s &p, int x, int y, size_t count, float best, int part = 0) const
 	{
 		unsigned sum = 0, n = 0, all = 0;
+		const float enough = 1.001f * best * (float)(count < rows.size() ? rows[count].at : piece.size());
 		for (size_t q = 0; q < count; q++) {
 			row_s r = rows[q];
 			if (part != 0) {
@@ -393,12 +397,9 @@ private:
 				return 1e9f;
 			}
 			const uint8_t *u = piece.data() + r.at, *v = p.px(x + r.x, yy);
-			unsigned s = 0;
-			for (int i = a; i < b; i++) {
-				const int d = (int)u[i] - (int)v[i];
-				s += (unsigned)(d * d);
-			}
-			sum += s;
+			sum += x70::grey_off(u + a, v + a, b - a);
+			if ((float)sum > enough)
+				return 1e9f;
 			n += (unsigned)(b - a);
 		}
 		return n == 0 || 3 * n < 2 * all ? 1e9f : (float)sum / (float)n;
@@ -423,22 +424,12 @@ private:
 				break;
 			}
 			const uint8_t *u = piece.data() + r.at, *v = p.px(x + r.x, py);
-			const int w = p.at.w;
-			int sxx = 0, sxy = 0, syy = 0, sxe = 0, sye = 0;
-			for (int i = a; i < b; i++) {
-				const int gx = (int)v[i + 1] - (int)v[i - 1], gy = (int)v[i + w] - (int)v[i - w];
-				const int e = (int)u[i] - (int)v[i];
-				sxx += gx * gx;
-				sxy += gx * gy;
-				syy += gy * gy;
-				sxe += gx * e;
-				sye += gy * e;
-			}
-			xx += sxx;
-			xy += sxy;
-			yy += syy;
-			xe += sxe;
-			ye += sye;
+			const x70::grey_slopes g = x70::grey_shift(u + a, v + a, p.at.w, b - a);
+			xx += g.xx;
+			xy += g.xy;
+			yy += g.yy;
+			xe += g.xe;
+			ye += g.ye;
 		}
 		dx = dy = 0.0f;
 		const double det = xx * yy - xy * xy;
@@ -453,11 +444,11 @@ private:
 	bool halves_agree(const pic_s &p, int x, int y) const
 	{
 		for (int part = -1; part <= 1; part += 2) {
-			float best = unlike(p, x, y, rows.size(), part);
+			float best = unlike(p, x, y, rows.size(), 1e9f, part);
 			int at = 0;
 			for (int dy = -2; dy <= 2; dy++)
 				for (int dx = -4; dx <= 4; dx++) {
-					const float u = unlike(p, x + dx, y + dy, rows.size(), part);
+					const float u = unlike(p, x + dx, y + dy, rows.size(), best, part);
 					if (u < best) {
 						best = u;
 						at = std::max(std::abs(dx), std::abs(dy));
@@ -475,7 +466,7 @@ private:
 		p.found = missing = false;
 		const int cx = (int)std::lround(ex), cy = (int)std::lround(ey);
 		int bx = cx, by = cy;
-		float best = unlike(p, bx, by, rows.size());
+		float best = unlike(p, bx, by, rows.size(), 1e9f);
 		const auto downhill = [&](int steps, bool outside) {
 			for (int i = 0; i < steps && best < 1e8f; i++) {
 				const int ox = bx, oy = by;
@@ -483,8 +474,9 @@ private:
 					for (int x = ox - 1; x <= ox + 1; x++) {
 						if (outside && std::abs(x - cx) <= REACH && std::abs(y - cy) <= REACH_Y)
 							continue;
-						const float u = (x == ox && y == oy) ? best
-										     : unlike(p, x, y, rows.size());
+						const float u = (x == ox && y == oy)
+									? best
+									: unlike(p, x, y, rows.size(), best);
 						if (u < best) {
 							best = u;
 							bx = x;
@@ -500,7 +492,7 @@ private:
 		if (!(best < FITS)) {
 			for (int y = cy - REACH_Y; y <= cy + REACH_Y; y++)
 				for (int x = cx - REACH; x <= cx + REACH; x++) {
-					const float u = unlike(p, x, y, rows.size());
+					const float u = unlike(p, x, y, rows.size(), best);
 					if (u < best) {
 						best = u;
 						bx = x;
@@ -523,7 +515,7 @@ private:
 			best = 1e9f;
 			for (int y = hy - 2; y <= hy + 2; y++)
 				for (int x = hx - 2; x <= hx + 2; x++) {
-					const float u = unlike(p, x, y, n_head);
+					const float u = unlike(p, x, y, n_head, best);
 					if (u < best) {
 						best = u;
 						ax = x;

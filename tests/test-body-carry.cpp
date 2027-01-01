@@ -288,6 +288,32 @@ static parts by_parts(const std::function<scene(double)> &at, double seconds, in
 	return r;
 }
 
+// The quick way of comparing rows against one pixel after the other: whole numbers, so the very same.
+static void the_same_sums()
+{
+	printf("Rows compared eight pixels at a time and one by one:\n");
+	unsigned seed = 1;
+	std::vector<uint8_t> u(200), v(3 * 200);
+	int other = 0;
+	for (int i = 0; i < 20000; i++) {
+		const int kind = i % 4; // noise; nearly alike; all the way apart; an edge
+		const auto next = [&]() { return (seed = seed * 1103515245u + 12345u) >> 16; };
+		for (auto &p : v)
+			p = (uint8_t)(kind == 2 ? 255 * (next() & 1) : next());
+		for (size_t k = 0; k < u.size(); k++)
+			u[k] = (uint8_t)(kind == 1   ? (v[200 + k] + next() % 3) & 255
+					 : kind == 2 ? 255 * (next() & 1)
+					 : kind == 3 ? 255 * (k > 90)
+						     : next());
+		const int from = 1 + (int)(next() % 40), n = (int)(next() % 150);
+		const uint8_t *a = u.data() + from, *b = v.data() + 200 + from;
+		other += x70::grey_off(a, b, n) != x70::grey_off(a, b, n, false);
+		const x70::grey_slopes q = x70::grey_shift(a, b, 200, n), w = x70::grey_shift(a, b, 200, n, false);
+		other += q.xx != w.xx || q.xy != w.xy || q.yy != w.yy || q.xe != w.xe || q.ye != w.ye;
+	}
+	check(other == 0, "the same sums, 20,000 rows of every length");
+}
+
 int main()
 {
 	const auto stands = [](int i) {
@@ -307,6 +333,7 @@ int main()
 	double ms = 0.0;
 	result r;
 
+	the_same_sums();
 	printf("They stand and sway:\n");
 	r = run(stands, 120, nullptr, &ms);
 	check(r.rms < 0.35f && r.lost == 0, "the place is that of the newest picture");

@@ -53,6 +53,10 @@ public:
 	// change; over a fade it goes with the fade. Good for frames at least KNOWN_S old.
 	float weight(double t) const;
 	bool on_air() const { return on; }
+	// The newest program picture: 1 it is the X70's, 0 another camera's. Decided on that very picture, for a crop that
+	// goes out with it: it changes only at a cut (the program jumps against its own picture before), by likeness to the
+	// X70's newest pictures, or when the slower judgement above holds otherwise; then it eases.
+	float live() const { return live_w; }
 	float score() const { return last_score; } // how alike the newest judged frame was
 
 	static constexpr double JUDGE_S = 0.35; // a program frame is judged this long after it came in
@@ -84,6 +88,11 @@ private:
 	std::deque<std::pair<double, float>> scores; // the last second's
 	double off = 0.0;
 	bool off_known = false;
+	float live_w = 0.0f;
+	bool live_on = false;
+	feed_patches live_p, live_q;
+	bool live_have = false;
+	double live_t = -1e18;
 	double sum[LAGS] = {}, sum_w = 0.0;
 	feed_thumb tmp;
 	feed_patches now_p, own_p;

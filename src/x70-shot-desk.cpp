@@ -15,13 +15,34 @@ void shot_desk::settings_for(double hold)
 	if (h == held)
 		return;
 	held = h;
-	pan = shot_planner(shot_settings::for_hold(h ? 2.0f : 0.0f));
+	pan = shot_planner(h ? shot_settings::for_hold(2.0f) : led ? shot_settings::live_led() : shot_settings::live());
 	tilt = shot_planner(shot_settings::tilt_for_hold(h ? 2.0f : 0.0f));
+}
+
+void shot_desk::leads(bool on)
+{
+	if (on == led)
+		return;
+	led = on;
+	if (!held)
+		pan = shot_planner(led ? shot_settings::live_led() : shot_settings::live());
+}
+
+bool shot_desk::planned(double now, double t, float &pan_deg, float &vpan) const
+{
+	double p = 0.0, v = 0.0;
+	if (held || !led || now - asked > 1.0 || !pan.planned(t, p, v) || !std::isfinite(p) || !std::isfinite(v))
+		return false;
+	pan_deg = (float)p;
+	vpan = (float)v;
+	return true;
 }
 
 void shot_desk::reset()
 {
+	const bool l = led;
 	*this = shot_desk();
+	leads(l);
 }
 
 void shot_desk::lens(double t, float p, float tl)

@@ -60,6 +60,11 @@ struct x70v2_state
 	bool source_on_air = true;
 	bool filter_on =
 		true; // the filter is switched on in OBS (from the plugin, through the core's ext("filter-enabled"))
+	// The motor follows the planned picture of the smooth shot and not the person (through the core's
+	// ext("shot-leads"); off unless switched on). Only while a live crop is being asked for, he is seen and the
+	// head's reports come in: in every other case the framing law turns the head as always.
+	bool shot_leads = false;
+	bool lead_moving = false, leading = false; // ... the head is being turned after the picture
 	std::thread solver;
 	std::atomic<bool> solving{false}, solved{false};
 	bool solving_auto = false;
@@ -244,6 +249,13 @@ private:
 	float blind_k = 1.0f;
 	static constexpr double BLIND_AFTER_S = 0.3;
 	static constexpr float BLIND_EASE_S = 0.3f;
+	// The motor following the picture (shot_leads): it aims at where the picture is planned to look this much later
+	// (about what the head takes to answer), at the picture's own speed plus LEAD_PULL of what it is behind a second;
+	// it sets off for LEAD_START_W of the width or a picture faster than LEAD_START_V widths / s, and rests again
+	// within LEAD_REST_W and LEAD_REST_V.
+	static constexpr double LEAD_AHEAD_S = 0.1;
+	static constexpr float LEAD_PULL = 2.5f, LEAD_START_W = 0.015f, LEAD_START_V = 0.03f, LEAD_REST_W = 0.004f,
+			       LEAD_REST_V = 0.01f;
 	// taking up the gears' play after a turn-round (tick_drive): the speed the motor crosses it at, as a share of the
 	// picture's width a second (at least so many degrees a second, and fast enough to cross it in PLAY_MAX_S); only
 	// a play worth it, until this little is left

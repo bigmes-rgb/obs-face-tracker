@@ -134,6 +134,11 @@ public:
 			v2.filter_on = in == "1";
 			return true;
 		}
+		// the motor follows the smooth shot's planned picture ("1") or the person, as always ("0")
+		if (what && strcmp(what, "shot-leads") == 0) {
+			v2.shot_leads = in == "1";
+			return true;
+		}
 		// someone says an axis turns the right way ("0" pan, "1" tilt; "0 quiet" from stored settings)
 		if (what && strcmp(what, "direction-fine") == 0) {
 			v2.direction_fine(atoi(in.c_str()), in.find("quiet") == std::string::npos);

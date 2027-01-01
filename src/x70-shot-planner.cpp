@@ -50,6 +50,13 @@ shot_settings shot_settings::live()
 	return s;
 }
 
+shot_settings shot_settings::live_led()
+{
+	shot_settings s = live();
+	s.led = 1.0f;
+	return s;
+}
+
 // Not held back: the live settings. Held back 2 s: the released ones. (In between, the live ones under 0.65 s; short
 // holds are no longer measured or checked.)
 shot_settings shot_settings::for_hold(float seconds)
@@ -529,6 +536,7 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 			const double tau = 0.3 + 0.5 * follows;
 			const double vh0 = follows * v_raw;
 			double walked = 0.0, dt_before = 0.0;
+			int led_from = -1; // the first step beyond the head's reports
 			for (int k = 0; k < n; k++) {
 				const double dt = t0 + k * h - t_c;
 				if (qk[k] || dt <= 0.0 || dt > set.cam_guess)
@@ -540,6 +548,12 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				q[k] = (at_end + (v_c - vh0 * w) * tau * (1.0 - std::exp(-dt / tau)) - org) / w +
 				       walked;
 				qg[k] = true;
+				// (the motor follows the picture: it goes where the plan before this one went from here)
+				if (set.led > 0.0f && !free && first == plan_first + 1 && k + 1 < plan_n) {
+					if (led_from < 0)
+						led_from = k;
+					q[k] = (at_end - org + plan[k + 1] - plan[led_from + 1]) / w;
+				}
 			}
 		}
 	}
@@ -673,7 +687,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				double vt = a > 0.0 ? (vs[k] > 0 ? a : -a) * share_k : 0.0;
 				if (going > 0.0) { // a walk: at least the motor's own speed his way, up to his own
 					const double sg = vw[k] > 0 ? 1.0 : -1.0;
-					const double with_cam = std::max(0.0, std::min(std::fabs(vw[k]), sg * cam_v));
+					const double with_cam =
+						set.led > 0.0f ? std::fabs(vw[k])
+							       : std::max(0.0, std::min(std::fabs(vw[k]), sg * cam_v));
 					if (with_cam > std::fabs(vt))
 						vt += going * (sg * with_cam - vt);
 				}
@@ -769,6 +785,34 @@ void shot_planner::step(double w)
 	pts[2] = pts[3];
 	pts[3] = plan[0];
 	next++;
+}
+
+bool shot_planner::planned(double t, double &deg, double &speed) const
+{
+	if (!started)
+		return false;
+	const double STEP = step_s();
+	const int64_t k = (int64_t)std::floor(t / STEP);
+	const double u = t / STEP - (double)k;
+	double p[4]; // the steps k - 1 .. k + 2: fixed ones, and the plan beyond them
+	for (int i = 0; i < 4; i++) {
+		const int64_t j = k - 1 + i;
+		if (j < next) {
+			if (j < next - 4)
+				return false;
+			p[i] = pts[j - (next - 4)];
+		} else {
+			if (plan_n <= 0 || j < plan_first)
+				return false;
+			p[i] = plan[std::min<int64_t>(j - plan_first, plan_n - 1)];
+		}
+	}
+	const double u2 = u * u, u3 = u2 * u, o = 1.0 - u;
+	deg = (o * o * o * p[0] + (3 * u3 - 6 * u2 + 4) * p[1] + (-3 * u3 + 3 * u2 + 3 * u + 1) * p[2] + u3 * p[3]) /
+	      6.0;
+	speed = (-3 * o * o * p[0] + (9 * u2 - 12 * u) * p[1] + (-9 * u2 + 6 * u + 3) * p[2] + 3 * u2 * p[3]) /
+		(6.0 * STEP);
+	return true;
 }
 
 float shot_planner::at(double t, float width_deg)

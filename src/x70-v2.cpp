@@ -1025,6 +1025,32 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	lag_meter.update(now, x70::head_lag_meter::v_low(geom.width_deg()));
 	in.head_lag = lag_meter.extra();
 	out.law = law.step(in, second);
+	// The motor follows the picture (shot_leads): the smooth shot plans where the outgoing picture looks, with him and
+	// softly, and the head is turned to where that picture will look, so that the crop stays near the middle of its
+	// room instead of waiting at its end for a motor that sets off a second after him. Pan only. Whenever there is
+	// nothing to follow (nobody asks for the crop, he is not seen, the head is held, its reports are missing: a
+	// place that is only carried forward must not be chased), the law's own speed is sent as always.
+	shot.leads(shot_leads);
+	{
+		float plan_p = 0.0f, plan_v = 0.0f;
+		const bool was = leading;
+		leading = shot_leads && seen && !held && !paused && !pan_hold && !in.cam_unknown &&
+			  shot.planned(now, now + LEAD_AHEAD_S, plan_p, plan_v);
+		if (leading) {
+			const float W = geom.width_deg(), gap = plan_p - in.cam_pan;
+			// it sets off for 1.5 % of the width or a picture faster than 3 % a second, and rests within 0.4 %
+			if (!lead_moving && (std::fabs(gap) > LEAD_START_W * W || std::fabs(plan_v) > LEAD_START_V * W))
+				lead_moving = true;
+			else if (lead_moving && std::fabs(gap) < LEAD_REST_W * W && std::fabs(plan_v) < LEAD_REST_V * W)
+				lead_moving = false;
+			const float top = law.set.v_max * W;
+			out.law.vpan = lead_moving ? std::max(-top, std::min(top, plan_v + LEAD_PULL * gap)) : 0.0f;
+		} else {
+			lead_moving = false;
+			if (was && shot_leads)
+				law.reset(); // (the law has not been turning the head: it starts afresh)
+		}
+	}
 	// No report from the head for a while (a Wi-Fi spell): where the camera points is not known, so pictures taken
 	// since are not placed on the stage (stage_estimator::update) and the law steers on his estimate moved forward.
 	// Once nothing has been placed for BLIND_AFTER_S, the camera eases to a hold (over BLIND_EASE_S), and holds until

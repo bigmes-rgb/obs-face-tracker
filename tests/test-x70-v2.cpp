@@ -1124,10 +1124,11 @@ static int turn_round_test(const std::string &dir)
 // late: how long after the X70's own feed the picture goes out. Nothing is held back: the program shows a moment a
 // little BEFORE the own feed does (0.055 s in the church). 2.0: an older plugin whose filter still holds the stream
 // back, with this tracking core ("Update tracking").
-static int smooth_shot_test(const std::string &dir, double late)
+static int smooth_shot_test(const std::string &dir, double late, bool led = false)
 {
 	const bool live = late < 0.6;
-	printf("== the smooth shot, the picture going out %+.3f s after the own feed's, against the camera's own\n", late);
+	printf("== the smooth shot%s, the picture going out %+.3f s after the own feed's, against the camera's own\n",
+	       led ? " with the motor following the picture" : "", late);
 	const float hfov = 13.0f, room = 0.08f, out_w = hfov / (1.0f + 2.0f * room);
 	one_person_rig r(dir, hfov);
 	r.tilt_k_true = 1.0f;
@@ -1136,6 +1137,7 @@ static int smooth_shot_test(const std::string &dir, double late)
 		set.feel = "lively";
 		r.v2.apply(set, (uint32_t)W, (uint32_t)H);
 	}
+	r.v2.shot_leads = led;
 	const auto ease = [](double t, double a, double b) {
 		const double x = std::min(1.0, std::max(0.0, (t - a) / (b - a)));
 		return (float)(x * x * x * (10 - 15 * x + 6 * x * x));
@@ -1375,6 +1377,8 @@ int main(int argc, char **argv)
 		return turn_round_test(dir);
 	if (argc > 2 && strcmp(argv[2], "smooth-shot") == 0)
 		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055);
+	if (argc > 2 && strcmp(argv[2], "smooth-shot-led") == 0)
+		return smooth_shot_test(dir, -0.055, true);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

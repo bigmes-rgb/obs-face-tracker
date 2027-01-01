@@ -128,6 +128,10 @@ struct shot_settings
 	// Never behind the camera (for no hold): the price, per width squared and second, of the picture looking to the
 	// far side of the camera's middle from him, where the crop shows him further off than no crop would. 0: not used.
 	float not_behind = 0.0f;
+	// The motor follows the picture (for no hold; see x70v2_state::shot_leads): where the plan looks beyond the head's
+	// newest report, the head is taken to go where the plan before this one went, and in a walk the picture takes
+	// his whole speed whatever the motor does ('walk' of it). 0: the motor does its own thing.
+	float led = 0.0f;
 	static shot_settings pan() { return shot_settings(); }
 	// The stream NOT held back: the picture goes out as it comes in, and the news of him is older than the frame asked
 	// for (about 0.12 s today). The plan is then made on a guess of where he goes from his newest reading, and the
@@ -136,6 +140,8 @@ struct shot_settings
 	// service with the checks of tests/test-x70-shot.cpp ("live") as conditions, judged on five others and on two
 	// real logs: docs/SHOT-PLANNER.md.
 	static shot_settings live();
+	// ... with the motor following the picture (led): see docs/SHOT-PLANNER.md
+	static shot_settings live_led();
 	static shot_settings live_tilt();
 	// The settings for a programme picture held back this long, s: 0 gives live() and live_tilt(), 2 the released
 	// pan() and tilt(). (Anything under 0.65 gives the live ones; short holds are no longer measured or checked.)
@@ -175,6 +181,10 @@ public:
 	bool seen() const { return last_seen; }
 	long plans() const { return n_plans; }
 	double known_ahead() const { return hn ? hb[hn - 1].t - last_t : 0.0; }
+	// Where the picture is planned to look at time t, at or after the frame last asked for (degrees on the stage), and
+	// its speed there: from the steps already fixed and, beyond them, the plan as it stands now (what comes to be
+	// known will change it). For a motor that is to follow the picture. false: nothing is planned for that time.
+	bool planned(double t, double &deg, double &speed) const;
 
 private:
 	static constexpr int NH = 256; // his readings kept

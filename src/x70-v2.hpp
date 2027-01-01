@@ -45,7 +45,7 @@ struct x70v2_state
 	// where the middle of his face belongs in the camera's picture (shares, from the top left), as the law uses it: for
 	// the preview; below 0: not known yet
 	float belongs_x = -1.0f, belongs_y = -1.0f;
-	x70::shot_desk shot; // where the pictures that go out a second later should look (the smooth shot)
+	x70::shot_desk shot; // where the picture that goes out now should look (the smooth shot)
 	x70::camera_geometry geom;
 	x70::camera_calibrator cal;     // the button's scripted calibration
 	x70::camera_calibrator autocal; // automatic calibration from ordinary movement
@@ -97,7 +97,8 @@ struct x70v2_state
 	// head to the older law. save_calibration: a new calibration is in set.* to be stored.
 	bool tick(double now, float second, ptz_backend *dev, presenter_tracker &pt, bool head_cut, bool following,
 		  bool paused, const x70v2_extra &extra, bool &save_calibration);
-	// The smooth shot asks for the picture that came in at t (x70-shot-desk.hpp); weight: how much of the answer it uses
+	// The smooth shot asks for the picture that shows what the own feed shows at t (x70-shot-desk.hpp; t can be a moment
+	// ahead of now: the switcher's picture is often sooner here than the own feed's); weight: how much of the answer it uses
 	// (0 while another camera is on air), for the session log.
 	bool shot_ask(double t, float margin, float weight, float &x, float &y);
 	// For the presenter tracker: how far the picture content moved because the camera turned between two arrival times.

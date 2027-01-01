@@ -485,54 +485,32 @@ Three bugs found by these tests were fixed. Before the fixes, a window with no t
 - **A re-identification network** (OSNet class). It needs a trained model converted to ncnn, and the public weights come from research datasets with non-commercial licences. The size gate and the manual lock cover the main risk for now.
 - **Live tuning.** That needs your recordings.
 
-## The smooth shot: the stream two seconds late, the picture placed by somebody who knows them
+## The smooth shot: a live crop that goes with them at once, and a motor that follows underneath
 
-A motor can only answer. When he leans, steps or stops, the camera learns of it with his picture, and whatever it then does comes after him: small moves are the worst, because by the time the head has turned he is done. No tuning of the head removes that (all feels were measured on five services; each is a trade between being late and moving too much).
+A motor can only answer. When he leans, steps or stops, the camera learns of it with his picture, and whatever the head then does comes after him: on New Year's Eve 2026 (Lively, 80 minutes of speaking) 0.9 s after him. The owner's words: "It's much smoother. Delay in moving after he moves." A motor with gears and a camera on it cannot set off softly and at once. A crop in the picture can: it has no weight and no gears.
 
-The smooth shot takes the waiting out. The picture that goes to the stream is held back two seconds, sound with it. When a picture goes out, the plugin has already seen where he goes in the next two, and a small crop puts the picture where a camera operator who knew that would have put it. The head keeps following as before, roughly; the crop does the fine part. This way of working is published and was tried on real events: Disney Research, [Hybrid Robotic/Virtual Pan-Tilt-Zoom Cameras for Autonomous Event Recording](https://la.disneyresearch.com/wp-content/uploads/Hybrid-Robotic-Virtual-Pan-Tilt-Zoom-Cameras-for-Autonomous-Event-Recording-Paper.pdf). (There is a US patent on a method of this kind, US 10165157 B2, in force until 2035 according to Google Patents. This is a private church's use; anyone who wants to sell it should have that looked at.)
+So two things move. The crop goes with him as soon as his place is known, softly, within a small room (8 % of the width on each side). The motor follows underneath as before and carries the long way; the crop knows from the head's own reports how the camera turns and takes that out, so what goes out is one movement. This way of working is published and was tried on real events (Disney Research, [Hybrid Robotic/Virtual Pan-Tilt-Zoom Cameras for Autonomous Event Recording](https://la.disneyresearch.com/wp-content/uploads/Hybrid-Robotic-Virtual-Pan-Tilt-Zoom-Cameras-for-Autonomous-Event-Recording-Paper.pdf). There is a US patent on a method of this kind, US 10165157 B2, in force until 2035 according to Google Patents. This is a private church's use; anyone who wants to sell it should have that looked at.)
 
-**Switching it on.** In the Face Tracker dock, "Smooth shot: off", Switch on, before going live, in the scene that is streamed. The plugin finds the picture that is streamed by itself (the one live input to be seen in the scene that is not the X70's own feed; it asks when there are more). It stays on for the next time. Pressed during a stream it asks first: the stream stands still for two seconds, once. Switched off during a stream only the crop goes, softly; the delay goes when the stream has ended.
+**Nothing is delayed.** The first version (builds 229 to 236) held the stream back two seconds to know where he goes next. It was soft and exact, and the owner did not want it: the operator cuts the cameras on a switcher in front of OBS, and a picture two seconds late is confusing there. Now every picture goes out as it came in, in the same moment, and the sound is not touched. What can be had without waiting comes from fresher news of him (`docs/FORESIGHT.md`) and from better judgement (`docs/SHOT-PLANNER.md`).
 
-**What it costs.** The stream, the recording and what is monitored from OBS run two seconds late. The X70's picture is shown 16 % closer (8 % room on each side; the filter's slider goes from 2 to 12), so the X70 is zoomed out a little to get the framing back, and the picture is resampled: 1655 of its 1920 columns are on air, still more than the 1280 the public stream shows. About 370 to 500 MB of memory for 1080p60, by the capture format. It needs the X70's own feed in OBS besides the switcher's program, as at the church, or the X70 streamed directly.
+**Switching it on.** In the Face Tracker dock, "Smooth shot: off", Switch on, in the scene that is streamed; before or during a stream. The plugin finds the picture that is streamed by itself (the one live input to be seen in the scene that is not the X70's own feed; it asks when there are more). It stays on for the next time. Switched off, the crop eases out.
+
+**What it costs.** The X70's picture is shown 16 % closer (8 % room on each side; the filter's slider goes from 2 to 12), so the X70 is zoomed out a little to get the framing back, and the picture is resampled: 1655 of its 1920 columns are on air, still more than the 1280 the public stream shows. No pictures are kept, so no memory to speak of. It needs the X70's own feed in OBS besides the switcher's program, as at the church, or the X70 streamed directly.
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Is the X70 on air? | `src/x70-feed-match.*` | The switcher does not say which camera is on air. Every program picture is compared with the X70's own feed, patch by patch (a title laid over a part changes nothing). On the service of 27 Dec: 0.98 and more while the X70 was on air, under 0.14 on another camera, and five cuts of five were seen as cuts, from one picture to the next. The comparison also measures how much later the program comes in than the own feed. The crop is there on exactly the X70's pictures; the other cameras are not touched. |
-| Delay, sound, crop | `src/x70-smooth-shot.*` (OBS filter "X70 Smooth Shot") | Holds the frames, one out for each one in. Adds the delay to the sync offset of every live sound input; an offset set by hand stays and comes back. One log line a minute. |
+| Is the X70 on air? | `src/x70-feed-match.*` | The switcher does not say which camera is on air. Every program picture is compared with the X70's own feed, patch by patch (a title laid over a part changes nothing), and the crop is there on exactly the X70's pictures; the other cameras are not touched. The comparison also measures how much later or sooner the program comes in than the own feed. |
+| Crop | `src/x70-smooth-shot.*` (OBS filter "X70 Smooth Shot") | Passes every picture straight on and crops that very picture. One log line a minute. |
 | Where he was, where the lens pointed | `src/x70-shot-desk.*` (tracking core) | Puts his places on the stage once the head's reports cover them. Pictures from a spell without reports keep the crop as it was; then it goes back to the plan in 1.5 s, softly. |
-| Where to look | `src/x70-shot-planner.*` (tracking core) | Plans the picture's path over the two seconds that are known. |
+| Where to look | `src/x70-shot-planner.*` (tracking core) | Plans the picture's path: soft, near him, not with every sway. |
 
-**What it should bring.** Two measures; neither is the real head with the smooth shot on, which has not run yet.
+**Which moment a picture shows.** At the church the switcher's program (a capture card) shows a moment 50 to 71 ms before the picture of the X70's own feed that arrives with it, because the own feed is slower to come in. So the place measured on the own feed is older than the picture it is for; the comparison measures by how much, the planner bridges it with his speed, and the lens's direction at that moment is covered by the head's reports.
 
-| | Off the middle, average | More than 12 % off | Travel he did not ask for | Hard pushes | At rest more than 8 % off | Moves while he stands |
-| --- | --- | --- | --- | --- | --- | --- |
-| *Four services kept aside (28 Nov, 6, 13, 20 Dec), simulated head* | | | | | | |
-| Camera alone, Normal | 5.4 % | 9.5 % of the time | 69 % of a width a minute | 10.4 a minute | 9.5 % of the time | 11 % of the time |
-| Camera alone, Lively | 5.4 % | 9.8 % | 51 % | 3.1 | 0.1 % | 24 % |
-| Lively and the smooth shot | 3.4 % | 2.4 % | 18 % | 0.1 | 0.2 % | 15 % |
-| *Sermon of 27 Dec, the real head's own reports (on Normal)* | | | | | | |
-| As it was | 5.5 % | 10.9 % | 74 % | 13.5 | 12 % | 9 % |
-| With the crop laid over it | 4.3 % | 6.3 % | 38 % | 0.5 | 1.8 % | 13 % |
+@@RESULTS@@
 
-The last column counts any movement, also one nobody sees. While he stands, on the four services, the picture moves faster than 1 % of its width a second for 11.7 % of the time (camera alone: 10.9 on Normal, 22.0 on Lively), faster than 2.5 % for 5.1 % (9.9 and 13.3), faster than 5 % for 2.4 % (8.0 and 8.0). What is left is mostly the slow way back to the middle.
+**From the two-second version.** The first start takes what it had added to the sound inputs' sync offsets out again, once, and only that: an offset set by hand stays. A tracking core of this kind that meets an older plugin (the dock's live update brings only the core) sees from the times it is asked for that the picture is still held back, and plans with the old settings.
 
-**Why two seconds.** Whether a step out stays or comes back is mostly known after one and a half. With the same settings and the same room, a lean of 7 % and back moves the picture 88 % as far as the camera's own with one second known, 52 % with two, and 43 % with the settings searched for two; there are fewer moves out and back (2.4 a minute, before 2.8). He is no nearer to the middle for it on average.
-
-The planner's settings were searched on the sermon of 27 Dec (three framings) and on made-up movement, with every check of both tests as a condition; the mean of the eight best was taken, not the best one, and judged on the four services the search had not seen. More room helps further (searched for one second: 10 % room 2.9 % off on average, 12 % 2.7 %) and costs that much more of the picture.
-
-The tracking core part is updated while OBS runs, like the rest of the tracking. The filter, the dock's switch and the comparison come with the installer.
-
-**Sound and picture together (audit, 28 Dec 2026).** Three things the first release had wrong, none of which its test saw, because the test's camera stamped its frames with the computer's clock and a sound offset had been set by hand:
-
-- A capture card under DirectShow (the church's Cam Link, which also carries the sound) stamps frames and sound with a clock of its own, and OBS then times that source's sound by its pictures' stamps. A frame held for two seconds and passed on with its old stamp made OBS delay the sound by itself, on top of the offset set here: the sound came two seconds after the picture, or crackled, because two seconds is exactly where OBS decides whether stamps have jumped. A held frame now goes on with its stamp moved by as long as it was held, so OBS sees a camera that is on time and every source's sound is delayed in one way, by its offset.
-- From an offset of exactly 0, OBS does not move sound that is running; it stayed two seconds ahead until OBS was started again. The offset now goes in two steps (a billionth of a second, then the rest a fifth of a second later).
-- The picture is held one frame less than the sound's offset. By how frames fall on OBS's own pictures the hold wanders by a frame; so the sound comes with the picture or up to two frames after it, and never before it.
-
-A gap in the camera's frames shorter than the delay (a USB hiccup, OBS held up) now shows as a still of the gap's length, and again two seconds later; before, half a second without frames emptied the delay and the picture stood for 2.6 s.
-
-**Before going back to an older version of the plugin, switch the smooth shot off.** An older version does not know the filter: the picture would be on time, and the sound two seconds late.
-
-Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement, 53 checks; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: delay, no frame lost or doubled, crop on exactly the X70's pictures, sound in step and without breaks, the switch). The last one needs OBS's library and a display, so it is run by hand, not in CI, and in four ways (see its first lines): the computer's clock or a capture card's own stamps, an offset set by hand or none, sound handed over late and unevenly.
+Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release; and once more as the held-back filter asks), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: no delay, no frame lost or doubled, crop on exactly the X70's pictures, sound untouched, the old version's offsets taken out, the switch). The last one needs OBS's library and a display, so it is run by hand, not in CI, and in four ways (see its first lines).
 
 The session log's last four columns are its own: `shot_t` (when the lens saw the picture that goes out now), `shot_x`, `shot_y` (where it looks, off the camera's middle, shares of the outgoing picture), `shot_w` (1 the X70 is on air).
 
@@ -544,7 +522,7 @@ This was measured on the public stream of 27 Dec 2026, picture by picture (22 mi
 
 What the video also says about the head itself: while it stands, the picture stands (within a third of a pixel, 99 % of the time). After a stop the picture passes its resting place by 0.6 of a pixel in the median stop and by 3 in the worst tenth (of 1920). So a stop does not shake.
 
-The dock says it now while it happens: "OBS is late with 9 % of its pictures: moves stutter" (from 2 % over 20 s, gone again under 0.7 %; `src/x70-late-pictures.hpp`). If NDI's outputs are on, the line has a button, "NDI off...": it opens DistroAV's own window with both outputs unticked, to be confirmed there with OK (`ui/x70-ndi-off.hpp`). The same is offered when the smooth shot is switched on: with it, a picture OBS is late with is missed twice, on the way in and on the way out. What is left after that is not known before the next service; the minute's numbers in OBS's log say it (`obs_lagged`).
+The dock says it now while it happens: "OBS is late with 9 % of its pictures: moves stutter" (from 2 % over 20 s, gone again under 0.7 %; `src/x70-late-pictures.hpp`). If NDI's outputs are on, the line has a button, "NDI off...": it opens DistroAV's own window with both outputs unticked, to be confirmed there with OK (`ui/x70-ndi-off.hpp`). The minute's numbers in OBS's log say what is left (`obs_lagged`): on New Year's Eve 2026, with NDI's outputs off, 7 pictures of 554,255 in two and a half hours on air.
 
 ## Settings: what you choose, and what it works out
 

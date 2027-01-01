@@ -963,9 +963,11 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	signal_handler_add_array(sh, ftptz_signals);
 	signal_handler_connect(sh, "enable", x70_enable_changed, s);
 	obs_frontend_add_event_callback(x70_frontend_event, s);
-	x70shot::tracker(s, [](void *who, double t, float margin, float weight, float &x, float &y) {
+	x70shot::tracker(s, [](void *who, double t, float margin, float weight, const x70shot::spot_s *spot, float &x,
+			       float &y) {
 		auto *f = (struct face_tracker_ptz *)who;
-		return f->v2 && f->v2->shot(t, margin, weight, x, y);
+		const double at[3] = {spot ? spot->from : 0.0, spot ? spot->dx : 0.0, spot ? spot->dy : 0.0};
+		return f->v2 && f->v2->shot(t, margin, weight, x, y, spot ? at : nullptr);
 	});
 	x70shot::newer_pictures(s, [](void *who, x70shot::picture_s *p) {
 		face_tracker_manager *m = ((struct face_tracker_ptz *)who)->ftm;
@@ -973,7 +975,11 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 			return false;
 		if (p->grey.empty())
 			return m->wants_programme(p->t, p->at);
-		m->see_programme(std::move(p->grey), p->at, p->t, p->since);
+		if (p->at_once)
+			p->found = m->find_in_programme(std::move(p->grey), p->at, p->t, p->since, p->spot.from,
+							p->spot.dx, p->spot.dy);
+		else
+			m->see_programme(std::move(p->grey), p->at, p->t, p->since);
 		return true;
 	});
 

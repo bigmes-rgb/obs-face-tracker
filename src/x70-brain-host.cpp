@@ -572,11 +572,13 @@ bool v2_handle::calibration_answer(int &n, bool &ok, std::string &why) const
 	return true;
 }
 
-bool v2_handle::shot(double t, float margin, float weight, float &x, float &y)
+bool v2_handle::shot(double t, float margin, float weight, float &x, float &y, const double *spot)
 {
 	std::lock_guard<std::mutex> lk(h.mtx);
-	char in[96];
-	snprintf(in, sizeof in, "%.6f %.4f %.3f", t, margin, weight);
+	char in[160];
+	const int n = snprintf(in, sizeof in, "%.6f %.4f %.3f", t, margin, weight);
+	if (spot)
+		snprintf(in + n, sizeof in - (size_t)n, " %.6f %.3f %.3f", spot[0], spot[1], spot[2]);
 	std::string out;
 	x = y = 0.0f;
 	return h.inst->ext("shot", in, out) && sscanf(out.c_str(), "%f %f", &x, &y) == 2;

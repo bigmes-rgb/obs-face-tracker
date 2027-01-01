@@ -94,6 +94,7 @@ struct smooth_shot
 	std::atomic<float> room{0.08f}; // each side, share of the outgoing width
 	std::atomic<bool> crop{true};
 	std::atomic<bool> program_places{true}; // the tracker may have the program's pictures (x70-smooth-shot.hpp)
+	std::atomic<bool> at_once{true};        // ... and look for the presenter in them on the spot
 	// how much later the program shows a moment than the X70's own feed, s (may be negative): as it was measured last,
 	// kept for the next start, because it takes a while on air to be measured again
 	std::atomic<float> off{0.0f};
@@ -109,23 +110,28 @@ struct smooth_shot
 	// for the dock, and once a minute for the log
 	std::atomic<bool> s_on_air{false}, s_steering{false};
 	double minute_t = -1.0;
-	int m_frames = 0, m_air = 0, m_steer = 0, m_cuts = 0, m_handed = 0;
+	int m_frames = 0, m_air = 0, m_steer = 0, m_cuts = 0, m_handed = 0, m_found = 0;
 	x70::places_gate gate; // whether the tracker gets the program's pictures on this computer
+	// ... and whether the presenter is looked for in them at once
+	x70::places_gate spot_gate{"the presenter is looked for in the very picture that goes out",
+				   "the presenter is not looked for in the very picture that goes out"};
+	x70shot::spot_s spot = {}; // there they are in the picture shown now
+	bool spotted = false;
 	x70::late_pictures late;
 	// what it takes here, for the log: this filter's work for a picture; making one small for the tracker
 	struct took_s
 	{
 		float sum = 0.0f, most = 0.0f;
 		int n = 0;
-		void add(uint64_t since_ns)
+		void add(uint64_t ns)
 		{
-			const float ms = (float)(os_gettime_ns() - since_ns) * 1e-6f;
+			const float ms = (float)ns * 1e-6f;
 			sum += ms;
 			most = std::max(most, ms);
 			n++;
 		}
 		float mean() const { return n ? sum / (float)n : 0.0f; }
-	} m_work, m_small;
+	} m_work, m_small, m_spot;
 	double m_abs = 0.0;
 	float m_max = 0.0f;
 	bool was_air = false;
@@ -223,8 +229,13 @@ void hand_on(smooth_shot *s, const struct obs_source_frame *f, double now)
 		return;
 	float needs, has;
 	frame_times(needs, has);
-	if (s->gate.step(now, needs / has, s->late.show(), s->late.share_of_many()))
-		blog(LOG_INFO, "smooth shot: %s", s->gate.why());
+	const auto may = [&](x70::places_gate &g) {
+		if (g.step(now, needs / has, s->late.show(), s->late.share_of_many()))
+			blog(LOG_INFO, "smooth shot: %s", g.why());
+		return g.hand_on();
+	};
+	// (first that the tracker gets them, then that it looks at once)
+	const bool may_spot = may(s->gate) && s->at_once && (may(s->spot_gate), s->spot_gate.make(now));
 	// (only where it is known by how much it comes sooner, and where that is worth it)
 	if (!s->gate.make(now) || !match.live() || !match.offset_known() || match.offset() > -0.015 ||
 	    trackers.empty() || !trackers.back().see || f->width < 640)
@@ -246,12 +257,25 @@ void hand_on(smooth_shot *s, const struct obs_source_frame *f, double now)
 	if (!x70::grey_part4(f->flip ? l + (ptrdiff_t)(f->height - 1) * stride : l, step, f->flip ? -stride : stride,
 			     (int)f->width, (int)f->height, p.at, p.grey))
 		return;
+	const uint64_t small = os_gettime_ns() - t0;
+	p.at_once = may_spot;
 	if (s->gate.hand_on()) {
 		tr.see(tr.who, &p);
 		s->m_handed++;
 	}
-	s->gate.made((float)(os_gettime_ns() - t0) * 1e-6f);
-	s->m_small.add(t0);
+	const uint64_t all = os_gettime_ns() - t0;
+	// (what it takes to look for them is the second gate's matter: when that is too much, the small thread does it)
+	s->gate.made((float)(may_spot ? small : all) * 1e-6f);
+	s->m_small.add(may_spot ? small : all);
+	if (!may_spot)
+		return;
+	s->spot_gate.made((float)all * 1e-6f);
+	s->m_spot.add(all);
+	if (p.found && s->spot_gate.hand_on()) {
+		s->spot = p.spot;
+		s->spotted = true;
+		s->m_found++;
+	}
 }
 
 // Every live input: the picture that is streamed is looked for among these, and an older version had delayed their sound.
@@ -312,6 +336,7 @@ void shot_update(void *data, obs_data_t *settings)
 	s->room = (float)std::min(12.0, std::max(2.0, obs_data_get_double(settings, "room"))) * 0.01f;
 	s->crop = obs_data_get_bool(settings, "crop");
 	s->program_places = obs_data_get_bool(settings, "program_places");
+	s->at_once = obs_data_get_bool(settings, "program_places_at_once");
 }
 
 // (what was measured goes with the settings when OBS saves them)
@@ -369,7 +394,8 @@ void shot_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_double(settings, "room", 8.0);
 	obs_data_set_default_bool(settings, "crop", true);
-	obs_data_set_default_bool(settings, "program_places", true); // (not shown: false forbids it)
+	obs_data_set_default_bool(settings, "program_places", true);         // (not shown: false forbids it)
+	obs_data_set_default_bool(settings, "program_places_at_once", true); // (the same)
 }
 
 obs_properties_t *shot_properties(void *)
@@ -396,6 +422,7 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	auto *s = (smooth_shot *)data;
 	const double now = now_s();
 	s->shown = now;
+	s->spotted = false;
 	if (!s->crop && s->room_now <= 0.0f) { // switched off: no work at all
 		s->idle = true;
 		return frame;
@@ -408,6 +435,7 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 			if (s->idle) { // (what it knew is from before it was switched off)
 				match.reset();
 				s->gate.start();
+				s->spot_gate.start();
 			}
 			s->idle = false;
 			match.program(std::move(th));
@@ -419,7 +447,7 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 				s->off = (float)match.offset();
 		}
 	}
-	s->m_work.add(t0);
+	s->m_work.add(os_gettime_ns() - t0);
 	return frame;
 }
 
@@ -438,7 +466,8 @@ void place(smooth_shot *s, double now)
 		std::lock_guard<std::mutex> l(mutex);
 		if (!trackers.empty() && the_shot == s) {
 			w = s->weight;
-			ok = trackers.back().ask(trackers.back().who, s->shown - (double)s->off, s->room_now, w, x, y);
+			ok = trackers.back().ask(trackers.back().who, s->shown - (double)s->off, s->room_now, w,
+						 s->spotted ? &s->spot : nullptr, x, y);
 		}
 	}
 	// (whatever happens behind the answer, a tracking update while it runs say, the picture never jumps)
@@ -472,16 +501,19 @@ void place(smooth_shot *s, double now)
 			     "smooth shot: X70 on air %d%%, changes %d, placed %d%% of the time, off the camera's middle "
 			     "%.1f%% (most %.1f%% of %.1f%%), the program shows the X70 %+.0f ms%s against its own feed, "
 			     "alike %.3f; the program's pictures for the tracker: %s, %d handed on, %.3f ms each (most %.2f "
-			     "of %d); %.2f ms of work a picture (most %.2f); OBS needs %.1f ms of %.1f for one",
+			     "of %d); %.2f ms of work a picture (most %.2f); OBS needs %.1f ms of %.1f for one; "
+			     "looked for in the very picture that goes out: %s, found in %d of %d, %.3f ms each (most %.2f)",
 			     100 * s->m_air / s->m_frames, s->m_cuts, 100 * s->m_steer / s->m_frames,
 			     s->m_steer ? 100 * s->m_abs / s->m_steer : 0.0, 100 * s->m_max, 100 * s->room_now,
 			     1000.0 * s->off, match.offset_known() ? "" : " (as measured before)", match.score(),
 			     s->program_places ? s->gate.now(now) : "forbidden", s->m_handed, s->m_small.mean(),
-			     s->m_small.most, s->m_small.n, s->m_work.mean(), s->m_work.most, needs, has);
+			     s->m_small.most, s->m_small.n, s->m_work.mean(), s->m_work.most, needs, has,
+			     !s->program_places || !s->at_once ? "forbidden" : s->spot_gate.now(now), s->m_found,
+			     s->m_spot.n, s->m_spot.mean(), s->m_spot.most);
 		}
 		s->minute_t = now;
-		s->m_work = s->m_small = {};
-		s->m_frames = s->m_air = s->m_steer = s->m_cuts = s->m_handed = 0;
+		s->m_work = s->m_small = s->m_spot = {};
+		s->m_frames = s->m_air = s->m_steer = s->m_cuts = s->m_handed = s->m_found = 0;
 		s->m_abs = 0.0;
 		s->m_max = 0.0f;
 	}

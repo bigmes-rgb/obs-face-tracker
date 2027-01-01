@@ -40,21 +40,22 @@ struct scene
 	float front = -1000.0f;      // those of somebody in front, in other clothes
 	float other = -1000.0f;      // somebody else's shoulders
 	float noise = 0.0f;
-	float nod = 0.0f; // how much lower the head is than usual
+	float nod = 0.0f;  // how much lower the head is than usual
+	float open = 0.0f; // so much further open is their jacket, either side
 	bool gone = false;
 };
 
 // Dark suit, light shirt, a head; the hips 90 below the shoulders
-static float person(int seed, float dx, float dy, float nod = 0.0f)
+static float person(int seed, float dx, float dy, float nod = 0.0f, float open = 0.0f)
 {
 	const float hx = dx / 11.0f, hy = (dy - nod + 30.0f) / 15.0f;
 	if (hx * hx + hy * hy < 1.0f)
 		return 120.0f + 60.0f * grain(seed, dx / 4.0f, (dy - nod) / 4.0f);
 	if (dy < -12.0f || std::fabs(dx) > (dy < 0.0f ? 20.0f + dy : 26.0f))
 		return -1.0f;
-	if (std::fabs(dx) < 5.0f && dy < 45.0f)
+	if (std::fabs(dx) < 5.0f + open && dy < 45.0f)
 		return 190.0f + 30.0f * grain(seed + 1, dx / 3.0f, dy / 3.0f);
-	return 30.0f + 25.0f * grain(seed + 2, dx / 6.0f, dy / 6.0f);
+	return 30.0f + 25.0f * grain(seed + 2, (dx < 0.0f ? dx + open : dx - open) / 6.0f, dy / 6.0f);
 }
 
 // (each pixel on and around a body is the mean of 3 x 3 points: an edge between two pixels shows as one)
@@ -75,7 +76,7 @@ static std::vector<uint8_t> draw(const scene &s, int frame)
 				if (const float o = person(50, px - s.other, py - s.y); o >= 0.0f)
 					v = o;
 				if (!s.gone)
-					if (const float b = person(20, px - s.x, py - s.y, s.nod); b >= 0.0f)
+					if (const float b = person(20, px - s.x, py - s.y, s.nod, s.open); b >= 0.0f)
 						v = b;
 				if (const float f = person(80, px - s.front, py - s.y); f >= 0.0f)
 					v = 240.0f - 0.8f * f;
@@ -288,6 +289,32 @@ static parts by_parts(const std::function<scene(double)> &at, double seconds, in
 	return r;
 }
 
+// The quick way of comparing rows against one pixel after the other: whole numbers, so the very same.
+static void the_same_sums()
+{
+	printf("Rows compared eight pixels at a time and one by one:\n");
+	unsigned seed = 1;
+	std::vector<uint8_t> u(200), v(3 * 200);
+	int other = 0;
+	for (int i = 0; i < 20000; i++) {
+		const int kind = i % 4; // noise; nearly alike; all the way apart; an edge
+		const auto next = [&]() { return (seed = seed * 1103515245u + 12345u) >> 16; };
+		for (auto &p : v)
+			p = (uint8_t)(kind == 2 ? 255 * (next() & 1) : next());
+		for (size_t k = 0; k < u.size(); k++)
+			u[k] = (uint8_t)(kind == 1   ? (v[200 + k] + next() % 3) & 255
+					 : kind == 2 ? 255 * (next() & 1)
+					 : kind == 3 ? 255 * (k > 90)
+						     : next());
+		const int from = 1 + (int)(next() % 40), n = (int)(next() % 150);
+		const uint8_t *a = u.data() + from, *b = v.data() + 200 + from;
+		other += x70::grey_off(a, b, n) != x70::grey_off(a, b, n, false);
+		const x70::grey_slopes q = x70::grey_shift(a, b, 200, n), w = x70::grey_shift(a, b, 200, n, false);
+		other += q.xx != w.xx || q.xy != w.xy || q.yy != w.yy || q.xe != w.xe || q.ye != w.ye;
+	}
+	check(other == 0, "the same sums, 20,000 rows of every length");
+}
+
 int main()
 {
 	const auto stands = [](int i) {
@@ -307,6 +334,7 @@ int main()
 	double ms = 0.0;
 	result r;
 
+	the_same_sums();
 	printf("They stand and sway:\n");
 	r = run(stands, 120, nullptr, &ms);
 	check(r.rms < 0.35f && r.lost == 0, "the place is that of the newest picture");
@@ -369,6 +397,35 @@ int main()
 		return std::fabs(s.front - s.x) < 30.0f ? s.front - s.x : 0.0f;
 	});
 	check(r.worst < 2.0f && r.lost < 45, "the place does not go along, and is right again after");
+
+	printf("The same slower, faster and from the other side:\n");
+	for (const float v : {-6.0f, -2.7f, 2.7f, 4.0f, 6.0f}) { // small pixels a picture
+		const auto by = [&](int i) {
+			scene s = stands(i);
+			s.front = s.x + v * ((float)i - 75.0f);
+			return s;
+		};
+		r = run(by, 150, [&](int i) {
+			const scene s = by(i);
+			return std::fabs(s.front - s.x) < 30.0f ? s.front - s.x : 0.0f;
+		});
+		check(r.worst < 2.0f && r.lost < 60, "the place does not go along");
+	}
+
+	// From one picture to the next hardly anything of it changes, from one pose to the next too much: the two halves no longer
+	// fit where the whole is.
+	printf("Their jacket opens and closes, standing and walking:\n");
+	for (const bool walking : {false, true}) {
+		r = run(
+			[&](int i) {
+				scene s = walking ? walk(i) : stands(i);
+				s.open = 2.5f * (1.0f - std::cos((float)i * 0.2f));
+				return s;
+			},
+			180);
+		check(r.rms < 0.4f && r.worst < 1.5f, "the place stays where it belongs");
+		check(r.lost <= 5, "and is there nearly all the time");
+	}
 
 	printf("They nod, to read and look up again:\n");
 	r = run(

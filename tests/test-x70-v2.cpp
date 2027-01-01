@@ -1126,7 +1126,9 @@ static int turn_round_test(const std::string &dir)
 // late: how long after the X70's own feed the picture goes out. Nothing is held back: the program shows a moment a
 // little BEFORE the own feed does (0.055 s in the church). 2.0: an older plugin whose filter still holds the stream
 // back, with this tracking core ("Update tracking").
-static int smooth_shot_test(const std::string &dir, double late)
+// at_once: the tracker also gets the program's pictures, each 33 ms after it came in, and the presenter is found on the spot
+// in every picture that goes out (x70-shot-desk.hpp: spot_s).
+static int smooth_shot_test(const std::string &dir, double late, bool at_once = false)
 {
 	const bool live = late < 0.6;
 	printf("== the smooth shot, the picture going out %+.3f s after the own feed's, against the camera's own\n",
@@ -1164,6 +1166,15 @@ static int smooth_shot_test(const std::string &dir, double late)
 	double next_out = 6.0, reset_at = 50.0;
 	float most = 0.0f;
 	int unanswered = 0;
+	struct place_s
+	{
+		double t;
+		float x, y;
+	};
+	std::deque<place_s> found; // in the program's pictures, on the way to the tracker
+	place_s taken = {-1e9, 0.0f, 0.0f};
+	std::mt19937 rng{7};
+	std::normal_distribution<float> nd{0.0f, 1.5f};
 	for (double t = 0.0; t < 60.0; t += 0.001) {
 		const float s = him(t), phys = r.head.cam_p;
 		lens.push_back(phys);
@@ -1179,8 +1190,23 @@ static int smooth_shot_test(const std::string &dir, double late)
 			continue;
 		next_out += 1.0 / 60.0;
 		float x = 0.0f, y = 0.0f;
-		unanswered += !r.v2.shot_ask(t - late, room, 1.0f, x, y);
 		const size_t i = (size_t)((t - late - DELAY) * 1000.0 + 0.5); // when the lens saw that picture
+		x70::shot_desk::spot_s spot = {};
+		bool spotted = false;
+		if (at_once && r.pt.following()) {
+			const place_s p = {t - late, 0.5f * W + r.F * std::tan((sub[i] - lens[i]) * RAD) + nd(rng),
+					   r.F * r.tilt_k_true * std::tan(tl[i] * RAD) + nd(rng)};
+			spotted = p.t - taken.t < 0.15;
+			spot = {taken.t, p.x - taken.x, p.y - taken.y};
+			found.push_back(p);
+			for (; !found.empty() && found.front().t <= p.t - 0.033; found.pop_front()) {
+				const place_s q = found.front();
+				if (r.pt.follow_update(q.t, q.x - 120.0f, 240.0f + q.y, q.x + 120.0f, 840.0f + q.y,
+						       0.8f))
+					taken = q;
+			}
+		}
+		unanswered += !r.v2.shot_ask(t - late, room, 1.0f, x, y, spotted ? &spot : nullptr);
 		most = std::max(most, std::max(std::fabs(x), std::fabs(y)));
 		const float mid = lens[i] + x * out_w;
 		shown.push_back({t - late - DELAY, mid, x, y, (sub[i] - mid) / out_w, (sub[i] - lens[i]) / hfov});
@@ -1274,6 +1300,8 @@ static int smooth_shot_test(const std::string &dir, double late)
 		      step.off / step.off_cam, "< 0.9");
 		check(lag < 0.36f && lag < 0.62f * lag_cam, "it sets off with him (s after him)", lag,
 		      "< 0.36, and < 0.62 of the camera's");
+		if (at_once) // (0.34 to 0.37 with the same places 33 to 50 ms later)
+			check(lag < 0.32f, "...found in the very picture that goes out (s)", lag, "< 0.32");
 		// (what comes in the next second is not known: it goes with a lean, but softly)
 		check(lean.push < 0.6f * lean.push_cam,
 		      "a lean of 7 % and back: the hardest push (share of the camera's)", lean.push / lean.push_cam,
@@ -1425,7 +1453,8 @@ int main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[2], "turn-round") == 0)
 		return turn_round_test(dir);
 	if (argc > 2 && strcmp(argv[2], "smooth-shot") == 0)
-		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055);
+		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055,
+					argc > 4 && strcmp(argv[4], "at-once") == 0);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

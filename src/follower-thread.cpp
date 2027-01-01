@@ -114,8 +114,7 @@ void follower_thread::see(const std::shared_ptr<texture_object> &tex, double t, 
 	if (take) {
 		seen_t = t;
 		seen.push_back({tex, {}, {}, t, 0.0, width});
-		if (seen.size() > SEEN_MAX)
-			seen.pop_front();
+		not_too_many();
 	}
 	pthread_mutex_unlock(&mutex);
 	if (take)
@@ -130,13 +129,65 @@ void follower_thread::see_programme(std::vector<uint8_t> &&grey, const x70::smal
 	const bool take = is_following && pose_ok && t > seen_prog_t;
 	if (take) {
 		seen_prog_t = t;
-		seen.push_back({nullptr, std::move(grey), at, t, since, width});
-		if (seen.size() > SEEN_MAX)
-			seen.pop_front();
+		wait_in_line(std::move(grey), at, t, since, width);
 	}
 	pthread_mutex_unlock(&mutex);
 	if (take)
 		pthread_cond_signal(&seen_cond);
+}
+
+void follower_thread::wait_in_line(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+				   int width)
+{
+	seen.push_back({nullptr, std::move(grey), at, t, since, width});
+	prog_waiting++;
+	not_too_many();
+}
+
+void follower_thread::not_too_many()
+{
+	if (seen.size() <= SEEN_MAX)
+		return;
+	prog_waiting -= !seen.front().tex;
+	seen.pop_front();
+}
+
+bool follower_thread::find_in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+					int width, result_s &r)
+{
+	if (pthread_mutex_trylock(&mutex) != 0)
+		return false;
+	const bool take = is_following && pose_ok && t > seen_prog_t;
+	const bool now = take && prog_waiting == 0; // (one after the other: an older one is still to be done)
+	const int at_run = run;
+	if (take)
+		seen_prog_t = t;
+	if (take && !now)
+		wait_in_line(std::move(grey), at, t, since, width);
+	pthread_mutex_unlock(&mutex);
+	if (!now) {
+		if (take)
+			pthread_cond_signal(&seen_cond);
+		return false;
+	}
+	if (pthread_mutex_trylock(&carry_mutex) != 0) {
+		// a new pose, or a picture of the camera's own, is just being worked on
+		if (pthread_mutex_trylock(&mutex) != 0)
+			return false;
+		wait_in_line(std::move(grey), at, t, since, width);
+		pthread_mutex_unlock(&mutex);
+		pthread_cond_signal(&seen_cond);
+		return false;
+	}
+	body_carry::area_s area;
+	const bool ok = in_programme(std::move(grey), at, t, since, width, at_run, r, area);
+	pthread_mutex_unlock(&carry_mutex);
+	if (ok && pthread_mutex_trylock(&mutex) == 0) {
+		hand_over(r, at_run);
+		was_at(area, at_run);
+		pthread_mutex_unlock(&mutex);
+	}
+	return ok;
 }
 
 bool follower_thread::programme_part(double t, int width, x70::small_part &at)
@@ -226,15 +277,10 @@ void follower_thread::carry_loop()
 		body_carry::area_s area;
 		bool ok = false;
 		int w = 0, h = 0, factor = 1;
-		if (!s.tex) {
+		const bool prog = !s.tex;
+		if (prog) {
 			pthread_mutex_lock(&carry_mutex);
-			carry_for(at_run);
-			if (s.since != prog_since) { // (after a cut: whatever was there before is another shot)
-				carry_prog.clear();
-				prog_since = s.since;
-			}
-			ok = carry_prog.picture(s.t, std::move(s.grey), s.at, (float)s.width / (float)s.at.full_w) &&
-			     carried_place(carry_prog, r) && carry_prog.area(area);
+			ok = in_programme(std::move(s.grey), s.at, s.t, s.since, s.width, at_run, r, area);
 			pthread_mutex_unlock(&carry_mutex);
 		} else if (s.tex->get_grey(s.grey, w, h, factor, CARRY_WIDTH)) {
 			pthread_mutex_lock(&carry_mutex);
@@ -246,12 +292,25 @@ void follower_thread::carry_loop()
 		s.tex.reset(); // (not under the lock: OBS's video thread may be waiting for it)
 
 		pthread_mutex_lock(&mutex);
+		prog_waiting -= prog;
 		if (ok) {
 			hand_over(r, at_run);
 			was_at(area, at_run);
 		}
 	}
 	pthread_mutex_unlock(&mutex);
+}
+
+bool follower_thread::in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+				   int width, int at_run, result_s &r, body_carry::area_s &area)
+{
+	carry_for(at_run);
+	if (since != prog_since) { // (after a cut: whatever was there before is another shot)
+		carry_prog.clear();
+		prog_since = since;
+	}
+	return carry_prog.picture(t, std::move(grey), at, (float)width / (float)at.full_w) &&
+	       carried_place(carry_prog, r) && carry_prog.area(area);
 }
 
 void follower_thread::carry_for(int at_run)

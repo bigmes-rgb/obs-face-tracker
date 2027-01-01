@@ -7,6 +7,8 @@
 // It must pass in each of these ways (environment), because OBS times sound differently in each:
 //   (nothing)                     the camera stamps its frames and sound with the computer's clock; a sound offset of
 //                                 25 ms was set by hand before
+//   X70_TEST_LOOK_TENTHS=8        the tracker takes 0.8 ms to look for him in a picture at once: too long, so it is
+//                                 not asked to for long (X70_TEST_AT_ONCE=0: never)
 //   X70_TEST_HAND_MS=0            no offset set by hand
 //   X70_TEST_STAMPS=card          the camera stamps with a clock of its own, as a capture card under DirectShow does
 //                                 (the church's Cam Link): OBS then times its sound by its pictures' stamps
@@ -223,6 +225,9 @@ static struct obs_source_frame *own_video(void *data, struct obs_source_frame *f
 // The program's pictures, the part around the presenter: first which part, then that part.
 static std::atomic<int> handed{0}, handed_wrong{0}, handed_other{0}, part_wrong{0};
 static std::atomic<double> first_handed{-1.0};
+// ... and asked to look for him in it at once: it takes that long, and says where the bar is (x70shot::spot_s)
+static const double LOOK_MS = env_ms("X70_TEST_LOOK_TENTHS", 0) * 0.1;
+static std::atomic<int> looked{0}, spots{0}, spot_wrong{0};
 static bool newer(void *, x70shot::picture_s *p)
 {
 	const double at = (0.5 + off_at(p->t - 0.10 - t0)) * W / 4; // the bar's middle at that moment, small pixels
@@ -254,12 +259,26 @@ static bool newer(void *, x70shot::picture_s *p)
 		handed_other++;
 	else if (std::fabs(m / sum - at) > 1.0)
 		handed_wrong++;
+	if (!p->at_once)
+		return true;
+	looked++;
+	const uint64_t t1 = os_gettime_ns();
+	while ((double)(os_gettime_ns() - t1) < LOOK_MS * 1e6)
+		;
+	p->found = sum >= 600.0;
+	p->spot = {p->t - 0.03, sum > 0.0 ? (float)(m / sum) : 0.0f, 0.0f};
 	return true;
 }
 static std::atomic<int> asked{0};
-static bool ask(void *, double t, float margin, float, float &x, float &y)
+static bool ask(void *, double t, float margin, float weight, const x70shot::spot_s *spot, float &x, float &y)
 {
 	asked++;
+	if (spot) { // found in the very picture this is asked for, and in no other
+		spots++;
+		const double at = (0.5 + off_at(t - 0.10 - t0)) * W / 4;
+		spot_wrong += std::fabs(spot->dx - at) > 1.0 || std::fabs(t - 0.03 - spot->from) > 1e-4 ||
+			      weight < 0.5f;
+	}
 	// t: when the own feed showed it; the moment itself is a tenth of a second (its cable) before
 	const double off = off_at(t - 0.10 - t0);
 	x = (float)std::min((double)margin, std::max(-(double)margin, off * (1 + 2 * margin)));
@@ -532,13 +551,16 @@ int main()
 
 	printf("== switched on, while it runs\n");
 	const bool forbidden = env_ms("X70_TEST_PROGRAM_PLACES", 1) == 0,
-		   places = !forbidden && !getenv("X70_TEST_CONTROL");
+		   places = !forbidden && !getenv("X70_TEST_CONTROL"),
+		   at_once = places && env_ms("X70_TEST_AT_ONCE", 1) != 0;
 	obs_data_t *fs = obs_data_create();
 	obs_data_set_double(fs, "room", 8.0);
 	if (getenv("X70_TEST_CONTROL")) // the same with the filter doing nothing: what OBS does by itself
 		obs_data_set_bool(fs, "crop", false);
 	if (forbidden)
 		obs_data_set_bool(fs, "program_places", false);
+	if (!at_once)
+		obs_data_set_bool(fs, "program_places_at_once", false);
 	obs_source_t *shot = obs_source_create("x70_smooth_shot", "smooth shot", fs, nullptr);
 	obs_data_release(fs);
 	shown_part = 1.0 / 1.16;
@@ -637,6 +659,14 @@ int main()
 	check(places ? handed > 100 : handed == 0, "program pictures handed to the tracker", handed,
 	      places ? "> 100" : "0");
 	check(handed_other == 0, "...the other camera's", handed_other, "0");
+	if (at_once && LOOK_MS < 0.5)
+		check(spots > 100 && looked >= spots + 60,
+		      "pictures cropped by where he was found in that very picture (first 60 only tried)", spots,
+		      "> 100");
+	else
+		check(spots == 0 && looked <= (at_once ? 61 : 0), "looked for him at once: too slow here, or forbidden",
+		      looked, at_once ? "60 tries" : "0");
+	check(spot_wrong == 0, "...by another picture's place, or another camera's", spot_wrong, "0");
 	check(handed_wrong == 0 && part_wrong == 0,
 	      "...wrong ones (the moment, the part, or the bar not where it belongs)", handed_wrong + part_wrong, "0");
 

@@ -165,13 +165,13 @@ So the threshold does not rest on 5 or 6 cuts any more. But all of this is one c
 | is it the X70's, on OBS's video thread | 0.07 ms | 0.2 ms |
 | the carrying thread, both feeds | 4 % of a thread | 10 to 12 % |
 
-- OBS's video thread never waits for the tracker: if the lock is taken, the picture is left out. The plugin's own threads were run in real time at the church PC's speed with 60 programme pictures a second. Half of the calls took under 0.013 ms, 99 of 100 under 0.11 ms, the worst of more than 10,000 took 1.2 ms (nothing there has precedence over other programs).
+- OBS's video thread never waits for the tracker: if the lock is taken, the picture is left out. The plugin's own threads were run in real time at the church PC's speed with 60 programme pictures a second. Half of the calls took under 0.013 ms, 99 of 100 under 0.11 ms, the worst of more than 10,000 took 1.2 ms (nothing there has precedence over other programs). With 3 of 4 cores kept busy by other work, 197 calls in 20 s took over 1 ms, 6.2 ms at most. None of them waited for the tracker: the system had put the thread aside each time. The gate measures such time too, so on a PC that busy it can close.
 - With more busy threads than cores (6 on 4) the pose comes only 1 to 2 times a second. Then the carrying runs out between two poses and the place is old, as it was before. The video thread still does not wait.
 
 **The plugin decides by itself whether the PC can take it** (`src/x70-places-gate.hpp`). After the smooth shot is switched on, 60 pictures are made, timed and thrown away. The tracker gets them only if
 
 - one takes under 0.5 ms on average, and 95 of 100 under 1.5 ms,
-- OBS needs less than 75 % of the time it has for a picture, or less than 90 % while it shows none late (under 0.1 % in the last 20 s), and
+- OBS needs less than 75 % of the time it has for a picture, or less than 90 % while it shows none late (under 0.1 % in the last 20 s; a single picture does not count, which in the first 17 s would be more than that), and
 - OBS does not show pictures late (from 2 %, as in the dock).
 
 This is checked with every picture. As soon as one of them fails, it stops at once, for five minutes, and is then tried again. The places then come from the X70's own feed. Every change is one line in OBS's log, with the numbers and the reason, and the line every minute ends like this:
@@ -180,7 +180,7 @@ This is checked with every picture. As soon as one of them fails, it stops at on
 
 (From a test with small pictures; the numbers say nothing about the church.) The filter's setting `program_places`, which is not shown, forbids it when it is false.
 
-**When it changes between the two feeds.** With a change every 3 s on the 11 unseen clips, 143 changes: in the quarter of a second after one, the place moves 15 % more from picture to picture than it does otherwise (rms 0.148 against 0.129 % of the width). The large steps are as large as ever: 99.9 % of them under 1.1 %, without changes 1.4 %. One change had a step of 3.1 %, the largest without any is 3.0 %.
+**When it changes between the two feeds.** With a change every 3 s on the 11 unseen clips, 143 changes: in the quarter of a second after one, the place moves 15 % more from picture to picture than it does otherwise (rms 0.148 against 0.129 % of the width). The large steps are as large as ever: 99.9 % of them under 1.1 %, without changes 1.4 %. One change had a step of 3.1 %, the largest without any is 3.0 %. The place 0.184 s ahead, which the crop aims at, is rougher: 0.33 against 0.26 to 0.28 % rms, and one change had a step of 7.4 %, where the largest without any is 6.0 %. So a change is nearly, but not quite, lost in the usual unrest.
 
 **What this rests on.**
 

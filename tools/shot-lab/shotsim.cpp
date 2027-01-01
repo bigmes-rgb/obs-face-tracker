@@ -7,7 +7,8 @@
 // A recording is a csv: rec,t,pan,body (which stretch, s, his place in degrees, his height in degrees), 15 rows a second.
 // Keys: L (s his news runs ahead of the frame asked for; below zero: that old), camlead (s the head's angle is known
 // ahead; default as his news), liveset / tiltset (the planner's presets), p.<name> (one planner setting), clock, drop,
-// gap_every / gap_len / lostcall, camgap_every / camgap_len, stale / stale_len, cut_every, wide, and the simulator's and
+// gap_every / gap_len / lostcall, sure / sure_acc / sure_dir / sure_lead (word on whether he goes, from the truth),
+// camgap_every / camgap_len, stale / stale_len, cut_every, wide, and the simulator's and
 // the law's own (fps, noise, wifi, delay_error, seed, hand_k, comfort, ...).
 #include "x70-sim.hpp"
 #include "x70-shot-planner.hpp"
@@ -113,6 +114,8 @@ int main(int argc, char **argv)
 	x70::shot_settings ps;
 	double L = 1.0, clock_err = 0.0, drop = 0.0, gap_every = 0.0, gap_len = 0.5, cut_every = 0.0, wide = 1.0;
 	int lostcall = 0, pseed = 7;
+	int sure_mode = 0, sure_dir = 0;
+	double sure_acc = 1.0, sure_lead = 0.0;
 	bool use_tilt = false, use_live = false;
 	double camlead = 1e9, stale_every = 0.0, stale_len = 0.1, camgap_every = 0.0, camgap_len = 0.5;
 	for (int a = 5; a < argc; a++) {
@@ -164,6 +167,10 @@ int main(int argc, char **argv)
 		if (k == "pseed") { pseed = (int)val; continue; }
 		if (k == "wide") { wide = val; continue; } // the lens zoomed out by this factor (hfov given is the outgoing width)
 		if (k == "liveset") { use_live = val != 0; continue; }
+		if (k == "sure") { sure_mode = (int)val; continue; }      // 1: the planner is told, during each of his moves, whether he goes for good (from the truth)
+		if (k == "sure_acc") { sure_acc = val; continue; }        // ... right this often (each move's word is wrong with 1 - this)
+		if (k == "sure_dir") { sure_dir = (int)val; continue; }    // ... and the way he goes comes with the word
+		if (k == "sure_lead") { sure_lead = val; continue; }      // ... and known this long before the place shows it
 		if (k == "camlead") { camlead = val; continue; } // s the head's angle is known ahead of the frame's moment (default: as his news)
 		if (k == "stale") { stale_every = val; continue; } // every so many s his news is stale_len older than usual
 		if (k == "stale_len") { stale_len = val; continue; }
@@ -238,6 +245,26 @@ int main(int argc, char **argv)
 				continue;
 			hs.push_back({f.t_proc, t_lbl, cam_at(t_lbl) + ang, gap});
 		}
+		// "he goes": his moves from the truth (stretches faster than 3 % of the width a second); one that takes him 6 % or
+		// more and does not bring him back within 1.5 s is a setting-off (1), any other a lean (0); -1: he stands
+		std::vector<signed char> go(n, -1);
+		std::vector<signed char> gd(n, 0); // which way
+		if (sure_mode) {
+			const int hw = (int)std::lround(0.125 / dt), after = (int)std::lround(1.5 / dt);
+			auto sp = [&](size_t i) { const size_t a = i >= (size_t)hw ? i - hw : 0, b = std::min(n - 1, i + hw); return (tr.subj[b] - tr.subj[a]) / ((b - a) * dt) / W_out; };
+			size_t i = 0;
+			while (i < n) {
+				while (i < n && std::fabs(sp(i)) <= 0.03) i++;
+				const size_t a = i;
+				while (i < n && std::fabs(sp(i)) > 0.03) i++;
+				const size_t b = i;
+				if (b <= a) break;
+				const double d = (tr.subj[std::min(n - 1, b)] - tr.subj[a]) / W_out, later = (tr.subj[std::min(n - 1, b + after)] - tr.subj[a]) / W_out;
+				bool goes = std::fabs(d) >= 0.06 && later * d > 0 && std::fabs(later) >= 0.5 * std::fabs(d);
+				if (ud(prng) > sure_acc) goes = !goes;
+				for (size_t j = a; j < b; j++) { go[j] = goes ? 1 : 0; gd[j] = d > 0 ? 1 : -1; }
+			}
+		}
 		x70::shot_planner pl(ps);
 		pl.reset(0.0);
 		const double D = L + lat;
@@ -274,6 +301,11 @@ int main(int argc, char **argv)
 				} else {
 					if (!hs[ih].gap)
 						pl.him(hs[ih].t, hs[ih].deg, 1.0f);
+					if (sure_mode) { // the word on his move comes with the same news, and knows sure_lead ahead
+						const long j = std::min((long)n - 1, std::max(0L, std::lround((hs[ih].t + c.delay_error + sure_lead) / dt)));
+						if (go[(size_t)j] >= 0)
+							pl.sure(hs[ih].t, (float)(go[(size_t)j] ? sure_acc : 1.0 - sure_acc), sure_dir ? gd[(size_t)j] : 0);
+					}
 					else if (lostcall)
 						pl.lost(hs[ih].t);
 					ih++;

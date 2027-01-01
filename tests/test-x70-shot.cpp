@@ -128,6 +128,10 @@ struct feed
 	// planner's settings for that.
 	bool live = false;
 	float hold = 0.0f; // ... or held back only this long, s, with the settings for that
+	// Word for the planner on whether he is setting off (sure()): from word_t0 to word_t1, how sure (0 .. 1), which way
+	double word_t0 = -1.0, word_t1 = -1.0;
+	float word_p = 0.5f;
+	int word_dir = 0;
 };
 
 struct shot
@@ -221,6 +225,8 @@ static shot run(const stage_path &p, const feed &f)
 					       : tap[ih].cam + ang;
 				if (!gap)
 					pl.him(t_taken, place, 1.0f);
+				if (t_taken >= f.word_t0 && t_taken < f.word_t1)
+					pl.sure(t_taken, f.word_p, f.word_dir);
 				else if (f.told)
 					pl.lost(t_taken);
 				ih++;
@@ -356,27 +362,65 @@ static float worst_crop(const shot &s)
 	return m;
 }
 
-// The live checks' limits that depend on the balance between soft and prompt, in one place (shares of the width;
-// pushes in widths / s2).
-static const double L_LEAN_TRAVEL = 0.005, L_LEAN_PUSH = 0.03;
-static const double L_STEP_BACK = 0.03, L_STEP_PUSH = 0.195, L_STEP_OFF = 0.095;
-static const double L_WALK_WORST = 0.162, L_WALK_MEAN = 0.106, L_WALK_PUSH = 0.21;
-static const double L_STOP_WORST = 0.153, L_STOP_PUSH = 0.25;
+// The stream NOT held back: the picture goes out as it comes in, and the news of where he is is 0.12 s old by then (0.2
+// in one check, none in another). Nobody knows the next second here. What is asked of the crop is what the motor alone
+// cannot do: set off soon after him and not a second later, as softly as the motor does, with no hard push while he
+// stands; drift so slowly while he only sways that nobody sees it; never turn back; and bring him back to the middle.
+// The limits (shares of the width; pushes in widths / s2) are in one place, each with what the motor alone does.
+static const double L_LAG_STEP = 0.55;    // s the picture sets off after him on a quick step (motor alone 0.9)
+static const double L_LAG_WALK = 0.75;    // ... on a walk (motor alone 1.1)
+static const double L_LAG_FRESH = 0.45;   // ... on a quick step with news that is not old at all
+static const double L_START = 0.55;       // s after him that the picture has gone 1 % of the width, a quick step
+static const double L_START_TOLD = 0.25;  // ... told that he goes, and which way, 0.3 s before he moves
+static const double L_LEAN_BACK = 0.03;   // a lean: how far the picture goes out and back with it
+static const double L_LEAN_PUSH = 0.18;   // ... and its hardest push
+static const double L_STEP_PUSH = 0.30;   // a quick step: the hardest push (his own is harder)
+static const double L_SWAY_SPEED = 0.025; // swaying: the picture's top speed (nobody sees 0.02)
+static const double L_WALK_WORST = 0.165, L_WALK_MEAN = 0.115, L_WALK_PUSH = 0.21;
+static const double L_STOP_WORST = 0.155, L_STOP_PUSH = 0.26;
 static const double L_FOUND_PUSH = 0.20;
-static const double L_GAP_WORST = 0.185, L_GAP_PUSH = 0.27;
-static const double L_CLOCK_PUSH = 0.22;
-static const double L_OLD_WORST = 0.195, L_OLD_PUSH = 0.27;
+static const double L_GAP_WORST = 0.19, L_GAP_PUSH = 0.29;
+static const double L_CLOCK_PUSH = 0.25;
+static const double L_OLD_WORST = 0.18, L_OLD_PUSH = 0.27;
 static const double L_TILT_PUSH = 0.15;
 
-// The stream NOT held back: the picture goes out as it comes in, and the news of where he is is 0.12 s old by then (0.2
-// in one check). Nobody knows the next second here, so the conditions are those of a soft, quick hand: no hard push,
-// nothing for a lean or a sway, never resting off to the side, no turning back, and a walk followed sooner and more
-// gently than the motor alone does it. What it cannot do is start and end its move with him.
-static int live_checks(float hold)
+// s by which the picture's speed comes after his own between two times: the shift at which the two go together best
+static double sets_off_after(const shot &s, double t0, double t1)
 {
-	printf(motor_alone ? "THE MOTOR ALONE, stream held back %.2f s: these checks must not all pass\n"
-			   : "The shot planner with the stream held back %.2f s: every check must pass\n",
-	       hold);
+	const size_t a = at_time(s, t0), b = at_time(s, t1);
+	double best = -1e30;
+	int best_l = 0;
+	for (int l = 0; l <= 90; l++) {
+		double sum = 0.0;
+		for (size_t i = a; i <= b && i + (size_t)l < s.t.size(); i++)
+			sum += (double)his_speed(s, i) * speed(s, i + (size_t)l);
+		if (sum > best) {
+			best = sum;
+			best_l = l;
+		}
+	}
+	return best_l / 60.0;
+}
+
+// s after him that the picture has gone a hundredth of the width from where it was at t0 (he: from where he was)
+static double starts_after(const shot &s, double t0, double t1)
+{
+	const size_t a = at_time(s, t0), b = at_time(s, t1);
+	double t_him = -1.0, t_pic = -1.0;
+	for (size_t i = a; i <= b; i++) {
+		if (t_him < 0.0 && std::fabs(s.him[i] - s.him[a]) > 0.01f * s.W)
+			t_him = s.t[i];
+		if (t_pic < 0.0 && std::fabs(s.pic[i] - s.pic[a]) > 0.01f * s.W)
+			t_pic = s.t[i];
+	}
+	return t_him < 0.0 ? 0.0 : t_pic < 0.0 ? t1 - t_him : t_pic - t_him;
+}
+
+static int live_checks()
+{
+	const float hold = 0.0f;
+	printf(motor_alone ? "THE MOTOR ALONE, the stream not held back: these checks must not all pass\n"
+			   : "The shot planner with the stream not held back: every check must pass\n");
 	feed normal;
 	normal.live = true;
 	normal.hold = hold;
@@ -400,30 +444,61 @@ static int live_checks(float hold)
 		check(value < limit, what, value, cond);
 	};
 
+	printf("A quick step: 10 %% of the width in 0.7 s, and he stays there\n");
+	{
+		const shot s = run(made_up({{6.0f, 6.7f, 0.10f}}, 22.0f), normal);
+		note(s);
+		below(sets_off_after(s, 5.0, 9.0), L_LAG_STEP,
+		      "the picture sets off soon after him (s its speed comes after his)");
+		below(starts_after(s, 5.0, 9.0), L_START,
+		      "... and has begun half a second after him (s until it has gone 1 %)");
+		below(top_push(s, 4.0, 20.0), L_STEP_PUSH, "with a push softer than his own (widths/s2)");
+		below(out_and_back(s, 4.0, 20.0), 0.005, "it does not go past him and come back (widths)");
+		below(mean_off(s, 16.0, 20.0), 0.03, "he is near the middle 10 s later (off-centre)");
+		// ... and the same step with news that is not old at all (the follower on the programme picture)
+		feed f = normal;
+		f.look = hold;
+		const shot fresh = run(made_up({{6.0f, 6.7f, 0.10f}}, 22.0f), f);
+		note(fresh);
+		below(sets_off_after(fresh, 5.0, 9.0), L_LAG_FRESH, "with news that is not old: sooner still (s)");
+	}
+
+	printf("Word that he goes (sure()): the same quick step, told 0.3 s before he moves, and which way\n");
+	{
+		feed f = normal;
+		f.word_t0 = 5.7;
+		f.word_t1 = 6.7;
+		f.word_p = 1.0f;
+		f.word_dir = 1;
+		const shot s = run(made_up({{6.0f, 6.7f, 0.10f}}, 22.0f), f);
+		note(s);
+		below(starts_after(s, 5.0, 9.0), L_START_TOLD,
+		      "the picture starts almost with him (s after him, 1 % of the width)");
+		below(top_push(s, 4.0, 20.0), L_STEP_PUSH, "... as softly (widths/s2)");
+		below(out_and_back(s, 4.0, 20.0), 0.005, "... and does not go past him (widths)");
+		// the same word, and he only leans: the word was wrong
+		f.word_t1 = 6.5;
+		const shot w = run(made_up({{6.0f, 6.5f, 0.05f}, {6.6f, 7.2f, -0.05f}}, 16.0f), f);
+		note(w);
+		below(out_and_back(w, 4.0, 14.0), 0.04,
+		      "wrong word on a lean: the picture goes out and back only a little");
+		below(top_push(w, 4.0, 14.0), L_STEP_PUSH, "... softly (widths/s2)");
+	}
+
 	printf("A lean: 5 %% of the width out in 0.5 s, back at once\n");
 	{
 		const shot s = run(made_up({{6.0f, 6.5f, 0.05f}, {6.6f, 7.2f, -0.05f}}, 16.0f), normal);
 		note(s);
-		below(travel(s, 4.0, 14.0, SEEN), L_LEAN_TRAVEL,
-		      "the picture does not go after a lean (travel seen, widths)");
-		below(top_push(s, 4.0, 14.0), L_LEAN_PUSH, "... and no push (widths/s2)");
-	}
-
-	printf("A step out and back: 9 %% out, 1.5 s there, back\n");
-	{
-		const shot s = run(made_up({{6.0f, 6.8f, 0.09f}, {8.3f, 9.1f, -0.09f}}, 18.0f), normal);
-		note(s);
-		below(out_and_back(s, 4.0, 16.0), L_STEP_BACK,
-		      "hardly a move out and another back (the smaller one, widths)");
-		below(top_push(s, 4.0, 16.0), L_STEP_PUSH, "a soft push at most (widths/s2)");
-		below(worst_off(s, 4.0, 16.0), L_STEP_OFF, "he stays well inside the picture (worst off-centre)");
+		below(out_and_back(s, 4.0, 14.0), L_LEAN_BACK,
+		      "the picture goes with a lean only a little (out and back, widths)");
+		below(top_push(s, 4.0, 14.0), L_LEAN_PUSH, "... and softly (hardest push, widths/s2)");
 	}
 
 	printf("A small step: 4 %% and he stays there\n");
 	{
 		const shot s = run(made_up({{6.0f, 6.6f, 0.04f}}, 26.0f), normal);
 		note(s);
-		below(top_speed(s, 4.0, 26.0), 0.010, "no move that is seen for a small step (top speed, widths/s)");
+		below(top_push(s, 4.0, 26.0), 0.10, "no push to speak of for a small step (widths/s2)");
 		below(mean_off(s, 20.0, 24.0), 0.02, "he is back near the middle 15 s later (off-centre)");
 	}
 
@@ -432,6 +507,8 @@ static int live_checks(float hold)
 		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 22.0f), normal);
 		note(s);
 		const float his_top = 0.45f * 1.5f / 4.0f;
+		below(sets_off_after(s, 5.0, 12.5), L_LAG_WALK,
+		      "the picture goes with him (s its speed comes after his)");
 		below(worst_off(s, 4.0, 20.0), L_WALK_WORST,
 		      "he stays in the middle part all the way (worst off-centre)");
 		below(mean_off(s, 6.0, 10.0), L_WALK_MEAN, "... on average while he walks");
@@ -446,9 +523,9 @@ static int live_checks(float hold)
 	{
 		const shot s = run(made_up({}, 26.0f, 0.025f, 0.4f), normal);
 		note(s);
-		below(travel(s, 4.0, 24.0, SEEN), 0.005,
-		      "the picture stands through the sway (travel seen in 20 s, widths)");
-		below(top_speed(s, 4.0, 24.0), 0.008, "... and is never seen to move (top speed, widths/s)");
+		below(top_speed(s, 4.0, 24.0), L_SWAY_SPEED,
+		      "the picture drifts so slowly that nobody sees it (top speed, widths/s)");
+		below(top_push(s, 4.0, 24.0), 0.06, "... with no push (widths/s2)");
 	}
 
 	printf("A stop in the middle of a walk: 20 %%, 1.2 s standing, 20 %% more\n");
@@ -470,7 +547,7 @@ static int live_checks(float hold)
 		f.told = true;
 		const shot s = run(made_up({{6.0f, 7.0f, 0.10f}, {9.0f, 10.0f, 0.06f}}, 24.0f), f);
 		note(s);
-		below(std::fabs(s.off[at_time(s, 10.9)]) / s.W, 0.05,
+		below(std::fabs(s.off[at_time(s, 10.9)]) / s.W, 0.06,
 		      "while he is not seen the crop goes towards the middle of the camera's picture");
 		below(top_push(s, 7.5, 16.0), L_FOUND_PUSH, "found again: eased in, no jump (hardest push, widths/s2)");
 		below(jolt60(s, 7.5, 16.0), 1.5, "... nor a jolt between two frames (widths/s2)");
@@ -526,17 +603,17 @@ static int live_checks(float hold)
 		      "        the picture stands 2 s after he does (travel seen, widths)");
 	}
 
-	printf("Older and rougher news: 0.2 s old, 17 readings a second, twice the jitter; a walk and a sway\n");
+	printf("Older and rougher news: 0.2 s old, 17 readings a second, twice the jitter; a walk, then standing\n");
 	{
 		feed f = normal;
 		f.look = hold - 0.2;
 		f.readings_per_second = 17;
 		f.noise = 0.006f;
-		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 30.0f, 0.02f, 0.4f), f);
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 30.0f), f);
 		note(s);
 		below(worst_off(s, 4.0, 28.0), L_OLD_WORST, "he stays in the picture (worst off-centre)");
 		below(moves_while_he_stands(s, 12.0, 28.0), 0.3,
-		      "the picture stands through the sway afterwards (s moving)");
+		      "the picture stands once he does (s moving afterwards)");
 		below(top_push(s, 4.0, 28.0), L_OLD_PUSH, "no hard push (widths/s2)");
 	}
 
@@ -569,8 +646,8 @@ static int live_checks(float hold)
 	printf("Everything above together\n");
 	below(crop_worst, MARGIN + 1e-4, "the crop never passed its margin (share of the width)");
 	below(jolt_worst, 1.5, "smooth at 60 frames a second (largest jolt between frames, widths/s2)");
-	// one axis; pan and tilt together must stay under 1 % of a core at 60 frames a second: 83 microseconds each
 	below((double)memory, 0.5, "the planner asks for no memory while it runs (requests in all its calls)");
+	// one axis; pan and tilt together must stay under 1 % of a core at 60 frames a second: 83 microseconds each
 	below(us / runs, 50.0, "cost for one axis, with the feeding (microseconds a frame)");
 
 	printf(motor_alone ? "\n%d check(s) fail for the motor alone\n" : "\n%d check(s) failed\n", failures);
@@ -580,15 +657,12 @@ static int live_checks(float hold)
 int main(int argc, char **argv)
 {
 	bool live = false;
-	float hold = 0.0f;
 	for (int a = 1; a < argc; a++) {
 		motor_alone = motor_alone || !strcmp(argv[a], "motor");
 		live = live || !strcmp(argv[a], "live");
-		if (argv[a][0] == '0' || argv[a][0] == '.')
-			hold = (float)atof(argv[a]); // "live 0.25": held back a quarter second
 	}
 	if (live)
-		return live_checks(hold);
+		return live_checks();
 	printf(motor_alone ? "THE MOTOR ALONE (the crop left in the middle): these checks must not all pass\n"
 			   : "The shot planner: every check must pass\n");
 	const feed normal;

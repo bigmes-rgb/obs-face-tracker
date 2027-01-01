@@ -10,13 +10,16 @@ run the plugin. The movement recordings the searches ran on are not in the repos
   second: where the person is, where the motor points, where the picture looks. The head of `shotsim.cpp` lists
   its keys (how far the news runs ahead of the frame or how old it is, noise, gaps, clock errors, the law's settings).
 - `replay`: the planner on the tracker's own log of a real service (`tests/data/service-*.csv.gz`, unpacked): the motor
-  as it really moved that day. `python3 real.py service.csv liveset=1 hold=0.5` prints the measures.
+  as it really moved that day. `python3 real.py service.csv liveset=1` prints the measures; with `path=crop.csv` it also
+  writes the crop's path (time and offset of every outgoing frame) for a before/after clip.
 - `testlab`: `tests/test-x70-shot.cpp` with the planner's settings taken from the environment, so that the made-up
   checks can be conditions of a search (`checks.py`).
 
 Python (numpy):
 
 - `felt.py`: the measures, "what a viewer notices".
+- `lag.py`: the measures for a picture that is not held back: how long after the person the picture sets off, hard
+  pushes split by what the person does at that moment, how fast the picture drifts while they stand.
 - `lab.py`: runs `shotsim` over the recordings named in `sets.json` (copy `sets.example.json`) and prints tables,
   motor alone and with the planner.
 - `search.py`: the search of the planner's settings (its head says how it is called).

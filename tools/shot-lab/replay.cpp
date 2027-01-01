@@ -2,9 +2,11 @@
 //   replay <service.csv> <out.bin> key=value ...
 // service.csv: the session log as plain numbers (tests/data/service-*.csv.gz, unpacked).  Keys: hold (s the programme
 // picture is held back), news (s his news is older than in the log), camlead (s the head's angle is known ahead at
-// hold 0), margin, liveset=1 (the planner's live preset), p.<name> (one planner setting).
+// hold 0), margin, liveset=1 (the planner's live preset), p.<name> (one planner setting), path=<file> (writes the crop's
+// path for a before/after clip: the time and the offset of every outgoing frame).
 // Output rows of 6 float32: stretch, t, him, motor, picture, offset (60 a second), for the stretches he was followed.
-// Prints stretches, frames, ns_per_frame, W (the outgoing width, degrees), body (his height, degrees), over_margin.
+// Prints stretches, frames, ns_per_frame, body (his height, degrees), over_margin, and W0 W1 ... (each stretch's outgoing
+// width, degrees: the measures are taken per stretch with its own width).
 #include "x70-shot-planner.hpp"
 #include <algorithm>
 #include <chrono>
@@ -36,6 +38,7 @@ int main(int argc, char **argv)
 	}
 	double hold = 0.0, news = 0.0, camlead = 0.10, margin = 0.08;
 	bool liveset = false;
+	std::string path_csv; // path=<file>: the crop's path for a clip: t, the offset in degrees and as a share of the outgoing width
 	x70::shot_settings ps;
 	std::vector<std::pair<std::string, float>> over;
 	for (int a = 3; a < argc; a++) {
@@ -43,6 +46,7 @@ int main(int argc, char **argv)
 		const std::string k(argv[a], eq - argv[a]); const double val = atof(eq + 1);
 		if (k == "hold") hold = val; else if (k == "news") news = val; else if (k == "camlead") camlead = val;
 		else if (k == "margin") margin = val; else if (k == "liveset") liveset = val != 0;
+		else if (k == "path") path_csv = eq + 1;
 		else if (k.rfind("p.", 0) == 0) over.push_back({k.substr(2), (float)val});
 	}
 	if (liveset) ps = x70::shot_settings::live();
@@ -73,8 +77,12 @@ int main(int argc, char **argv)
 		double ref = 0; for (; it != idx.end() && ht[*it] <= t + r; ++it) { const double d = ht[*it] - t, w = 1.0 - std::fabs(d) / r; if (!c) ref = hv[*it]; const double y = hv[*it] - ref; s0 += w; s1 += w * d; s2 += w * d * d; y0 += w * y; y1 += w * d * y; c++; }
 		ok = c >= 4 && s0 > 0.5; if (!ok) return 0.0; const double s2r = s2 + 0.02 * r * r * s0; return ref + (s2r * y0 - s1 * y1) / (s0 * s2r - s1 * s1);
 	};
-	const double W_cam = 2.0 * std::atan(640.0 / R[n / 2].fpx) * 180.0 / 3.14159265358979, W = W_cam / (1.0 + 2.0 * margin);
+	// the outgoing picture's width at a row (the zoom may change during a service), and for a stretch as a whole
+	auto width_at = [&](size_t i) { return 2.0 * std::atan(640.0 / std::max(100.0, R[i].fpx)) * 180.0 / 3.14159265358979 / (1.0 + 2.0 * margin); };
+	std::vector<double> seg_w;
 	FILE *fo = fopen(argv[2], "wb"); if (!fo) return 3;
+	FILE *fp = path_csv.empty() ? nullptr : fopen(path_csv.c_str(), "w");
+	if (fp) fprintf(fp, "t,offset_deg,offset_share\n");
 	// followed stretches
 	int seg = 0; long frames = 0; double ns = 0, over_m = -1;
 	size_t i = 0;
@@ -83,14 +91,19 @@ int main(int argc, char **argv)
 		size_t a = i; while (i < n && R[i].found == 1 && R[i].held == 0) i++;
 		size_t b = i; if (b <= a + 1 || R[b - 1].t - R[a].t < 25.0) continue;
 		x70::shot_planner pl(ps); pl.reset(R[a].t);
+		std::vector<double> ws; for (size_t j = a; j < b; j++) ws.push_back(width_at(j)); std::sort(ws.begin(), ws.end());
+		seg_w.push_back(ws[ws.size() / 2]);
 		size_t ih = a, ic = a;
 		for (double tf = R[a].t + 3.0; tf < R[b - 1].t - 0.5; tf += 1.0 / 60.0) {
 			const auto t0 = std::chrono::steady_clock::now();
 			// the picture of moment tf goes out at tf + 0.12 + hold: what the tracker had by then (news: that much older still)
 			while (ic < b && R[ic].t <= tf + camlead + hold) { pl.camera(R[ic].t, (float)R[ic].cam); ic++; }
 			while (ih < b && R[ih].t <= tf + 0.12 + hold - news) { if (hok[ih]) pl.him(ht[ih], (float)hv[ih], 1.0f); ih++; }
+			size_t iw = a; { size_t lo = a, hi = b - 1; while (hi - lo > 1) { size_t m = (lo + hi) / 2; (R[m].t <= tf ? lo : hi) = m; } iw = lo; }
+			const double W = width_at(iw);
 			const float off = pl.at(tf, (float)W);
 			ns += (double)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); frames++;
+			if (fp) fprintf(fp, "%.3f,%.4f,%.5f\n", tf, off, off / W);
 			bool ok; const double him = him_at(tf, ok); if (!ok) continue;
 			const double cam = cam_at(tf); over_m = std::max(over_m, std::fabs(off) / W - margin);
 			const float q[6] = {(float)seg, (float)tf, (float)him, (float)cam, (float)(cam + off), off}; fwrite(q, 4, 6, fo);
@@ -98,7 +111,10 @@ int main(int argc, char **argv)
 		seg++;
 	}
 	fclose(fo);
+	if (fp) fclose(fp);
 	double body = 0; { std::vector<double> bb; for (auto &r : R) if (r.body > 0.5) bb.push_back(r.body); std::sort(bb.begin(), bb.end()); body = bb.empty() ? 5.0 : bb[bb.size() / 2]; }
-	printf("segments %d frames %ld ns_per_frame %.0f W %.3f body %.3f over_margin %.5f\n", seg, frames, ns / std::max(1L, frames), W, body, over_m);
+	printf("segments %d frames %ld ns_per_frame %.0f body %.3f over_margin %.5f", seg, frames, ns / std::max(1L, frames), body, over_m);
+	for (size_t j = 0; j < seg_w.size(); j++) printf(" W%zu %.3f", j, seg_w[j]); // each stretch's outgoing width, degrees
+	printf("\n");
 	return 0;
 }

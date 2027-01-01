@@ -2,6 +2,11 @@
 
 `src/x70-shot-planner.hpp/.cpp`, tests in `tests/test-x70-shot.cpp`.
 
+> **Being rewritten (1 January, later).** Holding back is off the table, at any length. The planner on this branch now
+> goes *with* the person from the start of a move (`shot_settings::live()`, `for_hold(0)`), and `./test-x70-shot live`
+> checks that. The section below still describes the earlier, lazier live settings and short holds; its numbers are
+> being replaced.
+
 ## Verdict, 1 January: the crop with the stream NOT held back
 
 **A live crop alone gets about a third of what the 2 s shot gave. Holding the picture back a quarter to half a second,

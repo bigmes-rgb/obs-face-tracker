@@ -90,6 +90,16 @@ struct shot_settings
 	// widths / s taken off his speed at the end of what is known before the guess goes on from it (the jitter of
 	// his readings looks like a slow move). For little or no hold, where every plan rests on that speed; 0: not used.
 	float guess_dead = 0.0f;
+	// Live: the jitter of his speed that is put up with, widths / s. His readings are smoothed over as long as their
+	// own jitter (measured as they come) asks for to stay under it, never less than 'smooth' and 'speed_span': rough
+	// news is smoothed longer, steady news is used as fresh as it comes. 0: not used.
+	float speed_noise = 0.0f;
+	// With him (for no hold): the price of the picture's speed differing from his own, per (width / s)^2, where "his
+	// own" is what 'stand' leaves of his speed, times 'ride', times with_share. 0: not used.
+	float beyond = 1.0f; // weight of being off-centre beyond the still zone (against 'centre' inside it)
+	float with_him = 0.0f;
+	float with_share = 1.0f;
+	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
 	static shot_settings pan() { return shot_settings(); }
 	// Pan with the stream NOT held back, or held back up to about half a second. Not held, the newest news of him is
 	// older than the picture that goes out (0.1 to 0.2 s), and every plan is made on a guess of where he goes from
@@ -117,6 +127,12 @@ public:
 	void lost(double t);
 	// Where the motor pointed at time t, degrees.
 	void camera(double t, float deg);
+	// Optional, for no hold: word from another part of the tracker, at time t, on whether he is setting off for good:
+	// p = 1 sure that he goes, 0 sure that it is only a lean, 0.5 no idea (the same as no word). dir: +1 / -1 when the
+	// way he goes is known too (the angle rising or falling), 0 when not. A word that comes before his place shows
+	// the move starts the picture very softly at once; the full move follows his place as always. Word older than
+	// 0.4 s is not used: give it with every reading while it holds.
+	void sure(double t, float p, int dir = 0);
 	// For the outgoing frame of time t (rising): the crop's offset from the middle of the camera's picture, degrees.
 	// width_deg: the outgoing picture's width, degrees (for tilt: its height). Always within margin * width_deg.
 	float at(double t, float width_deg);
@@ -170,6 +186,13 @@ private:
 	bool plan_seen = false; // he was seen at that step
 	double last_t = 0.0, last_mid = 0.0, last_w = 0.0;
 	// the head's reports were missing for the last frames: the crop is held, then eased back
+	double sure_t = -1e18; // the last word on whether he is setting off
+	float sure_p = 0.0f;
+	int sure_dir = 0;
+	double sure_since = -1e18; // since when the word has been "he goes", that way
+	double jit_deg = 0.0; // the jitter of his readings lately: how far one lies off the line through the two before
+	int jit_n = 0;
+	double reach_s = 0.0; // s his readings are smoothed over at least (from their jitter; see speed_noise)
 	double last_raw = 0.0, last_rate = 0.0; // the crop at the last frame before the margin bends it, and its speed
 	bool blind = false;
 	double ease = 0.0, ease_v = 0.0, ease_t0 = -1e18;

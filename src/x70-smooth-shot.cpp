@@ -223,7 +223,7 @@ void hand_on(smooth_shot *s, const struct obs_source_frame *f, double now)
 		return;
 	float needs, has;
 	frame_times(needs, has);
-	if (s->gate.step(now, needs / has, s->late.show(), s->late.sure() ? s->late.share() : -1.0f))
+	if (s->gate.step(now, needs / has, s->late.show(), s->late.share_of_many()))
 		blog(LOG_INFO, "smooth shot: %s", s->gate.why());
 	// (only where it is known by how much it comes sooner, and where that is worth it)
 	if (!s->gate.make(now) || !match.live() || !match.offset_known() || match.offset() > -0.015 ||

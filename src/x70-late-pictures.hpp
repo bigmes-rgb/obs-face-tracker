@@ -38,11 +38,15 @@ public:
 		}
 		const sample &a = at(0), &b = at(n - 1);
 		known = b.t - a.t >= MIN_SPAN && b.all > a.all;
-		now = known ? (float)(b.late - a.late) / (float)(b.all - a.all) : 0.0f;
+		ones = b.late - a.late;
+		now = known ? (float)ones / (float)(b.all - a.all) : 0.0f;
 		showing = known && (showing ? now > QUIET : now >= SHOW);
 	}
-	float share() const { return now; }   // of the pictures of the last SPAN seconds
-	bool sure() const { return known; }   // (long enough counted to say so)
+	float share() const { return now; } // of the pictures of the last SPAN seconds
+	bool sure() const { return known; } // (long enough counted to say so)
+	// The same for who wants to know whether it shows any late: 0 for a single one, under 0 while not known. (One of the
+	// few hundred of the first seconds would be more than one in a thousand.)
+	float share_of_many() const { return !known ? -1.0f : ones <= 1 ? 0.0f : now; }
 	bool show() const { return showing; } // worth a line in the dock
 
 private:
@@ -55,6 +59,7 @@ private:
 	sample s[N];
 	int n = 0, first = 0;
 	float now = 0.0f;
+	uint32_t ones = 0;
 	bool known = false, showing = false;
 	const sample &at(int i) const { return s[(first + i) % N]; }
 };

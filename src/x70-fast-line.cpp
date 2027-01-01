@@ -170,7 +170,9 @@ void fast_line::send(double now, bool with_speeds, float pan, float tilt)
 	m[n++] = with_speeds ? 0x03 : 0x02; // the same two messages as on the first line (v2_exchange)
 	if (with_speeds) {
 		for (float v : {pan, tilt}) {
-			const auto u = (uint16_t)(int16_t)std::lround(std::max(-320.0f, std::min(320.0f, v)) * 100.0f);
+			// (not a number: stand, not full speed)
+			const auto u = (uint16_t)(int16_t)std::lround(
+				std::isfinite(v) ? std::max(-320.0f, std::min(320.0f, v)) * 100.0f : 0.0f);
 			for (int sh = 12; sh >= 0; sh -= 4)
 				m[n++] = (uint8_t)((u >> sh) & 15);
 		}

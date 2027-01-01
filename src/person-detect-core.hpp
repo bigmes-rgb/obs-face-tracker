@@ -6,8 +6,8 @@
 #include <net.h>
 #include <dlib/pixel.h>
 #include <dlib/matrix.h>
-#include "detector-input.hpp"
 #include "pt-det.hpp"
+#include "person-detect-fit.hpp"
 
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits
 #define PD_NMS_IOU 0.45f
@@ -258,7 +258,7 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 				      float *ego_dy = nullptr)
 {
 	const int cw = cx1 - cx0, ch = cy1 - cy0;
-	const pd_input fit = pd_input::fit(cw, ch);
+	const pd_fit fit = pd_fit_area(cw, ch);
 	const float r = fit.r;
 	const int tw = fit.tw, th = fit.th, iw = fit.iw, ih = fit.ih;
 	const unsigned char *pixels = (const unsigned char *)&img(cy0, cx0);

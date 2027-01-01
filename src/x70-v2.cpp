@@ -98,6 +98,12 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	law.set.pan_only = set.pan_only || tilt_reversed;
 }
 
+bool x70v2_state::shot_ask(double t, float margin, float weight, float &x, float &y)
+{
+	row.shot_w = weight;
+	return shot.ask(t_now, t, margin, hist, geom, x, y);
+}
+
 void x70v2_state::frame(double t, bool ok, float dx, float dy, float conf)
 {
 	gm_recent.push_back({t, ok ? dx : 0.0f, ok ? dy : 0.0f, ok ? conf : 0.0f});
@@ -634,7 +640,7 @@ void x70v2_state::update_status(double now, x70::head_dev *dev, presenter_tracke
 		const bool at_once = st.level == x70::status_level::problem ||
 				     shown.level == x70::status_level::problem || st.id == x70::st_driving ||
 				     st.id == x70::st_preset || st.id == x70::st_paused ||
-				     st.id == x70::st_calibrating || st.id == x70::st_off;
+				     st.id == x70::st_calibrating || st.id == x70::st_blocked || st.id == x70::st_off;
 		if (shown_since < 0.0 || st.id == shown.id || at_once || now - shown_since >= STATUS_DWELL_S) {
 			if (st.id != shown.id || shown_since < 0.0)
 				shown_since = now;
@@ -778,6 +784,7 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 				    r.t - prev.t, lens_p - prev.pan);
 		}
 		hist.add({r.t, lens_p, lens_t, vlp, vlt});
+		shot.lens(r.t, lens_p, lens_t);
 		lag_meter.reported(r.t,
 				   r.vpan); // the motor's own speed: what the head's profile made of the speeds sent
 		sent_path.reported(r.t, r.pan, r.tilt, r.vpan, r.vtilt);
@@ -913,6 +920,7 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 		if (est.update(em, geom, hist)) {
 			minute_meas++;
 			meas_t = now;
+			shot.look(m.t, m.x, m.y_head);
 		}
 	}
 	est.expire(now, 1.5);
@@ -980,8 +988,13 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	}
 	in.width_deg = geom.width_deg();
 	in.height_deg = geom.height_deg();
-	in.frame_x_deg = geom.pan_of(set.frame_x * (float)width);
-	in.head_y_deg = geom.tilt_of(x70::head_place(set.head_y, crown / (float)height) * (float)height);
+	// Where he belongs is meant in the picture that goes out: with the smooth shot on, that is a crop of the camera's.
+	const float closer = shot.closer();
+	const float place_y = x70::head_place(set.head_y, closer * crown / (float)height);
+	belongs_x = 0.5f + (set.frame_x - 0.5f) / closer;
+	belongs_y = 0.5f + (place_y - 0.5f) / closer;
+	in.frame_x_deg = geom.pan_of(belongs_x * (float)width);
+	in.head_y_deg = geom.tilt_of(belongs_y * (float)height);
 	in.head_cut = head_cut;
 	// Pan that turns the picture the wrong way runs away: every correction moves him further off, and the next is
 	// bigger (about 14 degrees in 2 s on the X70's own feed, where the off-air check never holds). Hold the head
@@ -990,6 +1003,8 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	const bool pan_hold = pan_reversed || (pan_dir_score <= -1 && now - dir_ev_t[0] < 3.0);
 	in.obeyed = !held && !pan_hold;
 	in.precise = following;
+	shot.tick(now, hist, geom, seen && !held && !paused, !set.pan_only && !tilt_reversed, in.frame_x_deg,
+		  in.head_y_deg);
 	{ // where the camera points is not being heard: what the law is told about him is old
 		x70::head_history::sample nr{};
 		in.cam_unknown = !hist.latest(nr) || now - nr.t > x70::head_history::GAP_S;
@@ -1117,6 +1132,12 @@ void x70v2_state::log_decisions(const x70::law_input &in)
 				say(by_tracker, "follow", LOG_INFO,
 				    "camera follows: he is far off (%.0f%% %s of the framing point), catching up",
 				    std::fabs(off), side);
+			else if (lw.start_why == x70::START_SOFT)
+				say(by_tracker, "follow", LOG_INFO,
+				    "camera follows (he moves %s at %.2f body heights/s, pace %.2f, %.0f%% off the framing "
+				    "point: softly, from the start)",
+				    in.subj_vpan > 0 ? "right" : "left", std::fabs(in.subj_vpan) / bh,
+				    std::fabs(lw.pace) / bh, std::fabs(off));
 			else if (lw.start_why == x70::START_DRIFT)
 				say(by_tracker, "follow", LOG_INFO,
 				    "camera follows: he drifted slowly %s out of the comfort box and kept going (%.0f%% off)",
@@ -1497,7 +1518,8 @@ void x70v2_state::session_open(double now)
 		"gm_conf,protocol,motor_pan,motor_tilt,"
 		"subj_pace,subj_age,precise,law_flags,start_why,vff,trim,v_rule,head_st_pan,head_st_tilt,head_flags,"
 		"link_up,on_air,paused,head_cut,status_id,pt_x0,pt_y0,pt_x1,pt_y1,gm_dy,gm_t,tilt_check,pan_check,"
-		"tilt_reversed,pan_reversed,tilt_scale,tilt_sure,head_lag_ms,sent_vpan,report_age_ms\n");
+		"tilt_reversed,pan_reversed,tilt_scale,tilt_sure,head_lag_ms,sent_vpan,report_age_ms,"
+		"shot_t,shot_x,shot_y,shot_w\n");
 	events = os_fopen((base + ".events.csv").c_str(), "w");
 	if (events) {
 		fprintf(events,
@@ -1529,7 +1551,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		"%.3f,%u,%u,%d,%d,%d,%d,%d,%.4f,%.4f,%.3f,%.3f,%.4f,%.3f,%.3f,%.4f,%.3f,%.4f,%.4f,%.3f,%.3f,%d,%d,%.1f,"
 		"%.3f,%.3f,%d,%d,%.0f,%d,%.2f,%.2f,%d,%.4f,%.4f,"
 		"%.3f,%.3f,%d,%u,%d,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%.2f,%.3f,%.2f,%.2f,%d,%d,"
-		"%.3f,%d,%.0f,%.3f,%.0f\n",
+		"%.3f,%d,%.0f,%.3f,%.0f,%.3f,%.4f,%.4f,%.2f\n",
 		now, width, height, (int)o.active, (int)o.found, (int)o.calibrating, (int)o.held, o.held_reason,
 		o.cam_pan, o.cam_tilt, o.cam_vpan, o.cam_vtilt, o.subj_pan, o.subj_vpan, o.subj_vq, o.subj_head,
 		o.body_deg, o.law.err_pan, o.law.err_tilt, o.law.vpan, o.law.vtilt, (int)o.law.pmode, (int)o.law.tmode,
@@ -1540,7 +1562,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		r.pt_ok ? r.pt_x0 : -1.0f, r.pt_ok ? r.pt_y0 : -1.0f, r.pt_ok ? r.pt_x1 : -1.0f,
 		r.pt_ok ? r.pt_y1 : -1.0f, r.gm_dy, r.gm_t, dir_last_ratio[1], dir_last_ratio[0], (int)tilt_reversed,
 		(int)pan_reversed, tilt_k, (int)tilt_sure, lag_meter.lag() < 0.0f ? -1.0f : 1000.0f * lag_meter.lag(),
-		r.sent_vpan, r.report_age_ms);
+		r.sent_vpan, r.report_age_ms, shot.said_t, shot.said_x, shot.said_y, r.shot_w);
 	if (++session_rows % 30 == 0)
 		fflush(session); // once a second: a crash loses at most a second
 }

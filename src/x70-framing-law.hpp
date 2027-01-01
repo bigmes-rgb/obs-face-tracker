@@ -92,8 +92,24 @@ struct law_settings
 	      plan_effort = 0.002f;
 	float plan_end = 0.0f; // weight of where a move ends: near the framing point (0.3 of the comfort box); off: it
 			       // kept the camera creeping after he stopped
-	float tilt_reframe_speed = 0.025f; // heights / s
-	float tilt_reframe_after = 2.0f;   // s outside the band before a tilt reframe
+	// The operator's hand (Lively; hand_k 0: off). The rules above decide: wait, then go. That is late on a small move,
+	// and quick when it goes. Whether a move is a lean or the start of a walk cannot be told in its first third of a
+	// second (27 Dec 2026, eight recordings: his speed, how far he is from his usual place, and hips against shoulders
+	// together find a lean 60 to 70 times in 100), and an operator does not guess either: he sets off softly at once,
+	// commits as it becomes a real move, and lets it run out when the man comes back by himself.
+	// So the pan speed is one smooth motion from two pulls, eased twice: how far off he is (hand_k; next to nothing
+	// near the framing point, half of it at the edge of the comfort box), and his own speed, as far as he has really left
+	// his place.
+	float hand_k = 0.0f;                       // 1/s: the pull of being off
+	float hand_ff = 0.4f;                      // share of his speed taken on, once he has left his place ...
+	float hand_near = 0.06f, hand_far = 0.62f; // ... none and all of it at this many body heights from there
+	float hand_place = 8.0f;                   // s his place is averaged over
+	float hand_up = 0.4f, hand_down = 0.15f;   // s his speed is averaged over as he gets faster, and slower
+	float hand_wait = 1.0f;                    // s: he is on his way back and there within about this: let him
+	float hand_min = 0.02f;                    // widths / s: a pull below this starts nothing
+	float hand_rate = 9.0f;                    // 1/s: how quickly the hand follows the pulls (each of two easings)
+	float tilt_reframe_speed = 0.025f;         // heights / s
+	float tilt_reframe_after = 2.0f;           // s outside the band before a tilt reframe
 };
 
 void feel_calm(law_settings &s);
@@ -161,6 +177,7 @@ enum law_start : int {
 	START_WALK = 1,  // he walks out of the comfort box (travelling, moved, heading out)
 	START_FAR = 2,   // he is far off the framing point
 	START_DRIFT = 3, // he drifted slowly out of the comfort box and kept going
+	START_SOFT = 4,  // the operator's hand: he moved, and the camera sets off softly with him
 };
 enum law_flag : unsigned {
 	LF_FAST = 1u << 0,          // he travels (faster than v_on, the same way long enough to count)
@@ -215,8 +232,14 @@ private:
 	float walk_t = 9.0f;    // s since he last travelled the way the camera follows
 	float move_p0 = 0.0f;   // where he stood when the move the camera makes now began, degrees on the stage
 	bool gliding = false;   // that move may still be a lean: gently
-	bool drift_out = false; // outside the comfort box (not following): watching for a slow drift
-	float drift_p0 = 0.0f;  // where he was, on the stage, nearest the box since he left it
+	// the operator's hand (law_settings::hand_k)
+	bool hand_ok = false;  // on; not while catching up with him from far off, and not just after he was found
+	bool hand_on = false;  // the camera moves
+	float hand_mid = 0.0f; // his place: where he has been lately, degrees on the stage
+	float hand_his = 0.0f; // his speed, averaged
+	float hand_v = 0.0f, hand_a = 0.0f; // the hand's speed, and how that changes, degrees / s and / s^2
+	bool drift_out = false;             // outside the comfort box (not following): watching for a slow drift
+	float drift_p0 = 0.0f;              // where he was, on the stage, nearest the box since he left it
 	int drift_side = 0;
 	bool catching = false; // following because he was far off: brought back near the framing point
 	float seen_for = 0.0f; // s he has been found without a break (see REACQUIRE_S)

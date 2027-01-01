@@ -19,6 +19,15 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-law.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-law
           ./test-x70-law tests/data/footage-2026-11-28.csv
+      - name: Every tooltip and help text can wrap (a plain one is a single line as wide as the screen)
+        run: python3 tools/check_tips.py
+      - name: The smooth shot's planner (where the outgoing picture looks; made-up movement; the motor alone must fail)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-shot.cpp src/x70-shot-planner.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-shot
+          ./test-x70-shot
+          # the same checks with the crop left in the middle: the motor alone must not pass them all
+          if ./test-x70-shot motor > shot-motor-alone.txt; then echo "the motor alone passed every check"; exit 1; fi
+          tail -n 1 shot-motor-alone.txt
       - name: Steady following on the 6 Dec sermon (his real walk in a 9 degree picture; surges, small corrections, framing)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon
@@ -153,10 +162,6 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor
           ./test-pose-anchor
-      - name: The size of the detector's input (some grey under every picture, or it misses small people)
-        run: |
-          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-detector-input.cpp -o test-detector-input
-          ./test-detector-input
       - name: How often the detector, the follower and the pose run
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-work-pace.cpp -o test-work-pace
@@ -165,16 +170,29 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-wide-fallback.cpp -o test-wide-fallback
           ./test-wide-fallback
+      - name: Is the X70 the camera on air, and how late the program picture comes in (the smooth shot)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-feed-match.cpp src/x70-feed-match.cpp -o test-x70-feed-match
+          ./test-x70-feed-match
+      - name: When the dock says that OBS shows pictures late
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-late-pictures.cpp -o test-x70-late-pictures
+          ./test-x70-late-pictures
+      - name: The picture goes into the person detector whole, with some grey beside it
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-person-detect-fit.cpp -o test-person-detect-fit
+          ./test-person-detect-fit
       - name: The plugin's X70 glue end to end (self-calibration, following, off air, Calibrate button, telemetry, reversed tilt)
         run: |
           INC="-Istub -Iobs-src/libobs -Isrc"
-          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror $INC tests/test-x70-v2.cpp tests/obs-stubs-v2.cpp src/x70-v2.cpp src/x70-shot-desk.cpp src/x70-shot-planner.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-calibration.cpp src/x70-status.cpp src/presenter-tracker.cpp src/ptz-backend.cpp -lpthread -o test-x70-v2
           ./test-x70-v2 sessions
           ./test-x70-v2 sessions-detector detector-only
           ./test-x70-v2 sessions-own-feed own-feed
           ./test-x70-v2 sessions-slow-looks slow-looks
           ./test-x70-v2 sessions-stored-delay stored-delay
           ./test-x70-v2 sessions-predictive predictive
+          ./test-x70-v2 sessions-lively lively
           # a head with its tilt direction set the wrong way round (6 Dec 2026): found, tilt held, freed once fixed
           ./test-x70-v2 sessions-tilt tilt-reversed
           # a head with its pan reversed: held at once (on the X70's own feed nothing else stops it), red, freed once fixed
@@ -191,6 +209,8 @@ jobs:
           ./test-x70-v2 sessions-head-reports-stop head-reports-stop
           # he walks one way, stands, walks back: the gears' play is taken up gently (the picture jolted at each start)
           ./test-x70-v2 sessions-turn-round turn-round
+          # the smooth shot: the picture that goes out a second later is nearer to him and softer than the camera's own
+          ./test-x70-v2 sessions-smooth-shot smooth-shot
           # a calibration from another zoom and tilt's scale off (20 Dec 2026): both measured from the picture in a few moves
           ./test-x70-v2 sessions-scale picture-scale
           python3 tools/score_recording.py sessions/*.csv
@@ -200,7 +220,7 @@ jobs:
           # the interface between the plugin and its tracking core must not change unnoticed
           python3 tools/brain_abi.py
           INC="-Istub -Iobs-src/libobs -Isrc"
-          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp"
+          CORE="src/presenter-tracker.cpp src/x70-stage-estimator.cpp src/x70-framing-law.cpp src/x70-global-motion.cpp src/x70-calibration.cpp src/x70-status.cpp src/x70-v2.cpp src/x70-shot-desk.cpp src/x70-shot-planner.cpp src/x70-fast-line.cpp src/x70-telemetry.cpp"
           # the tracking core as the release ships it, in two builds
           for b in 101 102; do
             g++ -O2 -std=c++17 -shared -fPIC -fvisibility=hidden -Wall -Wextra -Werror -DX70_BRAIN_LIBRARY -DX70_BUILD=$b $INC src/x70-brain-core.cpp $CORE -o x70-brain-$b.so

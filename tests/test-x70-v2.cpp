@@ -1117,14 +1117,17 @@ static int turn_round_test(const std::string &dir)
 	return failures;
 }
 
-// The smooth shot: the stream goes out two seconds late, and for each picture going out the core says where in the camera's
-// picture it should look (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a
-// spell without the head's reports, Release. What a viewer sees must be nearer to him and softer than the camera's own
-// picture, never outside the room the crop has, and never with a jump.
-static int smooth_shot_test(const std::string &dir)
+// The smooth shot: for each picture going out the core says where in the camera's picture it should look
+// (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a spell without the head's
+// reports, Release. What a viewer sees must be nearer to him, sooner with him and softer than the camera's own picture,
+// never outside the room the crop has, and never with a jump.
+// late: how long after the X70's own feed the picture goes out. Nothing is held back: the program shows a moment a
+// little BEFORE the own feed does (0.055 s in the church). 2.0: an older plugin whose filter still holds the stream
+// back, with this tracking core ("Update tracking").
+static int smooth_shot_test(const std::string &dir, double late)
 {
-	printf("== the smooth shot: the picture that goes out two seconds later, against the camera's own\n");
-	const double late = 2.0;
+	const bool live = late < 0.6;
+	printf("== the smooth shot, the picture going out %+.3f s after the own feed's, against the camera's own\n", late);
 	const float hfov = 13.0f, room = 0.08f, out_w = hfov / (1.0f + 2.0f * room);
 	one_person_rig r(dir, hfov);
 	r.tilt_k_true = 1.0f;
@@ -1222,15 +1225,57 @@ static int smooth_shot_test(const std::string &dir)
 	show("a walk:", walk);
 	show("a walk, reports missing:", spell);
 	show("all of it:", all);
+	// how long after him the picture (and the camera alone) sets off: where its speed goes best with his
+	const auto behind = [&](bool cam) {
+		double best = -2.0, at = 0.0;
+		for (int lag = 0; lag <= 90; lag++) { // (pictures, 60 a second)
+			double xy = 0, xx = 0, yy = 0;
+			for (size_t i = 6; i + 97 < shown.size(); i++) {
+				if (shown[i].t < 11.0 || shown[i].t > 32.0)
+					continue;
+				const auto h = [&](size_t k) { return sub[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov; };
+				const auto q = [&](size_t k) {
+					return cam ? lens[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov : shown[k].mid / out_w;
+				};
+				const double a = h(i + 3) - h(i - 3), b = q(i + 3 + (size_t)lag) - q(i - 3 + (size_t)lag);
+				xy += a * b;
+				xx += a * a;
+				yy += b * b;
+			}
+			const double c = xy / std::sqrt(std::max(1e-12, xx * yy));
+			if (c > best) {
+				best = c;
+				at = lag / 60.0;
+			}
+		}
+		return (float)at;
+	};
+	const float lag = behind(false), lag_cam = behind(true);
+	printf("    sets off %.2f s after him (the camera alone %.2f)\n", lag, lag_cam);
 	check(unanswered == 0, "pictures it had no answer for", (double)unanswered, "0");
 	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.08");
 	check(all.off < 0.85f * all.off_cam, "off the middle on average (share of the camera's own)",
 	      all.off / all.off_cam, "< 0.85");
-	check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
 	check(walk.far < 0.9f * walk.far_cam, "a walk: nearer to him than the camera at the worst (share of it)",
 	      walk.far / walk.far_cam, "< 0.9");
-	check(lean.way < 0.5f * lean.way_cam, "a lean of 7 % and back: the picture's travel (share of the camera's)",
-	      lean.way / lean.way_cam, "< 0.5");
+	if (live) {
+		// (31 Dec 2026: the first live settings went along at 69 % of his speed; in a walk the picture stayed
+		// further behind him, 9.4 % of the width, than the camera did by itself, 6.4 %)
+		check(walk.off < 0.85f * walk.off_cam, "a walk: off the middle on average (share of the camera's own)",
+		      walk.off / walk.off_cam, "< 0.85");
+		check(step.off < 0.9f * step.off_cam, "a step: off the middle on average (share of the camera's own)",
+		      step.off / step.off_cam, "< 0.9");
+		check(lag < 0.36f && lag < 0.62f * lag_cam, "it sets off with him (s after him)", lag,
+		      "< 0.36, and < 0.62 of the camera's");
+		// (what comes in the next second is not known: it goes with a lean, but softly)
+		check(lean.push < 0.6f * lean.push_cam, "a lean of 7 % and back: the hardest push (share of the camera's)",
+		      lean.push / lean.push_cam, "< 0.6");
+	} else {
+		check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
+		check(lean.way < 0.5f * lean.way_cam,
+		      "a lean of 7 % and back: the picture's travel (share of the camera's)", lean.way / lean.way_cam,
+		      "< 0.5");
+	}
 	check(std::max(lean.push, std::max(step.push, walk.push)) < 0.35f, "never a jolt: the hardest push (widths/s2)",
 	      std::max(lean.push, std::max(step.push, walk.push)), "< 0.35");
 	check(spell.push < 1.2f * spell.push_cam, "reports missing in mid-walk: hardly harder than the camera itself",
@@ -1329,7 +1374,7 @@ int main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[2], "turn-round") == 0)
 		return turn_round_test(dir);
 	if (argc > 2 && strcmp(argv[2], "smooth-shot") == 0)
-		return smooth_shot_test(dir);
+		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <QAction>
@@ -907,85 +908,63 @@ static bool ndi_outputs_on()
 void FTDock::updateShot()
 {
 	const x70shot::state_s s = x70shot::state();
-	// switched off during the stream, its delay stayed; the stream is over
-	if (s.there && s.enabled && !s.crop && !obs_is_live())
-		x70shot::switch_off(false);
-	const bool on = s.there && s.enabled && s.crop;
+	const bool on = s.there && s.on;
 	QString line;
-	int level = 0;
-	if (on && s.filling) {
-		line = obs_module_text("Smooth shot: starting");
-		level = 2;
-	} else if (on && s.steering) {
-		line = obs_module_text("Smooth shot: on, placing the X70's picture");
-		level = 1;
-	} else if (on && s.on_air) {
+	int level = 1;
+	if (!on) {
+		line = obs_module_text("Smooth shot: off");
+		level = 0;
+	} else if (s.steering) {
+		line = obs_module_text("Smooth shot: on, moving with them");
+	} else if (s.on_air) {
 		line = obs_module_text("Smooth shot: on, waiting for somebody to follow");
 		level = 2;
-	} else if (on) {
+	} else {
 		line = obs_module_text("Smooth shot: on (another camera is on air)");
-		level = 1;
-	} else if (s.there && s.enabled)
-		line = obs_module_text("Smooth shot: off (still 2 s late until the stream ends)");
-	else
-		line = obs_module_text("Smooth shot: off");
+	}
 	tools->set_shot(
 		line, level, obs_module_text(on ? "Switch off" : "Switch on"),
 		obs_module_text(
-			"The stream and the recording run two seconds late, picture and sound together. In that time the "
-			"plugin already sees where the presenter goes, and places the X70's picture the way a good "
-			"camera operator would. The X70's picture is shown a little closer; the other cameras stay as "
-			"they are. Switch it on before you go live. It stays on for the next time."));
+			"While the X70 is on air, a small live crop goes with the presenter at once and softly, and the "
+			"motor follows underneath. Nothing is delayed. The X70's picture is shown a little closer; the "
+			"other cameras stay as they are. You can switch it on or off at any time, also while you are "
+			"live. It stays on for the next time."));
 }
 
 void FTDock::shotButtonClicked()
 {
 	const x70shot::state_s s = x70shot::state();
-	if (s.there && s.enabled && s.crop) {
-		x70shot::switch_off(obs_is_live());
+	if (s.there && s.on) {
+		x70shot::switch_off();
 		updateShot();
 		return;
 	}
+	OBSSource filter = get_source();
+	obs_source_t *scene = obs_frontend_get_current_scene();
+	const std::vector<std::string> c = x70shot::choices(scene, filter ? obs_filter_get_parent(filter) : nullptr);
+	obs_source_release(scene);
 	QString name;
-	if (s.there && s.enabled) { // its delay is still running
-		name = QString::fromUtf8(s.source);
-	} else {
-		OBSSource filter = get_source();
-		obs_source_t *scene = obs_frontend_get_current_scene();
-		const std::vector<std::string> c =
-			x70shot::choices(scene, filter ? obs_filter_get_parent(filter) : nullptr);
-		obs_source_release(scene);
-		if (c.empty()) {
-			QMessageBox::information(
-				this, obs_module_text("Smooth shot"),
-				obs_module_text(
-					"There is no camera or capture card to be seen in this scene. Go to the "
-					"scene you stream, then switch it on."));
-			return;
-		}
+	if (s.there && (c.empty() || std::find(c.begin(), c.end(), s.source) != c.end())) {
+		name = QString::fromUtf8(s.source); // (where it was before)
+	} else if (c.empty()) {
+		QMessageBox::information(this, obs_module_text("Smooth shot"),
+					 obs_module_text("There is no camera or capture card to be seen in this scene. Go "
+							 "to the scene you stream, then switch it on."));
+		return;
+	} else if (c.size() == 1) {
 		name = QString::fromStdString(c[0]);
-		if (c.size() > 1) {
-			QMenu menu(this);
-			menu.addSection(obs_module_text("Which one is the picture you stream?"));
-			for (const std::string &n : c)
-				menu.addAction(QString::fromStdString(n))->setData(QString::fromStdString(n));
-			const QAction *a = menu.exec(QCursor::pos());
-			if (!a)
-				return;
-			name = a->data().toString();
-		}
-		if (!ok_if_live(this, obs_module_text("Smooth shot while OBS is live?"),
-				obs_module_text(
-					"The stream stands still for two seconds, once, and runs two seconds late "
-					"from then on."),
-				obs_module_text("Switch it on")))
+	} else {
+		QMenu menu(this);
+		menu.addSection(obs_module_text("Which one is the picture you stream?"));
+		for (const std::string &n : c)
+			menu.addAction(QString::fromStdString(n))->setData(QString::fromStdString(n));
+		const QAction *a = menu.exec(QCursor::pos());
+		if (!a)
 			return;
+		name = a->data().toString();
 	}
 	x70shot::switch_on(name.toUtf8().constData());
 	updateShot();
-	// A picture OBS is late with is missed twice with the smooth shot: when it comes in and when it goes out.
-	if (ndi_outputs_on())
-		askNdiOff();
 }
 
 // OBS shows pictures late: said while it does, with the one thing a press can change.

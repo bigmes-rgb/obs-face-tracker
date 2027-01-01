@@ -103,6 +103,25 @@ void feed_match::program(feed_thumb &&f)
 		progs.clear();
 		judged = 0;
 	}
+	feed_cut(f, live_q);
+	float like = -1.0f;
+	for (size_t i = owns.size(), k = 0; i > 0 && k < 4; i--, k++) { // (the newest: the same moment, or a little before)
+		feed_cut(owns[i - 1], own_p);
+		like = std::max(like, feed_alike(live_q, own_p));
+	}
+	const bool fresh = !owns.empty() && std::fabs(owns.back().t - f.t) < 0.5;
+	const bool jump = !live_have || feed_alike(live_q, live_p) < 0.5f;
+	if (jump && fresh) {
+		live_on = like > 0.5f;
+		live_w = live_on ? 1.0f : 0.0f;
+	} else if (on != live_on && fresh && (on ? like > 0.6f : like < 0.3f)) {
+		live_on = on;
+	}
+	const float dt = (float)std::min(0.1, std::max(0.0, f.t - live_t)), to = live_on ? 1.0f : 0.0f;
+	live_w += std::max(-2.0f * dt, std::min(2.0f * dt, to - live_w));
+	live_p = live_q;
+	live_have = true;
+	live_t = f.t;
 	progs.push_back(std::move(f));
 	while (judged > 0 && progs.size() > 2 && progs.front().t < progs.back().t - 1.0) {
 		progs.pop_front();

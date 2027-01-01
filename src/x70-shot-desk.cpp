@@ -4,7 +4,20 @@
 
 namespace x70 {
 
-shot_desk::shot_desk() : pan(shot_settings::pan()), tilt(shot_settings::tilt()) {}
+// Nothing is held back: what is known of him ends before the picture that goes out (shot_settings::for_hold).
+shot_desk::shot_desk() : pan(shot_settings::for_hold(0.0f)), tilt(shot_settings::tilt_for_hold(0.0f)) {}
+
+// "Update tracking" brings a new tracking core to a plugin whose filter still holds the picture back: it gets the
+// settings made for that.
+void shot_desk::settings_for(double hold)
+{
+	const bool h = hold > (held ? 0.6 : 0.9);
+	if (h == held)
+		return;
+	held = h;
+	pan = shot_planner(shot_settings::for_hold(h ? 2.0f : 0.0f));
+	tilt = shot_planner(shot_settings::tilt_for_hold(h ? 2.0f : 0.0f));
+}
 
 void shot_desk::reset()
 {
@@ -42,7 +55,7 @@ void shot_desk::tick(double now, const head_history &h, const camera_geometry &g
 		return;
 	}
 	// A place is put on the stage once the head's reports cover the moment of its picture (a few hundredths of a
-	// second later): the picture goes out two seconds after it came in, there is time to do it right.
+	// second after it was taken, so long before the picture itself is here: nothing waits for it).
 	head_history::sample nr{};
 	if (!h.latest(nr))
 		return;
@@ -68,6 +81,7 @@ bool shot_desk::ask(double now, double t_arrival, float margin, const head_histo
 	x = y = 0.0f;
 	asked = now;
 	margin_in_use = margin = std::max(0.0f, std::min(0.2f, margin));
+	settings_for(now - t_arrival);
 	const double tc = t_arrival - g.video_delay;
 	said_t = tc;
 	if (!g.valid() || h.empty()) {

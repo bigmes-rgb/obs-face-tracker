@@ -2,6 +2,97 @@
 
 `src/x70-shot-planner.hpp/.cpp`, tests in `tests/test-x70-shot.cpp`.
 
+## The motor following the picture (for after Sunday; off unless switched on)
+
+**It works, it is bounded, and it buys what the motor was costing: a long walk. It does not bring the out-and-back
+moves down, and on real movement its gain in centring is small.** The live settings for Sunday are not touched by
+any of this: with the switch off every check gives the same values as before.
+
+What it is. The smooth shot plans where the outgoing picture looks, and so far the motor did its own thing under it
+(the framing law, which sets off about a second after the person) while the crop bridged the two. With
+`x70v2_state::shot_leads` on (from the plugin: the core's `ext("shot-leads", "1")`), the head is turned after the
+*picture*: the pan speed sent is the planned picture's own speed plus a pull towards where it will look
+(`lead_pull`, `lead_ahead`, eased over `lead_ease`; it sets off for 3 % of the width or a picture faster than 1 % a
+second and rests within 0.4 %). The crop then stays in the middle of its room (never more than 4.5 % out in the loop
+test) instead of waiting at its end for the motor. Pan only; tilt is the law's as before.
+
+It leads only while a live crop is being asked for, the person is seen and the head's reports come in. In every
+other case the framing law turns the head as always: nobody asks for the crop (within a second), the person is not
+seen, the head is held, and **whenever the head's reports are missing** (a place that is only carried forward is not
+chased). The law runs alongside all the time, so it is ready, and while the motor leads it is never slower towards
+the person than the law would be once they are more than 15 % off the camera's middle: the picture is soft and may
+be behind a sudden dash, the head must not lose them for it.
+
+What was learnt on the way:
+
+- **The plan must keep its wariness of the camera.** The first idea was to free the plan from the motor altogether
+  (the head taken to go where the plan went, the person's whole speed in a walk whatever the motor does). The
+  picture got rougher (rms push 14 to 17 against 10.6) and no nearer. It is the plan expecting the camera to lag
+  that keeps the two together and the loop soft; the settings for this mode (`shot_settings::live_led()`) are the
+  live ones with a few numbers changed, not a different plan.
+- **What it buys is closing while moving.** With the motor coming along, the picture can close what it is behind
+  while it moves, fast (over 0.7 s, up to half its speed again), where the live settings must go easy on the room.
+- **What is left in a short move is the start, not the motor.** On real movement most moves last a second or two, and
+  the person is off by about their speed times the 0.35 s until the picture has set off. No motor changes that.
+- **Out-and-back moves are the plan's policy, not the motor's.** Going with a move from its first moment means going
+  back when it was a lean. This mode leaves that where it is.
+
+The plugin's loop test with it (`./test-x70-v2 <dir> smooth-shot-led`; off the middle in % of the width):
+
+| | the law alone | the live crop, as set for Sunday | the motor follows the picture |
+|---|---|---|---|
+| a walk of half a picture, then standing | 6.4 | 5.5 | **3.5** |
+| ... at the worst | 18.1 | 15.8 | 14.7 |
+| a step | 4.3 | 2.6 | 2.4 |
+| a lean and back | 2.6 | 1.3 | 1.6 |
+| a walk with the head's reports missing for 1.2 s | 6.5 | 7.5 | **5.1** |
+| ... at the worst | 23.8 | 25.8 | 17.6 |
+| all of it | 4.7 | 3.8 | **2.6** |
+| sets off after them | 0.60 s | 0.35 s | 0.35 s |
+| hardest push: lean, step, walk | 0.66 | 0.33 | 0.34 |
+| ... with the reports missing | 0.68 | 0.72 | 0.57 |
+| the crop at most out of the middle | | 6.9 % | 4.4 % |
+
+The same loop on recorded movement that the search of its settings has not seen (`tools/shot-lab/looprec.cpp`: the
+real core and law, the loop test's simulated head, the crop asked for every frame; columns as in "Centring" below,
+"late" = late travel):
+
+| | off | >12 % | walking | lag all / small | begun after | late | hard | standing | moves | push | back |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| five held-out services: the law alone | 5.63 | 8.4 | 7.1 | 0.72 / 0.72 | 1.40 | 49 | 7.4 | 17 %, 1.06 / 3.01 | 11 | 10.1 | 1.8 |
+| ... the live crop as set | 3.98 | 3.6 | 5.6 | 0.38 / 0.36 | 0.37 | 37 | 2.6 | 18 %, 1.11 / 3.07 | 17 | 9.8 | 3.5 |
+| ... **the motor follows the picture** | 3.74 | 2.5 | 5.3 | 0.38 / 0.36 | 0.35 | 39 | 3.0 | 17 %, 1.10 / 2.98 | 18 | 9.7 | 3.7 |
+| 31 Dec, first part: the law alone | 4.93 | 4.5 | 5.4 | 0.79 / 0.78 | 1.73 | 30 | 4.8 | 16 %, 0.91 / 2.61 | 8 | 8.0 | 1.8 |
+| ... the live crop as set | 3.35 | 0.9 | 4.3 | 0.41 / 0.40 | 0.43 | 16 | 0.4 | 16 %, 0.81 / 2.32 | 14 | 6.7 | 3.7 |
+| ... **the motor follows the picture** | 3.21 | 0.6 | 4.2 | 0.43 / 0.40 | 0.39 | 20 | 0.3 | 15 %, 0.83 / 2.28 | 14 | 7.0 | 3.6 |
+| 31 Dec, late part (without the piece searched on): the live crop as set | 2.92 | 1.8 | 5.2 | 0.41 / 0.42 | 0.46 | 17 | 0.2 | 9 %, 0.59 / 1.45 | 8 | 5.6 | 1.8 |
+| ... **the motor follows the picture** | 2.74 | 1.1 | 5.0 | 0.40 / 0.41 | 0.60 | 20 | 0.4 | 9 %, 0.59 / 1.36 | 8 | 5.9 | 1.9 |
+
+- **Centring:** 0.14 to 0.24 % of the width nearer on average, and a third less of the time beyond 12 % off.
+- **A long walk:** 3.5 % against 5.5 % in the loop test. The two prices named for this job were this one and the
+  out-and-back moves; the first comes down, the second does not (3.6 to 3.7 a minute against 3.5 to 3.7).
+- **Softness and calm:** the same within a few tenths; on the held-out services 0.4 more hard pushes a minute (all
+  of them against the person's direction), on the late part 0.2 more.
+- **The start of a move:** earlier on two of the three (0.35 against 0.37 s, 0.39 against 0.43 s), **later on the
+  late part of 31 December (0.60 against 0.46 s)**, where the lag measure does not move. The settings take less of
+  the person's speed at first; on slow moves the picture then passes the 1.5 % a second that counts as "begun"
+  later. Not resolved.
+- Late travel is a little higher everywhere (the picture catches up while it moves).
+
+Not proven, and what the plugin has to do:
+
+- Nothing of this has turned a real head. The loop's head is the test's simulation; gear play, the real head's
+  answer time and Wi-Fi are as that simulation has them.
+- The plugin has to call `ext("shot-leads", "1")` for a setting of its own, and should say in the session log when
+  the head is led. Switching it starts the picture afresh (one cut of the crop).
+- Tilt is not led. The servo's numbers were searched with the Lively feel only.
+- One run in many, with the automatic calibration answering at an unlucky moment (its solver is on a thread of its
+  own), had the person leave the picture on a violent swing in a close shot before the safety net was in. With the
+  net, and the law no longer reset when the lead ends, no run has lost them; the loop test checks that they are
+  followed all the way, also when the crop stops being asked for in mid-walk (`smooth-shot-handover`).
+- The searches used two services, a piece of the late part of 31 December and the made-up loop; everything in the
+  second table is movement they have not seen.
+
 ## The live settings as set for Sunday (2 January)
 
 **Changed after this was written:** `margin_plan` 0.78 (here 0.93), `hard_price` 0.5 (0.6), `land_fade` 0.45 s (0.4).

@@ -21,6 +21,9 @@ run the plugin. The movement recordings the searches ran on are not in the repos
 Python (numpy):
 
 - `felt.py`: the measures, "what a viewer notices".
+- `looprec.cpp` (`make-loop.sh`) and `loop.py`: the plugin's own loop (the real core and law, the loop test's simulated
+  head) on a recorded movement, with the crop asked for every frame; `led=1` lets the motor follow the picture. The
+  closed-loop judge for anything that changes what the motor does.
 - `centring.py`: where the person is in the picture and how much of its room the crop uses, on a real service log, one
   row per candidate of `candidates.json`; `hard.py`: what the hard pushes on a log are.
 - `lag.py`: the measures for a picture that is not held back: how long after the person the picture sets off, hard

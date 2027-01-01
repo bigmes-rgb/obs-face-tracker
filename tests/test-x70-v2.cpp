@@ -1334,6 +1334,64 @@ static int smooth_shot_test(const std::string &dir, double late, bool led = fals
 	return failures ? 1 : 0;
 }
 
+// The motor follows the picture, and in the middle of a walk nobody asks for the crop any more (the filter is switched
+// off, OBS shows another source): within a second the framing law has the head again. He must stay followed and
+// in the picture, and be framed by the law as always afterwards.
+static int smooth_shot_handover_test(const std::string &dir)
+{
+	printf("== the motor follows the picture, and in mid-walk the crop is no longer asked for\n");
+	const float hfov = 13.0f, room = 0.08f;
+	one_person_rig r(dir, hfov);
+	{
+		x70v2_settings set = r.v2.set;
+		set.feel = "lively";
+		r.v2.apply(set, (uint32_t)W, (uint32_t)H);
+	}
+	r.v2.shot_leads = true;
+	const auto ease = [](double t, double a, double b) {
+		const double x = std::min(1.0, std::max(0.0, (t - a) / (b - a)));
+		return (float)(x * x * x * (10 - 15 * x + 6 * x * x));
+	};
+	const auto him = [&](double t) {
+		return 0.5f + 0.04f * std::sin(3.0f * (float)t) + 7.0f * ease(t, 12.0, 16.0);
+	};
+	double next_out = 6.0;
+	int not_followed = 0;
+	float far = 0.0f, fastest = 0.0f, prev = 0.0f, led_ms = 0.0f, late_led_ms = 0.0f;
+	for (double t = 0.0; t < 26.0; t += 0.001) {
+		const float s = him(t), phys = r.head.cam_p;
+		r.step(t, phys, s, true);
+		if (t > 8.0 && r.pt.state() != presenter_tracker::st_locked &&
+		    r.pt.state() != presenter_tracker::st_coast)
+			not_followed++;
+		if (t > 8.0) {
+			far = std::max(far, std::fabs(s - phys) / hfov);
+			fastest = std::max(fastest, std::fabs(phys - prev) * 1000.0f / hfov);
+		}
+		prev = phys;
+		led_ms += r.v2.leading && t < 14.0;
+		late_led_ms += r.v2.leading && t > 15.5;
+		if (t >= next_out && t < 14.0) { // asked until the middle of the walk
+			next_out += 1.0 / 60.0;
+			float x = 0.0f, y = 0.0f;
+			r.v2.shot_ask(t + 0.055, room, 1.0f, x, y);
+		}
+	}
+	const float end = std::fabs(him(25.9) - r.head.cam_p) / hfov;
+	r.finish();
+	check(led_ms > 5000.0f, "the head was turned after the picture while the crop was asked for (ms)", led_ms,
+	      "> 5000");
+	check(late_led_ms == 0.0f, "... and not from 1.5 s after the last asking on (ms)", late_led_ms, "0");
+	check(not_followed == 0, "he is followed all the way (milliseconds he was not)", (double)not_followed, "0");
+	check(far < 0.30f, "he stays well inside the camera's picture (off its middle at the worst, share)", far,
+	      "< 0.30");
+	check(fastest < 1.0f, "the head never races (its top speed, widths / s)", fastest, "< 1.0");
+	check(end < 0.11f, "10 s after the walk the law has him framed (off the camera's middle, share)", end,
+	      "< 0.11");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}
+
 // The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
 // blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
 // 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
@@ -1421,6 +1479,8 @@ int main(int argc, char **argv)
 		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055);
 	if (argc > 2 && strcmp(argv[2], "smooth-shot-led") == 0)
 		return smooth_shot_test(dir, -0.055, true);
+	if (argc > 2 && strcmp(argv[2], "smooth-shot-handover") == 0)
+		return smooth_shot_handover_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

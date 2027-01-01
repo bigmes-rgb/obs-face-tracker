@@ -297,7 +297,7 @@ void x70v2_state::start_auto_calibration(double now)
 		return;
 	// every 4 s until the picture width, delay and gear play are all known, then every 30 s
 	const double every = geom.valid() && delay_known && play_known ? 30.0 : 4.0;
-	if (now - auto_last_try < every)
+	if (!auto_cal || now - auto_last_try < every)
 		return;
 	const double t0 = now - 12.0;
 	double travel = 0.0;

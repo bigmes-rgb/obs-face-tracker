@@ -54,23 +54,26 @@ shot_settings shot_settings::live()
 // plan freed from the camera ('led' 1: the head taken to go where the plan went, his whole speed in a walk whatever
 // the motor does). The picture was rougher (rms push 14 to 17 against 10.6) and no nearer: it is the plan's own
 // wariness of the camera that keeps the two together and the loop soft. See docs/SHOT-PLANNER.md.
-// Searched in the plugin's loop (the real law and core, a simulated head) on the tuning recordings and its made-up
-// movements, with "nothing softer or calmer worse than with live()" as conditions, judged on the held-out ones.
-// What it found: with the motor coming along, the picture can close what it is behind while it moves, fast (over
-// 0.9 s, up to half its speed again), where live() must go easy on its room; and less of his speed at the start.
+// Searched in the plugin's loop (the real law and core, a simulated head) on the tuning recordings, a piece of the
+// late part of 31 December and its made-up movements, with "softness, calm, out-and-back moves and the start of a
+// move no worse than with live()" as conditions; judged on movement it has not seen (docs/SHOT-PLANNER.md). What
+// it found: with the motor coming along, the picture can close what it is behind while it moves, fast (over 0.7 s,
+// up to half its speed again), where live() must go easy on its room; it starts on less of a move, with less of
+// his speed.
 shot_settings shot_settings::live_led()
 {
 	shot_settings s = live();
-	s.stand = 0.052f;
-	s.with_share = 0.48f;
-	s.push = 0.016f;
-	s.hard_price = 0.54f;
-	s.close_s = 0.9f;
-	s.close_share = 0.5f;
-	s.land_fade = 0.53f;
-	s.walk_after = 0.13f;
-	s.cam_guess = 0.57f;
-	s.not_behind = 24.0f;
+	s.stand = 0.043f;
+	s.with_share = 0.45f;
+	s.push = 0.022f;
+	s.hard_price = 0.31f;
+	s.close_s = 0.69f;
+	s.close_share = 0.49f;
+	s.land_fade = 0.48f;
+	s.walk_after = 0.25f;
+	s.margin_plan = 0.88f;
+	s.cam_guess = 0.72f;
+	s.not_behind = 12.0f;
 	return s;
 }
 

@@ -64,14 +64,17 @@ struct x70v2_state
 	// ext("shot-leads"); off unless switched on). Only while a live crop is being asked for, he is seen and the
 	// head's reports come in: in every other case the framing law turns the head as always.
 	bool shot_leads = false;
+	// The automatic calibration (its solver runs on a thread of its own, so its answer comes at a moment that depends
+	// on the machine): off for runs that must give the same twice (tools/shot-lab/looprec.cpp).
+	bool auto_cal = true;
 	bool lead_moving = false, leading = false; // ... the head is being turned after the picture
 	// ... it aims at where the picture is planned to look lead_ahead s later (0: now; aiming ahead by what the
 	// head takes to answer brought the head a little nearer and the picture more pushes),
 	// at the picture's own speed plus lead_pull of what it is behind a second, eased over lead_ease s; it sets off
 	// for lead_start_w of the width or a picture faster than lead_start_v widths / s and rests again within
 	// lead_rest_w and lead_rest_v; from lead_far_w off the camera's middle the law's own speed counts too.
-	double lead_ahead = 0.0;
-	float lead_pull = 1.8f, lead_ease = 0.16f, lead_start_w = 0.03f, lead_start_v = 0.016f, lead_rest_w = 0.004f,
+	double lead_ahead = 0.025;
+	float lead_pull = 1.4f, lead_ease = 0.15f, lead_start_w = 0.03f, lead_start_v = 0.01f, lead_rest_w = 0.004f,
 	      lead_rest_v = 0.01f, lead_far_w = 0.15f;
 	float lead_v = 0.0f; // the speed asked of the head for the picture, eased
 	std::thread solver;

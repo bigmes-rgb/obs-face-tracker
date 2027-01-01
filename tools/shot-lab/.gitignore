@@ -9,3 +9,4 @@ sw/
 recordings/
 *.bin
 __pycache__/
+looprec

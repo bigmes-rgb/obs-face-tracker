@@ -220,6 +220,8 @@ jobs:
           ./test-x70-v2 sessions-smooth-shot-held smooth-shot 2.0
           # ... and with the motor following the planned picture (off unless switched on): nearer in a long walk, as soft
           ./test-x70-v2 sessions-smooth-shot-led smooth-shot-led
+          # ... and in mid-walk nobody asks for the crop any more: the framing law has the head again within a second
+          ./test-x70-v2 sessions-smooth-shot-handover smooth-shot-handover
           # a calibration from another zoom and tilt's scale off (20 Dec 2026): both measured from the picture in a few moves
           ./test-x70-v2 sessions-scale picture-scale
           python3 tools/score_recording.py sessions/*.csv

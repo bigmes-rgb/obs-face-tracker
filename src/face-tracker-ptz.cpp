@@ -966,8 +966,8 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	x70shot::tracker(s, [](void *who, double t, float margin, float weight, const x70shot::spot_s *spot, float &x,
 			       float &y) {
 		auto *f = (struct face_tracker_ptz *)who;
-		(void)spot; // (the desk in the tracking core does not take it yet)
-		return f->v2 && f->v2->shot(t, margin, weight, x, y);
+		const double at[3] = {spot ? spot->from : 0.0, spot ? spot->dx : 0.0, spot ? spot->dy : 0.0};
+		return f->v2 && f->v2->shot(t, margin, weight, x, y, spot ? at : nullptr);
 	});
 	x70shot::newer_pictures(s, [](void *who, x70shot::picture_s *p) {
 		face_tracker_manager *m = ((struct face_tracker_ptz *)who)->ftm;

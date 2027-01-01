@@ -155,12 +155,14 @@ public:
 			return true;
 		}
 		// The smooth shot: "<when the picture came in> <margin> <weight>" -> "<x> <y>", shares of the outgoing picture
-		// (x70-shot-desk.hpp)
+		// (x70-shot-desk.hpp). From a plugin that found him in that very picture there is more: "... <from> <dx> <dy>"
 		if (what && strcmp(what, "shot") == 0) {
 			double t = 0.0;
 			float margin = 0.0f, weight = 0.0f, x = 0.0f, y = 0.0f;
-			if (sscanf(in.c_str(), "%lf %f %f", &t, &margin, &weight) != 3 ||
-			    !v2.shot_ask(t, margin, weight, x, y))
+			x70::shot_desk::spot_s spot = {};
+			const int n = sscanf(in.c_str(), "%lf %f %f %lf %f %f", &t, &margin, &weight, &spot.from,
+					     &spot.dx, &spot.dy);
+			if (n < 3 || !v2.shot_ask(t, margin, weight, x, y, n == 6 ? &spot : nullptr))
 				return false;
 			char b[64];
 			snprintf(b, sizeof b, "%.6f %.6f", x, y);

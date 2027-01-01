@@ -34,7 +34,12 @@ void shot_desk::look(double t_arrival, float x, float y)
 {
 	if (waiting.size() >= 200)
 		waiting.pop_front();
-	waiting.push_back({t_arrival, x, y});
+	// (found on the spot in that picture, or a newer one, already: the same place once more)
+	if (t_arrival > spot_t + 1e-4)
+		waiting.push_back({t_arrival, x, y});
+	if (told.size() >= 8)
+		told.pop_front();
+	told.push_back({t_arrival, x, y});
 }
 
 void shot_desk::tick(double now, const head_history &h, const camera_geometry &g, bool ours, bool with_tilt,
@@ -45,8 +50,12 @@ void shot_desk::tick(double now, const head_history &h, const camera_geometry &g
 	tilt_too = with_tilt;
 	const float want = now - asked < 1.0 ? 1.0f + 2.0f * margin_in_use : 1.0f;
 	scale += std::max(-0.1f * dt, std::min(0.1f * dt, want - scale));
+	is_ours = ours;
+	belongs_x = frame_x_deg;
+	belongs_y = head_y_deg;
 	if (!ours) {
 		waiting.clear();
+		told.clear();
 		if (now - away_t > 0.05) {
 			away_t = now;
 			pan.lost(now - g.video_delay);
@@ -54,8 +63,15 @@ void shot_desk::tick(double now, const head_history &h, const camera_geometry &g
 		}
 		return;
 	}
-	// A place is put on the stage once the head's reports cover the moment of its picture (a few hundredths of a
-	// second after it was taken, so long before the picture itself is here: nothing waits for it).
+	place_looks(h, g);
+	while (!waiting.empty() && now - waiting.front().t > 1.5)
+		waiting.pop_front();
+}
+
+// A place is put on the stage once the head's reports cover the moment of its picture (a few hundredths of a second after
+// it was taken, so long before the picture itself is here: nothing waits for it).
+void shot_desk::place_looks(const head_history &h, const camera_geometry &g)
+{
 	head_history::sample nr{};
 	if (!h.latest(nr))
 		return;
@@ -68,15 +84,13 @@ void shot_desk::tick(double now, const head_history &h, const camera_geometry &g
 		float hp, ht;
 		if (h.spanned(tc) || !h.at(tc, hp, ht))
 			continue;
-		pan.him(tc, hp + g.pan_of(l.x) - frame_x_deg, 1.0f);
-		tilt.him(tc, ht + g.tilt_of(l.y) - head_y_deg, 1.0f);
+		pan.him(tc, hp + g.pan_of(l.x) - belongs_x, 1.0f);
+		tilt.him(tc, ht + g.tilt_of(l.y) - belongs_y, 1.0f);
 	}
-	while (!waiting.empty() && now - waiting.front().t > 1.5)
-		waiting.pop_front();
 }
 
 bool shot_desk::ask(double now, double t_arrival, float margin, const head_history &h, const camera_geometry &g,
-		    float &x, float &y)
+		    float &x, float &y, const spot_s *spot)
 {
 	x = y = 0.0f;
 	asked = now;
@@ -90,6 +104,15 @@ bool shot_desk::ask(double now, double t_arrival, float margin, const head_histo
 	}
 	const float w = g.width_deg() / (1.0f + 2.0f * margin), ht = g.height_deg() / (1.0f + 2.0f * margin);
 	pan.set.margin = tilt.set.margin = margin;
+	// (only from a place the tracker itself has taken: what it refuses is not told here, and nothing counts from it)
+	if (spot && is_ours && t_arrival > spot_t + 1e-4)
+		for (const look_s &l : told)
+			if (std::fabs(l.t - spot->from) < 1e-4) {
+				spot_t = t_arrival;
+				waiting.push_back({t_arrival, l.x + spot->dx, l.y + spot->dy});
+				place_looks(h, g);
+				break;
+			}
 	// (Pictures from a spell without the head's reports: the planner holds the crop and eases it back.)
 	const auto inside = [&](float v) { return std::isfinite(v) ? std::max(-margin, std::min(margin, v)) : 0.0f; };
 	said_x = inside(pan.at(tc, w) / w);

@@ -22,10 +22,17 @@ public:
 	// the middle. frame_x_deg, head_y_deg: where he belongs, from the middle of the picture (+ right, + up).
 	void tick(double now, const head_history &h, const camera_geometry &g, bool ours, bool with_tilt,
 		  float frame_x_deg, float head_y_deg);
+	// Where the presenter is in the very picture that goes out, found there on the spot: since the place look() was told for 'from'
+	// they have moved by dx, dy (pixels of the full picture, + right, + down).
+	struct spot_s
+	{
+		double from;
+		float dx, dy;
+	};
 	// The picture that came in at t_arrival goes out now: the crop's place off the middle, shares of the outgoing
 	// picture's width (+ right) and height (+ up), at most margin. false: nothing is known (not calibrated).
 	bool ask(double now, double t_arrival, float margin, const head_history &h, const camera_geometry &g, float &x,
-		 float &y);
+		 float &y, const spot_s *spot = nullptr);
 	// How much closer the outgoing picture shows him than the camera's (1: nobody asks, the camera's picture goes
 	// out), eased. Where he belongs is meant in the outgoing picture.
 	float closer() const { return scale; }
@@ -40,7 +47,12 @@ private:
 		double t;
 		float x, y;
 	};
-	std::deque<look_s> waiting;     // until the head's reports cover them
+	std::deque<look_s> waiting;               // until the head's reports cover them
+	std::deque<look_s> told;                  // the last places look() was told ...
+	double spot_t = -1e18;                    // ... and the newest picture one was found in on the spot
+	float belongs_x = 0.0f, belongs_y = 0.0f; // where he belongs (the last tick's)
+	bool is_ours = false;
+	void place_looks(const head_history &h, const camera_geometry &g);
 	void settings_for(double hold); // the planner's settings for pictures that go out this late
 
 	shot_planner pan, tilt;

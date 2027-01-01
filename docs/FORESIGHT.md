@@ -126,7 +126,7 @@ It runs only while the smooth shot is switched on (`x70shot::in_use()`), and not
 
 The places that differ come right after a gap in the part, and until the next pose: the place is then taken from a neighbouring picture. Most of the missing 2 % is the first 0.2 s after the following starts. (1.33 % and not 1.29 % as in the table above: here the small programme picture is 480 wide, as in the plugin, and not 320.)
 
-**Found in the very picture that goes out** (not in the release of 3 January; the plugin does it, but the crop does not use it until the tracking core takes the place, see below). With the small thread a place is there one or two pictures after the picture it belongs to. Between a picture's arrival and its drawing OBS leaves only 0.2 ms, and the thread needs 0.9 ms. So the same search now runs on OBS's video thread, in the picture that is about to be cropped (`follower_thread::find_in_programme`). It gives the place the small thread would have given, only sooner.
+**Found in the very picture that goes out** (for after the service of 3 January 2027; the release of that day does not have it). With the small thread a place is there one or two pictures after the picture it belongs to. Between a picture's arrival and its drawing OBS leaves only 0.2 ms, and the thread needs 0.9 ms. So the same search now runs on OBS's video thread, in the picture that is about to be cropped (`follower_thread::find_in_programme`). It gives the place the small thread would have given, only sooner.
 
 - **It became four times cheaper first.** Rows are compared eight pixels at a time (`src/grey-compare.hpp`), and a position that is already worse than the best one is not counted to the end. On 22 clips with 48,357 pictures a search takes 0.050 ms instead of 0.216 (95 of 100 under 0.14 instead of 0.50). The places are the very same in 21 clips. In the other one three more pictures have a place, 0.1 small pixels from that of the whole picture. There the old search counted a position to the end although it was already worse than the best one, ran into what had been left out of the picture, and gave up the whole place for it.
 - **What the tracker refuses stays refused.** The place is told as a distance from the last one the tracker itself has taken, at most 0.15 s ago. If the tracker refused that one, nothing is told.
@@ -144,7 +144,18 @@ What it gains, as far as it can be told without the recording of 31 December:
 | ... off the middle: a lean, a step, a walk | 1.30, 2.60, 5.41 % | 1.24, 2.56, 5.24 % |
 | ... hardest push: a lean, a step, a walk (limit 0.35) | 0.321, 0.301, 0.274 | 0.329, 0.307, 0.280 |
 
-(In the log's rows the places are made from their smoothed path, with noise and with gaps like the real ones.) So it is 0.04 s. Taken off the 0.16 to 0.20 s measured on the recording, that makes 0.12 to 0.16 s: **the 0.12 s aimed at is the good end of it, and not proven.** In the loop test the pushes are 2 to 3 % harder.
+(In the log's rows the places are made from their smoothed path, with noise and with gaps like the real ones.) So it is 0.04 s. Taken off the 0.16 to 0.20 s measured on the recording, that makes 0.12 to 0.16 s. In the loop test the pushes are 2 to 3 % harder.
+
+On the recording of 31 December itself (three stretches in the picture, together 75 s; the places taken to be as much newer as they are on average, a missed picture as old as with the small thread):
+
+| places | follows after | hard pushes | rms push |
+|---|---|---|---|
+| the release of 3 January | 0.16 to 0.20 s | 11 to 12 | 10.1 |
+| in the picture itself, 13 of 100 without one | 0.14 s | 10 | 10.1 |
+| **... 7 of 100 without one, as it is now** | **0.12 s** (0.17, 0.13 and 0.05 s) | 12 | 10.1 |
+| ... none without one | 0.12 s | 12 | 10.1 |
+
+So it is 0.12 s by calculation, as soft as before, and finding them in every picture would not make it less. **It has not run on the real camera yet.**
 
 **Why a picture has no place.** Of 100 pictures, on the 22 clips:
 
@@ -182,7 +193,7 @@ Usually it is lost in one picture and the 4 to 7 after it go without as well, un
 
 That is the planner's own bargain once more, quicker against softer, so it is not built. What is left of the lag is the softness that was asked for.
 
-**What the tracking core has to do:** put the place on the stage when the filter asks where to look, before it answers, and leave out the same place when it comes a second time through the tracker. The filter hands it over with that question, so the interface number stays as it is and an older core simply does not read it.
+**What the tracking core does with it** (`shot_desk::ask`): the place is put on the stage when the filter asks where to look, before it is answered, and the same place is left out when it comes a second time through the tracker. The filter hands it over with that question, so the interface number stays as it is and an older core simply does not read it. Where the head's reports do not reach up to that picture yet, the place waits for them, as every other does.
 
 **At a cut: is this picture the X70's?** `feed_match::live()` in `src/x70-feed-match.*` answers for the newest picture, at once.
 

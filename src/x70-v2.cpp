@@ -98,10 +98,10 @@ void x70v2_state::apply(const x70v2_settings &s, uint32_t w, uint32_t h)
 	law.set.pan_only = set.pan_only || tilt_reversed;
 }
 
-bool x70v2_state::shot_ask(double t, float margin, float weight, float &x, float &y)
+bool x70v2_state::shot_ask(double t, float margin, float weight, float &x, float &y, const x70::shot_desk::spot_s *spot)
 {
 	row.shot_w = weight;
-	return shot.ask(t_now, t, margin, hist, geom, x, y);
+	return shot.ask(t_now, t, margin, hist, geom, x, y, spot);
 }
 
 void x70v2_state::frame(double t, bool ok, float dx, float dy, float conf)

@@ -100,7 +100,8 @@ struct x70v2_state
 	// The smooth shot asks for the picture that shows what the own feed shows at t (x70-shot-desk.hpp; t can be a moment
 	// ahead of now: the switcher's picture is often sooner here than the own feed's); weight: how much of the answer it uses
 	// (0 while another camera is on air), for the session log.
-	bool shot_ask(double t, float margin, float weight, float &x, float &y);
+	bool shot_ask(double t, float margin, float weight, float &x, float &y,
+		      const x70::shot_desk::spot_s *spot = nullptr);
 	// For the presenter tracker: how far the picture content moved because the camera turned between two arrival times.
 	bool camera_shift(double t_from, double t_to, float &dx, float &dy) const;
 	bool calibrated() const { return geom.valid(); }

@@ -1,6 +1,76 @@
-# The delayed cameraman: the shot planner
+# The shot planner
 
 `src/x70-shot-planner.hpp/.cpp`, tests in `tests/test-x70-shot.cpp`.
+
+## Verdict, 1 January: the crop with the stream NOT held back
+
+**A live crop gets about a third to a half of what the 2 s shot gave.** It takes out the hard pushes and the steps,
+leaves small leans alone and never rests off to the side. It cannot move *with* the person: the news of where they are
+is 0.12 s old when the picture goes out, and anything smooth made from old news arrives late. A quarter to half a
+second of holding back brings most of that back.
+
+Held out (the other half of the tuning service and four other services), released Lively motor, room 8 % each side,
+30 readings a second. Smaller is better everywhere. The live settings are a first search (`shot_settings::live()`).
+
+| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| Lively motor alone | 5.1 | 9.0 | 48 | 9.1 | 3.7 | 2.7 | 0.1 | 22.3 |
+| **live crop, news 0.12 s old** | 4.6 | 6.4 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.7 |
+| live crop, news 0.20 s old | 4.8 | 7.9 | 43 | 7.7 | 0.2 | 2.3 | 0.0 | 17.3 |
+| the 2 s shot (released settings) | 3.3 | 2.1 | 16 | 5.0 | 0.0 | 2.1 | 0.2 | 13.1 |
+
+What each bit of holding back buys (the same live settings, not searched again for each):
+
+| programme picture held | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| not at all | 4.6 | 6.4 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.7 |
+| 0.10 s | 4.4 | 4.7 | 32 | 7.3 | 0.2 | 2.2 | 0.0 | 15.8 |
+| 0.25 s | 4.2 | 2.6 | 23 | 7.0 | 0.2 | 2.2 | 0.0 | 14.7 |
+| 0.50 s | 4.0 | 2.1 | 15 | 6.3 | 0.1 | 2.1 | 0.0 | 12.3 |
+| 0.75 s | 4.0 | 2.1 | 13 | 5.5 | 0.1 | 2.0 | 0.0 | 10.7 |
+| 1.00 s | 4.1 | 2.1 | 13 | 5.1 | 0.0 | 1.9 | 0.1 | 10.8 |
+
+Under stress, live (news 0.12 s old):
+
+| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| room 5 % instead of 8 % | 4.6 | 6.7 | 39 | 7.4 | 0.2 | 2.3 | 0.0 | 16.7 |
+| 17 readings a second, twice the jitter | 4.5 | 6.9 | 40 | 7.5 | 0.2 | 2.4 | 0.0 | 19.8 |
+| the head's reports missing 0.5 s every 20 s | 4.6 | 6.4 | 39 | 7.6 | 0.3 | 2.3 | 0.0 | 17.2 |
+| no news of the person for 0.5 s every 20 s | 4.6 | 6.6 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.6 |
+| the frames believed 30 ms later than they were | 4.6 | 6.7 | 37 | 7.3 | 0.2 | 2.2 | 0.0 | 17.2 |
+| ... 30 ms earlier | 4.5 | 5.8 | 37 | 8.4 | 1.0 | 2.2 | 0.0 | 16.1 |
+
+What is lost without the future, plainly:
+
+- **Moving with them.** The 2 s shot starts and ends its move with the person (late travel 16, of which only 4 is more
+  than 0.4 s off their own movement). Live it is 38 (11), the motor alone 48 (22).
+- **Centring.** 4.6 against 3.3: the picture sets off late and gently, so the person gets ahead at the start of a walk.
+- **Telling a lean from a step.** Live, only the still zone protects against a lean; the out-and-back moves are about
+  the same (2.3 against 2.1), the calm is not (16.7 against 13.1).
+
+What was found on the way:
+
+- Live, the crop hardly ever reaches its margin: the numbers are the same with 5 % and with 8 % room. The crop's news is
+  only a little fresher than the motor's, so the two stay close. The motor is not what limits the picture any more,
+  and it may be calmer; 5 % room is enough.
+- One or two frames of holding back buy little (late travel 38 to about 36). The steep part of the gain is the first
+  quarter to half second.
+- A design made for the live case without a plan (the picture's speed is the person's own, let through by a still
+  zone) was tried on the tuning recordings: it centres better (about 3 % off) but pushes as hard as the motor alone.
+  The planner working from a guess of where the person goes is the smoother of the two at the same lateness.
+- The planner as released cannot be used live as it is: with news older than the frame it takes the person for not
+  seen. That is changed here; with the stream held back it behaves exactly as before (the same output, bit for bit).
+
+Not done yet: the motor's settings that go with it, the made-up checks for the live case, tilt live, the real-service
+log, and a proper search (this one is a first pass on one service).
+
+To try it: `x70::shot_planner pan(x70::shot_settings::live());` and ask `at()` for each frame as it goes out. Cost:
+13 microseconds a frame for one axis (plan steps of 25 ms), under 0.2 % of a core for both at 60 frames a second.
+
+Everything below describes the planner with the stream held back, as first searched for one second ahead.
+
+# The delayed cameraman
 
 The motor head always learns late where the presenter went (about half a second), so a motor alone cannot be both
 centred and unnoticed. With the stream held back about a second, a small digital crop can put every outgoing picture

@@ -79,7 +79,14 @@ struct shot_settings
 	float lost_speed = 0.03f; // ... at about this many widths / s
 	float horizon = 2.5f;     // s: what is known further ahead than this is not used
 	int iterations = 3;       // rounds of the solver per plan step
+	// ms between plan steps. Two steps ahead of each frame have to be settled for the curve through them: 0.1 s at
+	// 50, which costs nothing with the stream held back, and is too much without (25 there).
+	int step_ms = 50;
 	static shot_settings pan() { return shot_settings(); }
+	// Pan with the stream NOT held back: the newest news of him is older than the picture that goes out (0.1 to
+	// 0.2 s), so every plan is made on a guess of where he goes from there. First search, on one service; see
+	// docs/SHOT-PLANNER.md for what this can and cannot give.
+	static shot_settings live();
 	// The height of his face: calmer (a nod or a bow is no reason to move), slower.
 	static shot_settings tilt();
 };
@@ -113,8 +120,10 @@ private:
 	static constexpr int NH = 256; // his readings kept
 	static constexpr int NC = 512; // camera reports kept
 	static constexpr int NMAX = SHOT_PLAN_MAX;
-	static constexpr int NBACK = 8;       // his places kept behind the plan, for his speed
-	static constexpr double STEP = 0.05;  // s between plan steps
+	static constexpr int NBACK =
+		32; // his places kept behind the plan: for his speed, and for news of him that is old
+	double step_s() const { return (set.step_ms > 0 ? set.step_ms : 50) / 1000.0; }
+	int step_used = 50;
 	static constexpr double EASE_S = 1.5; // s to ease the crop back after the head's reports were missing
 	static constexpr double HOLE_S =
 		0.3; // s between two reports from which the head's place between them is unknown

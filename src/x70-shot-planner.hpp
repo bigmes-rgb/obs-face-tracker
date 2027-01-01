@@ -94,21 +94,23 @@ struct shot_settings
 	// own jitter (measured as they come) asks for to stay under it, never less than 'smooth' and 'speed_span': rough
 	// news is smoothed longer, steady news is used as fresh as it comes. 0: not used.
 	float speed_noise = 0.0f;
+	float beyond = 1.0f; // weight of being off-centre beyond the still zone (against 'centre' inside it)
 	// With him (for no hold): the price of the picture's speed differing from his own, per (width / s)^2, where "his
 	// own" is what 'stand' leaves of his speed, times 'ride', times with_share. 0: not used.
-	float beyond = 1.0f; // weight of being off-centre beyond the still zone (against 'centre' inside it)
 	float with_him = 0.0f;
 	float with_share = 1.0f;
 	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
 	static shot_settings pan() { return shot_settings(); }
-	// Pan with the stream NOT held back, or held back up to about half a second. Not held, the newest news of him is
-	// older than the picture that goes out (0.1 to 0.2 s), and every plan is made on a guess of where he goes from
-	// there: softer and calmer than the motor alone, but it cannot move with him. Searched on one service with the
-	// checks of tests/test-x70-shot.cpp ("live") as conditions, judged on four others: docs/SHOT-PLANNER.md.
+	// The stream NOT held back: the picture goes out as it comes in, and the news of him is older than the frame asked
+	// for (about 0.12 s today). The plan is then made on a guess of where he goes from his newest reading, and the
+	// picture goes with him from the start of a move ('with_him') instead of waiting until he has left the still
+	// zone: it sets off half as late as the motor alone, as softly, and stands while he stands. Searched on one
+	// service with the checks of tests/test-x70-shot.cpp ("live") as conditions, judged on five others and on two
+	// real logs: docs/SHOT-PLANNER.md.
 	static shot_settings live();
 	static shot_settings live_tilt();
-	// The settings for a programme picture held back this long, s: live() and live_tilt() up to about half a second
-	// (they are as good there as settings searched for a quarter or half a second), pan() and tilt() beyond.
+	// The settings for a programme picture held back this long, s: 0 gives live() and live_tilt(), 2 the released
+	// pan() and tilt(). (Anything under 0.65 gives the live ones; short holds are no longer measured or checked.)
 	static shot_settings for_hold(float seconds);
 	static shot_settings tilt_for_hold(float seconds);
 	// The height of his face: calmer (a nod or a bow is no reason to move), slower.

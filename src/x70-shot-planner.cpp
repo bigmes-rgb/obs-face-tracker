@@ -36,8 +36,8 @@ shot_settings shot_settings::live()
 	return s;
 }
 
-// Measured on the held-out recordings: the live settings are the better ones up to about half a second of hold
-// (beyond it they sit out too many leans they see coming back), the released ones from three quarters on.
+// Not held back: the live settings. Held back 2 s: the released ones. (In between, the live ones under 0.65 s; short
+// holds are no longer measured or checked.)
 shot_settings shot_settings::for_hold(float seconds)
 {
 	return seconds < 0.65f ? live() : pan();

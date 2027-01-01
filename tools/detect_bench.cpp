@@ -422,7 +422,7 @@ int main(int argc, char **argv)
 		}
 
 		// ---- the newest picture, with the place carried to it
-		const bool carry_now = carry_on && !(loop && perfect_eyes) && pt.following();
+		const bool carry_now = carry_on && !(loop && perfect_eyes) && pt.following() && lp_pace.alone(t);
 		if (!carry_now) {
 			carry.start();
 			carried.clear();
@@ -590,7 +590,7 @@ int main(int argc, char **argv)
 							carried.push_back({ct + carry_s, ct, cx, cy});
 						}
 					} else {
-						carry.start();
+						carry.stop();
 					}
 					if (seen && body.left(fol_box)) {
 						body.fresh(fol_box, r);

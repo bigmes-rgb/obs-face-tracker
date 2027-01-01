@@ -595,10 +595,12 @@ void face_tracker_manager::stage_to_follower()
 			follow_results++;
 			follow_ms_sum += r.ms;
 		}
-		const float period = follow_last_t > 0.0 ? (float)(r.t - follow_last_t) : 0.0f;
-		const float l = (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period));
-		follow_latency = follow_latency <= 0.0f ? l : follow_latency + 0.1f * (l - follow_latency);
-		follow_last_t = r.t;
+		if (r.t > follow_last_t) { // (a place carried to a newer picture may be there already)
+			const float period = follow_last_t > 0.0 ? (float)(r.t - follow_last_t) : 0.0f;
+			const float l = (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period));
+			follow_latency = follow_latency <= 0.0f ? l : follow_latency + 0.1f * (l - follow_latency);
+			follow_last_t = r.t;
+		}
 		// the recording keeps every follower result too (i = -2: a follower box, not a detection)
 		if (rec.on()) {
 			char line[200];
@@ -620,7 +622,8 @@ void face_tracker_manager::stage_to_follower()
 	if (!follow_on || !follow->following())
 		return;
 	auto cvtex = get_cvtex();
-	if (cvtex && cvtex->t > 0.0 && crop_cur.x1 > crop_cur.x0)
+	// (not while somebody else is near them: the place would go along with who walks past in front)
+	if (cvtex && cvtex->t > 0.0 && crop_cur.x1 > crop_cur.x0 && pace.alone(now))
 		follow->see(cvtex, cvtex->t, (int)(crop_cur.x1 - crop_cur.x0));
 	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, cvtex->t > 0.0 ? cvtex->t : now))
 		follow_offered = cvtex.get();

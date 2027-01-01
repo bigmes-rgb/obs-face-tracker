@@ -382,7 +382,7 @@ void follower_thread::loop()
 				on = carry_from(r, kp, at_run, newest);
 			} else {
 				pthread_mutex_lock(&carry_mutex);
-				carry.start();
+				carry.stop();
 				pthread_mutex_unlock(&carry_mutex);
 			}
 			const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;

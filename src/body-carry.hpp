@@ -21,15 +21,23 @@ class body_carry {
 public:
 	static constexpr int REACH = 6, REACH_Y = 3; // small pixels searched either side of where the piece is expected
 	static constexpr float UNLIKE = 1400.0f;     // squared grey levels off on average: that is not the same piece
+	static constexpr float ALIKE = 5000.0f;      // the same for a new piece, which may have changed a little
 	static constexpr float NOD = 10.0f;          // small pixels the head goes up or down on the chest at most
-	static constexpr float CHEST = 0.5f; // how much of the way from the shoulders to the hips belongs to the piece
-	static constexpr float SURE = 0.35f; // a body point counts from this confidence, as in pose-anchor.hpp
-	static constexpr size_t KEEP = 24;   // pictures kept, for the pose that comes later
+	static constexpr float CHEST = 0.5f;  // how much of the way from the shoulders to the hips belongs to the piece
+	static constexpr float SURE = 0.35f;  // a body point counts from this confidence, as in pose-anchor.hpp
+	static constexpr size_t KEEP = 24;    // pictures kept, for the pose that comes later
+	static constexpr double SAME_S = 1.0; // s: this long a new piece has to look like the last one
 	static constexpr double TOO_OLD = 0.6; // s: no place is carried further than this from its pose
 
 	// The follower was started (again), or nobody is followed.
-	void start() { rows.clear(); }
-	bool carrying() const { return !rows.empty(); }
+	void start()
+	{
+		rows.clear();
+		on = false;
+	}
+	// No pose places the body: nothing is carried until one does, but what the body looks like is kept.
+	void stop() { on = false; }
+	bool carrying() const { return on; }
 
 	// A new picture, grey, w x h small pixels of k full pixels each. True when the body was found in it: place().
 	bool picture(double t, std::vector<uint8_t> &&grey, int w, int h, float k)
@@ -48,12 +56,12 @@ public:
 		const pic_s *a = n > 2 && pics[n - 3].found ? &pics[n - 3] : nullptr,
 			    *b = n > 1 ? &pics[n - 2] : nullptr;
 		if (!b || !b->found || t - piece_t > TOO_OLD) {
-			start();
+			stop();
 			return false;
 		}
 		const float ex = b->x + (a ? b->x - a->x : 0.0f), ey = b->y;
 		if (!find(pics.back(), ex, ey, b->nod)) {
-			start();
+			stop();
 			return false;
 		}
 		return true;
@@ -71,13 +79,26 @@ public:
 			return false;
 		}
 		const bool carried = carrying() && pics[i].found;
+		const float cx = pics[i].x, cy = pics[i].y;
+		// Somebody who walks past in front gets the pose for a moment: what is there now has to look like the body
+		// did. (Else the place went along with them.) After a while it may look different: turned round, other light.
+		if (!rows.empty() && t - piece_t < SAME_S) {
+			const float ex = (x - off_x) / pics[i].k, ey = (y - off_y) / pics[i].k;
+			const bool agree = carried && std::fabs(cx - ex) <= (float)REACH;
+			if (!agree &&
+			    (!find(pics[i], ex, ey, 0.0f, ALIKE) || std::fabs(pics[i].x - ex) > (float)REACH + 1.0f)) {
+				stop();
+				return false;
+			}
+		}
 		if (!cut(pics[i], kp)) {
-			start();
+			stop();
 			return false;
 		}
+		on = true;
 		piece_t = t;
 		// through the pictures that came since, each looked at again around where the piece before was found
-		float ox = pics[i].x, oy = pics[i].y; // as the piece before had it in the picture before
+		float ox = cx, oy = cy; // as the piece before had it in the picture before
 		bool known = carried;
 		pics[i].x = (float)px;
 		pics[i].y = (float)py;
@@ -92,7 +113,7 @@ public:
 			ox = p.x;
 			oy = p.y;
 			if (!find(p, pics[j - 1].x + sx, pics[j - 1].y + sy, pics[j - 1].nod)) {
-				start();
+				stop();
 				return false;
 			}
 		}
@@ -128,7 +149,8 @@ private:
 	};
 	std::deque<pic_s> pics;
 	std::vector<uint8_t> piece; // the head and chest, row by row
-	std::vector<row_s> rows;    // empty: nothing is carried
+	std::vector<row_s> rows;    // empty: nobody known
+	bool on = false;            // it is being carried
 	size_t n_head = 0;          // the first rows are the head's alone
 	int px = 0, py = 0, pw = 0, ph = 0;
 	double piece_t = 0.0;
@@ -276,7 +298,7 @@ private:
 	}
 
 	// Around ex, ey; the head 'nod' lower on the chest than in the piece, about.
-	bool find(pic_s &p, float ex, float ey, float nod) const
+	bool find(pic_s &p, float ex, float ey, float nod, float limit = UNLIKE) const
 	{
 		p.found = false;
 		int bx = (int)std::lround(ex), by = (int)std::lround(ey);
@@ -307,7 +329,7 @@ private:
 			if (bx == ox && by == oy)
 				break;
 		}
-		if (!(best < UNLIKE))
+		if (!(best < limit))
 			return false;
 		float dx, dy;
 		between(p, bx, by, rows.size(), dx, dy);

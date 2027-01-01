@@ -101,10 +101,14 @@ public:
 				near_n += d.score >= 0.3f && !own && ix > -NEAR_BY * h && d.y1 - d.y0 > 0.4f * h;
 			}
 		}
-		if (t < seen_t)
+		if (t < seen_t) {
 			quiet_from = seen_t = 0.0;
+			beside_t = -1e9;
+		}
 		if (t - most_t > FORGET)
 			most = 0;
+		if (near_n > 0)
+			beside_t = t;
 		if (!following || near_n > most)
 			quiet_from = t + p.alert_s;
 		if (near_n >= most) {
@@ -114,6 +118,8 @@ public:
 		seen_t = t;
 	}
 	bool settled(double t) const { return t >= quiet_from; }
+	// Nobody else has been near them for a while: what is in their place in the picture is them
+	bool alone(double t) const { return t - beside_t > ALONE; }
 	// s between the starts of two looks: set in the settings, or longer
 	double gap(const work_pace &p, double t, double set, float look_ms) const
 	{
@@ -125,7 +131,8 @@ public:
 private:
 	static constexpr float NEAR_BY = 0.5f;  // body heights beside them
 	static constexpr double REST_MAX = 0.5; // s: one slow look does not leave them unwatched for long
+	static constexpr double ALONE = 2.0;    // s since somebody else was near them
 	static constexpr double FORGET = 5.0;   // s: people who stand beside them all along are nothing new
-	double quiet_from = 0.0, seen_t = 0.0, most_t = -1e9;
+	double quiet_from = 0.0, seen_t = 0.0, most_t = -1e9, beside_t = -1e9;
 	int most = 0;
 };

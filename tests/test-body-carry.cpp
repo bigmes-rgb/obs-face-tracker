@@ -36,6 +36,7 @@ struct scene
 	float x = 240.0f, y = 90.0f; // the shoulders' middle, small pixels
 	float cam = 0.0f;            // how far the camera has turned, small pixels
 	float pulpit = -1000.0f;     // its middle on the wall
+	float front = -1000.0f;      // those of somebody in front, in other clothes
 	float other = -1000.0f;      // somebody else's shoulders
 	float noise = 0.0f;
 	float nod = 0.0f; // how much lower the head is than usual
@@ -61,7 +62,8 @@ static std::vector<uint8_t> draw(const scene &s, int frame)
 	std::vector<uint8_t> g((size_t)W * H);
 	for (int y = 0; y < H; y++)
 		for (int x = 0; x < W; x++) {
-			const float side = std::min(std::fabs((float)x - s.x), std::fabs((float)x - s.other));
+			const float side = std::min({std::fabs((float)x - s.x), std::fabs((float)x - s.other),
+						     std::fabs((float)x - s.front)});
 			const bool fine = side < 32.0f && (float)y > s.y - 50.0f;
 			float sum = 0.0f;
 			for (int q = fine ? 0 : 4; q < (fine ? 9 : 5); q++) {
@@ -74,6 +76,8 @@ static std::vector<uint8_t> draw(const scene &s, int frame)
 				if (!s.gone)
 					if (const float b = person(20, px - s.x, py - s.y, s.nod); b >= 0.0f)
 						v = b;
+				if (const float f = person(80, px - s.front, py - s.y); f >= 0.0f)
+					v = 240.0f - 0.8f * f;
 				if (std::fabs(wx - s.pulpit) < 30.0f && py > s.y + 55.0f)
 					v = 20.0f + 200.0f * (float)(((int)wx / 6 + y / 6) % 2);
 				sum += v;
@@ -183,15 +187,15 @@ int main()
 	double ms = 0.0;
 	result r;
 
-	printf("He stands and sways:\n");
+	printf("They stand and sway:\n");
 	r = run(stands, 120, nullptr, &ms);
 	check(r.rms < 0.35f && r.lost == 0, "the place is that of the newest picture");
 	check(ms < 8.0, "and costs little");
 	printf("      %.3f ms a picture on this machine\n", ms);
 
-	printf("He sets off, walks, stops and goes back:\n");
+	printf("They set off, walk, stop and go back:\n");
 	r = run(walk, 180);
-	check(r.rms < 0.5f && r.worst < 1.6f && r.lost == 0, "the place goes with him, from the first picture");
+	check(r.rms < 0.5f && r.worst < 1.6f && r.lost == 0, "the place goes with them, from the first picture");
 
 	printf("The same with a noisy picture:\n");
 	r = run(
@@ -213,7 +217,7 @@ int main()
 		180);
 	check(r.rms < 0.5f && r.worst < 1.6f && r.lost == 0, "the pulpit does not hold the place back");
 
-	printf("The camera turns after him, quickly:\n");
+	printf("The camera turns after them, quickly:\n");
 	r = run(
 		[&](int i) {
 			scene s = walk(i);
@@ -222,9 +226,9 @@ int main()
 			return s;
 		},
 		180);
-	check(r.rms < 0.6f && r.lost == 0, "the wall sliding behind him does not take the place along");
+	check(r.rms < 0.6f && r.lost == 0, "the wall sliding behind them does not take the place along");
 
-	printf("Somebody walks past behind him:\n");
+	printf("Somebody walks past behind:\n");
 	r = run(
 		[&](int i) {
 			scene s = stands(i);
@@ -232,9 +236,21 @@ int main()
 			return s;
 		},
 		110);
-	check(r.rms < 0.4f && r.worst < 1.5f, "the place stays on him");
+	check(r.rms < 0.4f && r.worst < 1.5f, "the place stays where it belongs");
 
-	printf("He nods, to read and look up again:\n");
+	printf("Somebody walks past in front, and the poses are theirs meanwhile:\n");
+	const auto passed = [&](int i) {
+		scene s = stands(i);
+		s.front = 480.0f - 4.0f * (float)i;
+		return s;
+	};
+	r = run(passed, 150, [&](int i) {
+		const scene s = passed(i);
+		return std::fabs(s.front - s.x) < 30.0f ? s.front - s.x : 0.0f;
+	});
+	check(r.worst < 2.0f && r.lost < 45, "the place does not go along, and is right again after");
+
+	printf("They nod, to read and look up again:\n");
 	r = run(
 		[&](int i) {
 			scene s = stands(i);
@@ -275,7 +291,7 @@ int main()
 		scene away = s;
 		away.gone = true;
 		check(c.carrying() && !c.picture(i / 30.0, draw(away, i), W, H, K) && !c.place(t, x, y),
-		      "he is out of the picture: no place is made up");
+		      "nobody is there any more: no place is made up");
 		i++;
 		c.picture(i / 30.0, draw(s, i), W, H, K);
 		points(s, kp);

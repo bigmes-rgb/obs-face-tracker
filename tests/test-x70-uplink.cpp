@@ -90,12 +90,19 @@ struct server
 {
 	std::string script, root, dir;
 	int port;
+	long max_file = 0; // >0: the receiver's own limit for one file (MAX_FILE), made small
 	void start()
 	{
-		const int rc = system(("python3 '" + script + "' --dir '" + dir + "' --write-key-file '" + root +
+		const size_t slash = script.rfind('/');
+		const std::string from = slash == std::string::npos ? "." : script.substr(0, slash);
+		const std::string py = max_file > 0 ? "python3 -B -c 'import sys; sys.path.insert(0, \"" + from +
+							      "\"); import x70_telemetry as t; t.MAX_FILE = " +
+							      std::to_string(max_file) + "; t.main()'"
+						    : "python3 '" + script + "'";
+		const int rc = system((py + " --dir '" + dir + "' --write-key-file '" + root +
 				       "/wkey' --read-key-file '" + root + "/rkey' --auto-accept AUTO-PC --port " +
 				       std::to_string(port) + " --quota-mb 50 > '" + root +
-				       "/server.log' 2>&1 & echo $! > '" + root + "/pid'")
+				       "/server.log' 2>&1 & echo $! > '" + root + "/pid" + std::to_string(port) + "'")
 					      .c_str());
 		(void)rc;
 		for (int i = 0; i < 50; i++) {
@@ -108,7 +115,8 @@ struct server
 	}
 	void stop()
 	{
-		const int rc = system(("kill $(cat '" + root + "/pid') 2>/dev/null; sleep 0.3").c_str());
+		const int rc = system(
+			("kill $(cat '" + root + "/pid" + std::to_string(port) + "') 2>/dev/null; sleep 0.3").c_str());
 		(void)rc;
 	}
 };
@@ -282,6 +290,77 @@ int main(int argc, char **argv)
 		rounds(e, now, 60);
 		CHECK(slurp(got + "session 2026-12-13 12-18-18.csv") == slurp(a),
 		      "the session log differs after catching up");
+	}
+
+	printf("OBS starts again while live, and the server has every file already: only asked, nothing sent twice\n");
+	{
+		fs::create_directories(root + "/pc/many");
+		for (int i = 0; i < 20; i++)
+			grow(root + "/pc/many/session " + std::to_string(i) + ".csv", 150000, seed);
+		{
+			engine e(root + "/state", curl_post);
+			e.watch(root + "/pc/many", {".csv"});
+			rounds(e, now, 60);
+		}
+		engine e(root + "/state", curl_post);
+		e.watch(root + "/pc/many", {".csv"});
+		e.set_live(true);
+		const long long before = posted;
+		const int asked = requests;
+		rounds(e, now, 6, 5.0);
+		int lvl = 0;
+		CHECK(e.status(lvl).rfind("Up to date: 20 files", 0) == 0, "status: %s", e.status(lvl).c_str());
+		CHECK(posted == before && requests - asked == 20,
+		      "%lld bytes in %d requests, of files the server has already", posted - before, requests - asked);
+	}
+
+	printf("A file longer than the server takes: left there, and the others go on\n");
+	{
+		server small = srv;
+		small.dir = root + "/srv-small";
+		small.port = srv.port + 1;
+		small.max_file = 1000000;
+		small.start();
+		fs::create_directories(root + "/pc/long");
+		const std::string l = root + "/pc/long/session long.csv", o = root + "/pc/long/session other.csv";
+		const std::string there = small.dir + "/OBS-PC/";
+		grow(l, 2000000, seed);
+		grow(o, 20000, seed);
+		for (int start = 0; start < 2; start++) { // and the same after OBS is started again
+			engine e(root + "/state", curl_post);
+			e.watch(root + "/pc/long", {".csv"});
+			settings s = e.get();
+			s.url = "http://127.0.0.1:" + std::to_string(small.port);
+			s.key = wkey;
+			e.set(s);
+			rounds(e, now, 10);
+			e.set_live(true);
+			const long long before = posted;
+			const int asked = requests;
+			const size_t had = slurp(o).size();
+			for (int i = 0; i < 24; i++, now += 5.0) { // two minutes of a service
+				grow(l, 50000, seed);
+				grow(o, 2000, seed);
+				e.step(now);
+			}
+			const long long news = (long long)(slurp(o).size() - had);
+			CHECK(posted - before <= news && requests - asked <= 24,
+			      "%lld bytes in %d requests in two minutes, for %lld new ones", posted - before,
+			      requests - asked, news);
+			for (int i = 0; i < 3; i++, now += 12.0)
+				e.step(now);
+			CHECK(slurp(there + "session other.csv") == slurp(o), "the other file differs");
+			const std::string part = slurp(there + "session long.csv");
+			CHECK(!part.empty() && (long)part.size() <= small.max_file &&
+				      slurp(l).compare(0, part.size(), part) == 0,
+			      "the long file's beginning differs (%zu bytes)", part.size());
+			int lvl = 0;
+			CHECK(e.status(lvl).rfind("Up to date", 0) == 0 && lvl == 1, "status: %s",
+			      e.status(lvl).c_str());
+			s.url = base;
+			e.set(s);
+		}
+		small.stop();
 	}
 
 	printf("A recording's pictures: once finished, after the logs, byte for byte, within the live pace\n");

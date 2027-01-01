@@ -26,6 +26,25 @@ void gone(void *who);
 // ... and each frame of its own feed (OBS's video thread; cheap, nothing when no smooth shot is in use)
 void own_frame(void *who, const struct obs_source_frame *frame);
 
+// The smooth shot is switched on. The tracker then carries the presenter's place to every new picture (body-carry.hpp),
+// because the crop is only as quick as what it is told. Switched off, the tracking is what it was without all this.
+bool in_use();
+
+// The tracker may also have the program's pictures themselves while they show the X70: they come sooner than its own
+// feed (a capture card against USB: 50 to 70 ms), so where the presenter is can be told that much sooner. Called once
+// with null: is one wanted now? Then with the picture. (OBS's video thread.)
+// Off unless the filter's setting "program_places" is on. It is not shown: making the pictures small costs OBS's video
+// thread 1.4 to 2.8 ms on the church's PC by estimate, and that has to be measured there first.
+struct picture_s
+{
+	std::vector<uint8_t> grey; // small and grey, w x h
+	int w, h;
+	double t;     // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
+	double since; // names the shot: the same number until the next cut
+};
+typedef bool (*see_fn)(void *who, picture_s *p);
+void newer_pictures(void *who, see_fn see); // after tracker()
+
 // What the dock shows and does (UI thread).
 struct state_s
 {

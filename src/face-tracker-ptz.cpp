@@ -967,6 +967,14 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 		auto *f = (struct face_tracker_ptz *)who;
 		return f->v2 && f->v2->shot(t, margin, weight, x, y);
 	});
+	x70shot::newer_pictures(s, [](void *who, x70shot::picture_s *p) {
+		face_tracker_manager *m = ((struct face_tracker_ptz *)who)->ftm;
+		if (!m || !m->wants_programme())
+			return false;
+		if (p)
+			m->see_programme(std::move(p->grey), p->w, p->h, p->t, p->since);
+		return true;
+	});
 
 	return s;
 }

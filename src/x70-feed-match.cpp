@@ -92,6 +92,7 @@ void feed_match::own(feed_thumb &&f)
 {
 	if (!owns.empty() && f.t <= owns.back().t)
 		owns.clear();
+	live_own(f);
 	owns.push_back(std::move(f));
 	while (owns.size() > 2 && owns.front().t < owns.back().t - 2.0)
 		owns.pop_front();
@@ -102,32 +103,70 @@ void feed_match::program(feed_thumb &&f)
 	if (!progs.empty() && f.t <= progs.back().t) {
 		progs.clear();
 		judged = 0;
+		fresh.clear();
 	}
-	feed_cut(f, live_q);
-	float like = -1.0f;
-	for (size_t i = owns.size(), k = 0; i > 0 && k < 4;
-	     i--, k++) { // (the newest: the same moment, or a little before)
-		feed_cut(owns[i - 1], own_p);
-		like = std::max(like, feed_alike(live_q, own_p));
-	}
-	const bool fresh = !owns.empty() && std::fabs(owns.back().t - f.t) < 0.5;
-	const bool jump = !live_have || feed_alike(live_q, live_p) < 0.5f;
-	if (jump && fresh) {
-		live_on = like > 0.5f;
-		live_w = live_on ? 1.0f : 0.0f;
-	} else if (on != live_on && fresh && (on ? like > 0.6f : like < 0.3f)) {
-		live_on = on;
-	}
-	const float dt = (float)std::min(0.1, std::max(0.0, f.t - live_t)), to = live_on ? 1.0f : 0.0f;
-	live_w += std::max(-2.0f * dt, std::min(2.0f * dt, to - live_w));
-	live_p = live_q;
-	live_have = true;
-	live_t = f.t;
+	live_program(f);
 	progs.push_back(std::move(f));
 	while (judged > 0 && progs.size() > 2 && progs.front().t < progs.back().t - 1.0) {
 		progs.pop_front();
 		judged--;
 	}
+}
+
+void feed_match::live_program(const feed_thumb &f)
+{
+	fresh_s n{f.t, {}};
+	feed_cut(f, n.p);
+	// (the one before that too: a switcher, or a converter behind it, may send one picture that is half of each)
+	const size_t k = fresh.size();
+	const bool first = k == 0 || f.t - fresh[k - 1].t > 0.1 || f.contrast < 3.0f ||
+			   feed_alike(fresh[k - 1].p, n.p) < GOES_ON ||
+			   (k > 1 && fresh[k - 2].t >= run_t && f.t - fresh[k - 2].t < 0.05 &&
+			    feed_alike(fresh[k - 2].p, n.p) < GOES_ON_2);
+	const double dt = fresh.empty() ? 0.0 : f.t - fresh.back().t;
+	if (first) {
+		run_t = f.t;
+		verdict = 0;
+	}
+	fresh.push_back(n);
+	while (fresh.size() > 2 && fresh.front().t < f.t - 0.5)
+		fresh.pop_front();
+	if (f.contrast < 3.0f)
+		live_on = false;
+	else if (verdict != 0 && f.t - verdict_t <= VERDICT_S)
+		live_on = verdict > 0;
+	else
+		live_on = f.t - own_t_new <= OWN_OLD_S && feed_alike(own_p_new, n.p) >= CLEAR;
+	const float to = live_on ? 1.0f : 0.0f;
+	if (f.t - run_t < LATE_S)
+		live_w = to; // just cut to
+	else
+		live_w += std::max(-(float)(dt / FADE_S), std::min((float)(dt / FADE_S), to - live_w));
+}
+
+void feed_match::live_own(const feed_thumb &f)
+{
+	feed_cut(f, own_p_new);
+	own_t_new = f.contrast >= 3.0f ? f.t : -1e18;
+	if (f.contrast < 3.0f)
+		return;
+	// the program frame of the same moment: at the offset, a frame or two either side; while that is not known, anywhere
+	float s = -1.0f;
+	double at = 0.0;
+	const double about = f.t + off, wide = off_known ? 0.026 : 0.35;
+	for (const fresh_s &q : fresh) {
+		if (q.t < run_t || std::fabs(q.t - about) > wide)
+			continue;
+		const float a = feed_alike(own_p_new, q.p);
+		if (a > s) {
+			s = a;
+			at = q.t;
+		}
+	}
+	if (s < -0.5f)
+		return; // (its moment is not in this run, or not there yet)
+	verdict = s >= SAME ? 1 : -1;
+	verdict_t = at;
 }
 
 bool feed_match::own_at(double t, feed_patches &out)

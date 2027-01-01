@@ -13,6 +13,7 @@
 //   X70_TEST_SOUND_LATE_MS=40     ... and hands its sound over that long after it was taken, in pieces that come
 //   X70_TEST_SOUND_JITTER_MS=4    unevenly
 // The filter must change nothing about time in any of them: not the picture's, not the sound's.
+// And once with X70_TEST_PROGRAM_PLACES=1: the program's pictures are handed to the tracker too (a hidden setting).
 #include <obs-module.h>
 #include <obs-nix-platform.h>
 #include <util/platform.h>
@@ -61,8 +62,9 @@ static void check(bool ok, const char *what, double value, const char *cond)
 }
 
 static constexpr int W = 640, H = 360;
-static constexpr double PROG_LATE = -0.055; // the program shows a moment this much later than the X70's own feed (before it)
-static double t0 = 0.0;                    // when the cameras start (os time, s)
+static constexpr double PROG_LATE =
+	-0.055;         // the program shows a moment this much later than the X70's own feed (before it)
+static double t0 = 0.0; // when the cameras start (os time, s)
 
 static double now_s()
 {
@@ -215,6 +217,18 @@ static struct obs_source_frame *own_video(void *data, struct obs_source_frame *f
 {
 	x70shot::own_frame(data, f);
 	return f;
+}
+static std::atomic<int> handed{0}, handed_wrong{0};
+static bool newer(void *, x70shot::picture_s *p)
+{
+	if (p) {
+		handed++;
+		// (small, whole, and of a moment the own feed will show only in a few hundredths of a second)
+		const double ahead = p->t - (double)obs_get_video_frame_time() * 1e-9;
+		if (p->grey.size() != (size_t)p->w * (size_t)p->h || p->w < 100 || ahead < 0.02 || ahead > 0.1)
+			handed_wrong++;
+	}
+	return true;
 }
 static std::atomic<int> asked{0};
 static bool ask(void *, double t, float margin, float, float &x, float &y)
@@ -441,6 +455,7 @@ int main()
 	obs_source_t *own_f = obs_source_create("x70_test_own", "tracker", nullptr, nullptr);
 	obs_source_filter_add(own, own_f);
 	x70shot::tracker(&me, ask);
+	x70shot::newer_pictures(&me, newer);
 	obs_source_inc_showing(own);               // (hidden in the scene, but its filter runs)
 	obs_source_set_sync_offset(prog, HAND_NS); // set by hand before: must survive
 	obs_set_output_source(0, prog);
@@ -473,11 +488,16 @@ int main()
 		breaks.clear();
 	}
 
+	check(!x70shot::in_use(), "the tracker is told that nobody needs fresher places", x70shot::in_use(), "0");
+
 	printf("== switched on, while it runs\n");
+	const bool places = getenv("X70_TEST_PROGRAM_PLACES") != nullptr;
 	obs_data_t *fs = obs_data_create();
 	obs_data_set_double(fs, "room", 8.0);
 	if (getenv("X70_TEST_CONTROL")) // the same with the filter doing nothing: what OBS does by itself
 		obs_data_set_bool(fs, "crop", false);
+	if (places)
+		obs_data_set_bool(fs, "program_places", true);
 	obs_source_t *shot = obs_source_create("x70_smooth_shot", "smooth shot", fs, nullptr);
 	obs_data_release(fs);
 	shown_part = 1.0 / 1.16;
@@ -529,8 +549,8 @@ int main()
 		in_sync(t_on, t_end, apart, n);
 		check(n >= 10, "flashes with their beep", n, ">= 10");
 		printf("  (before the filter: %+.3f s; with it: %+.3f s)\n", apart0, apart);
-		check(std::fabs(apart - apart0) < 0.017, "sound against picture, changed by the filter (s)", apart - apart0,
-		      "0, a frame either way");
+		check(std::fabs(apart - apart0) < 0.017, "sound against picture, changed by the filter (s)",
+		      apart - apart0, "0, a frame either way");
 		int cut = 0;
 		for (double b : breaks)
 			if (b > t_on && b < t_end - 0.1) {
@@ -541,15 +561,16 @@ int main()
 	}
 	check(obs_source_get_sync_offset(prog) == HAND_NS, "the sound's offset is the one set by hand (ms)",
 	      (double)obs_source_get_sync_offset(prog) * 1e-6, "as by hand");
-	check(st.there && st.on && !strcmp(st.source, "program"), "the dock is told which source it is on", st.there, "1");
+	check(st.there && st.on && !strcmp(st.source, "program"), "the dock is told which source it is on", st.there,
+	      "1");
 	check(st.on_air && st.steering, "...and that the X70 is on air and the picture is placed", st.steering, "1");
 	{
 		obs_source_save(shot);
 		obs_data_t *d = obs_source_get_settings(shot);
 		const double ms = obs_data_get_double(d, "program_later_ms");
 		obs_data_release(d);
-		check(std::fabs(ms - 1000 * PROG_LATE) < 12, "how much later the program is, kept for the next start (ms)", ms,
-		      "-55, within 12");
+		check(std::fabs(ms - 1000 * PROG_LATE) < 12,
+		      "how much later the program is, kept for the next start (ms)", ms, "-55, within 12");
 	}
 	if (failures || getenv("SHOT_DUMP")) {
 		FILE *f = fopen("smooth-shot.csv", "w");
@@ -560,6 +581,12 @@ int main()
 			fclose(f);
 		}
 	}
+
+	check(x70shot::in_use() == !getenv("X70_TEST_CONTROL"), "the tracker is told that fresher places are of use",
+	      x70shot::in_use(), "1");
+	check(places ? handed > 100 : handed == 0, "program pictures handed to the tracker", handed,
+	      places ? "> 100" : "0");
+	check(handed_wrong == 0, "...wrong ones", handed_wrong, "0");
 
 	printf("== an older version had held the sound back two seconds\n");
 	{
@@ -582,9 +609,12 @@ int main()
 		obs_source_filter_add(prog, shot);
 		shown_part = 1.0;
 		ui_run(1.6);
-		check(obs_source_get_sync_offset(prog) == HAND_NS, "after an update: only what was added is taken out (ms)",
+		check(obs_source_get_sync_offset(prog) == HAND_NS,
+		      "after an update: only what was added is taken out (ms)",
 		      (double)obs_source_get_sync_offset(prog) * 1e-6, "as by hand");
-		check(x70shot::state().there && !x70shot::state().on, "...and it stays switched off", x70shot::state().on, "0");
+		check(x70shot::state().there && !x70shot::state().on, "...and it stays switched off",
+		      x70shot::state().on, "0");
+		check(!x70shot::in_use(), "...for the tracker too", x70shot::in_use(), "0");
 		std::lock_guard<std::mutex> lk(mx);
 		outs.clear();
 	}
@@ -595,7 +625,8 @@ int main()
 		for (const out_s &o : outs)
 			cropped += o.cropped == 1;
 		const double l = late_by(0, 1e18) - late0;
-		check(std::fabs(l) < 0.009 && cropped == 0, "...the picture is the camera's own, and on time (s)", l, "0");
+		check(std::fabs(l) < 0.009 && cropped == 0, "...the picture is the camera's own, and on time (s)", l,
+		      "0");
 	}
 	obs_source_filter_remove(prog, shot);
 	obs_source_release(shot);
@@ -629,10 +660,12 @@ int main()
 		ui_run(1.5);
 		x70shot::state_s q = x70shot::state();
 		check(q.there && q.on && !strcmp(q.source, "program"), "...it is on", q.there, "1");
+		check(x70shot::in_use(), "...for the tracker too", x70shot::in_use(), "1");
 		x70shot::switch_off();
 		ui_run(0.4);
 		q = x70shot::state();
 		check(q.there && !q.on, "switched off: the dock says so", q.on, "0");
+		check(!x70shot::in_use(), "...and the tracker knows", x70shot::in_use(), "0");
 		x70shot::switch_on("program");
 		check(x70shot::state().on && obs_source_filter_count(prog) == 1, "on again: still one filter",
 		      (double)obs_source_filter_count(prog), "1");

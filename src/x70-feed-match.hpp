@@ -53,11 +53,19 @@ public:
 	// change; over a fade it goes with the fade. Good for frames at least KNOWN_S old.
 	float weight(double t) const;
 	bool on_air() const { return on; }
-	// The newest program picture: 1 it is the X70's, 0 another camera's. Decided on that very picture, for a crop that
-	// goes out with it: it changes only at a cut (the program jumps against its own picture before), by likeness to the
-	// X70's newest pictures, or when the slower judgement above holds otherwise; then it eases.
-	float live() const { return live_w; }
 	float score() const { return last_score; } // how alike the newest judged frame was
+
+	// ---- At once, for a stream that is not held back: is the newest program frame the X70's? In doubt it is not.
+	// The own feed shows the same moment only later, so the two cannot be compared right away. What is known at once is
+	// whether the frame goes on from the one before (on 129,000 frames of the X70 on air one was never less than 0.67
+	// like the next; at a cut it is under 0.25, and was never over 0.43). So every own frame is compared with the
+	// program frame of its moment, and what that says holds for the newer ones as long as they go on from there. Right
+	// after a cut there is only the newest own frame, about 0.1 s older, and that has to be clearly alike: pictures of
+	// two cameras were never more than 0.35 alike (9.8 million pairs of one service, the same preacher at the same
+	// pulpit among them: 0.24), and the X70's own, 0.08 s apart and turning fast, less than 0.5 once in 500.
+	bool live() const { return live_on; }
+	double live_since() const { return run_t; } // the frames since then go on from each other (no cut between them)
+	float live_weight() const { return live_w; } // the same for a crop: at once at a cut, eased through a fade
 
 	static constexpr double JUDGE_S = 0.35; // a program frame is judged this long after it came in
 	static constexpr double KNOWN_S = 0.95;
@@ -88,14 +96,27 @@ private:
 	std::deque<std::pair<double, float>> scores; // the last second's
 	double off = 0.0;
 	bool off_known = false;
-	float live_w = 0.0f;
-	bool live_on = false;
-	feed_patches live_p, live_q;
-	bool live_have = false;
-	double live_t = -1e18;
 	double sum[LAGS] = {}, sum_w = 0.0;
 	feed_thumb tmp;
 	feed_patches now_p, own_p;
+	// live
+	static constexpr float GOES_ON = 0.5f, GOES_ON_2 = 0.4f, CLEAR = 0.5f, SAME = 0.7f;
+	static constexpr double VERDICT_S = 0.5; // a verdict holds so long without a new one (the own feed stalls)
+	static constexpr double OWN_OLD_S = 0.2; // an own frame older than this says nothing about the newest frame
+	static constexpr double FADE_S = 0.3, LATE_S = 0.15;
+	struct fresh_s
+	{
+		double t;
+		feed_patches p;
+	};
+	void live_program(const feed_thumb &f);
+	void live_own(const feed_thumb &f);
+	std::deque<fresh_s> fresh; // the last program frames
+	feed_patches own_p_new;
+	double own_t_new = -1e18, run_t = -1e18, verdict_t = -1e18;
+	int verdict = 0; // on the frames of this run: 1 the X70's, -1 not, 0 not known yet
+	bool live_on = false;
+	float live_w = 0.0f;
 	std::vector<float> before; // the program frame judged before (is the picture moving?)
 	float moved = 0.0f;
 };

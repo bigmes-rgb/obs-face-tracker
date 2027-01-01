@@ -145,7 +145,8 @@ void shot_planner::add_reading(const reading &r)
 			if (jit_n < 20)
 				jit_deg += (d - jit_deg) / ++jit_n;
 			else
-				jit_deg += 0.02 * (std::min(d, 4.0 * jit_deg) - jit_deg);
+				jit_deg +=
+					0.02 * (std::min(d, 4.0 * jit_deg + 0.005) - jit_deg); // (never stuck at none)
 		}
 	}
 	hb[i] = r;

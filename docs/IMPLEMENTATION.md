@@ -511,11 +511,11 @@ So two things move. The crop goes with him as soon as his place is known, softly
 | | the camera alone | with the crop |
 | --- | --- | --- |
 | **The real picture** (recording of 31 December, three stretches of 25 s with a lot of movement; the wall in the picture is measured and the crop's path added) | | |
-| the picture's speed follows his after | 0.79 s | 0.27 s |
-| off the middle, mean | 8.3 % | 6.3 % |
-| more than 12 % off | 22 % of the time | 13 % |
-| hard pushes in 75 s | 21 | 10 |
-| **The session log** of the same evening (a part not used for choosing the settings) | | |
+| the picture's speed follows his after | 0.79 s | 0.27 s; 0.39 s without the fresher places (below) |
+| off the middle, mean | 8.3 % | 6.3 %; 6.4 % |
+| more than 12 % off | 22 % of the time | 13 %; 13 % |
+| hard pushes in 75 s | 21 | 10 to 11 |
+| **The session log** of the same evening (a part not used for choosing the settings; his places as old as they were that evening) | | |
 | off the middle, mean | 5.1 % | 3.4 % |
 | hard pushes a minute | 3.2 | 0.9 |
 | out-and-back moves a minute | 2.2 | **4.3** |
@@ -533,9 +533,13 @@ What is not solved, and what it costs:
 - In `tests/test-x70-v2.cpp smooth-shot` the limits for softness, lateness and centring are met together, but only just. They are limits for that one piece of movement; on others single ones are missed while the crop is still better than the camera alone.
 - None of this has run at the church yet.
 
+**Fresher places, only while it is on.** The crop is as quick as what it is told. So while the smooth shot is switched on, his place is carried to every new picture of the X70's own feed (`src/body-carry.hpp`, `docs/FORESIGHT.md`): about 0.1 s newer, 30 times a second instead of 10. The 0.27 s in the table count on 0.07 s of that. Switched off, nothing is carried and the tracking is what it was. OBS comes first: when it shows 2 % of its pictures late, nothing is carried for five minutes, and the log says so. The program's own pictures could give another 0.06 s. That is built but switched off (the filter's setting `program_places`, not shown), because making them small costs OBS's video thread time that has to be measured at the church first.
+
+**The log when the camera is off.** On 31 December OBS stayed open after the service with the head switched off, and the session log went on at 30 rows a second: 37 MB an hour, which fills the log server's free space within a day. When the head has not answered for two minutes the log now gets one row in ten seconds, and every row again as soon as it answers (`test-x70-v2 head-off`).
+
 **From the two-second version.** The first start takes what it had added to the sound inputs' sync offsets out again, once, and only that: an offset set by hand stays. A tracking core of this kind that meets an older plugin (the dock's live update brings only the core) sees from the times it is asked for that the picture is still held back, and plans with the old settings.
 
-Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release; and once more as the held-back filter asks), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: no delay, no frame lost or doubled, crop on exactly the X70's pictures, sound untouched, the old version's offsets taken out, the switch). The last one needs OBS's library and a display, so it is run by hand, not in CI, and in four ways (see its first lines).
+Tests: `tests/test-x70-feed-match.cpp` (made-up feeds: cuts, fades, a title, gaps), `tests/test-x70-shot.cpp` (the planner on made-up movement; the motor alone must fail), `tests/test-x70-v2.cpp smooth-shot` (in the loop with the head: a lean, a step, walks, a spell without reports, Release; and once more as the held-back filter asks), `tests/test-x70-smooth-shot.cpp` (the filter in a real OBS core: no delay, no frame lost or doubled, crop on exactly the X70's pictures, sound untouched, the old version's offsets taken out, the switch, when fresher places are asked for). The last one needs OBS's library and a display, so it is run by hand, not in CI, and in five ways (see its first lines).
 
 The session log's last four columns are its own: `shot_t` (when the lens saw the picture that goes out now), `shot_x`, `shot_y` (where it looks, off the camera's middle, shares of the outgoing picture), `shot_w` (1 the X70 is on air).
 

@@ -124,16 +124,22 @@ int main()
 		looks(4.0, true, {own, far_off});
 		check(l.settled(t), "followed for a while, somebody further off: a look every 0.7 s",
 		      l.gap(p, t, 0.1, 200.0f));
+		check(l.alone(t), "... who is not near: their place may be carried on (body-carry.hpp)", 0.0);
 		check(l.gap(p, t, 0.1, 1500.0f) < 2.1,
 		      "one look took 1.5 s: the next one starts within 0.5 s of its end", l.gap(p, t, 0.1, 1500.0f));
 		looks(0.3, true, {own, far_off, close});
 		check(!l.settled(t), "somebody comes near: no limit", l.gap(p, t, 0.1, 200.0f));
+		check(!l.alone(t), "... and the place is not carried", 0.0);
 		looks(6.0, true, {own, far_off, close});
 		check(l.settled(t), "... who stays: nothing new", l.gap(p, t, 0.1, 200.0f));
+		check(!l.alone(t), "... still not carried", 0.0);
 		looks(2.0, true, {own, far_off});
 		looks(2.0, true, {own, far_off, close});
 		check(l.settled(t), "... missed by the detector for 2 s: nothing new", l.gap(p, t, 0.1, 200.0f));
-		looks(8.0, true, {own});
+		looks(1.5, true, {own});
+		check(!l.alone(t), "hidden or gone for 1.5 s: not carried yet", 0.0);
+		looks(6.5, true, {own});
+		check(l.alone(t), "gone for 8 s: carried again", 0.0);
 		looks(0.3, true, {own, close});
 		check(!l.settled(t), "gone for 8 s and back: new", l.gap(p, t, 0.1, 200.0f));
 		looks(5.0, true, {own, close});

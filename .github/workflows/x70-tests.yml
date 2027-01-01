@@ -167,6 +167,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor
           ./test-pose-anchor
+      - name: The body's place carried to the newest picture (between two poses)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-body-carry.cpp -o test-body-carry
+          ./test-body-carry
       - name: How often the detector, the follower and the pose run
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-work-pace.cpp -o test-work-pace
@@ -208,6 +212,8 @@ jobs:
           ./test-x70-v2 sessions-filter-off filter-off
           # the head not on protocol 2 (an older head, or its answer lost): the session log keeps going and says so
           ./test-x70-v2 sessions-older-protocol older-protocol
+          # the head switched off and OBS left open: the session log slows down to a row in ten seconds
+          ./test-x70-v2 sessions-head-off head-off
           # Release pressed while he walks: the camera only brakes and holds (it turned 13 degrees after him), "Following nobody"
           ./test-x70-v2 sessions-release-walking release-walking
           # the head's reports stop for 1.5 s while he walks (Wi-Fi): never the wrong way, not held as reversed, not lost

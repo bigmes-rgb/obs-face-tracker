@@ -296,6 +296,9 @@ private:
 	// session log: every tick, up to 30 a second
 	FILE *session = nullptr;
 	double session_next = 0.0;
+	static constexpr double SESSION_IDLE_AFTER = 120.0, SESSION_IDLE_STEP = 10.0; // s (session_write)
+	double session_link_t = -1.0,
+	       session_idle_next = 0.0; // when the head answered last; the next row while it does not
 	bool session_failed = false;
 	long session_rows = 0;
 	std::string session_stamp; // "session 2026-12-07 10-31-07": the event log is "<stamp>.events.csv"

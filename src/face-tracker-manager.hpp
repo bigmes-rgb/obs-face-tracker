@@ -6,6 +6,7 @@
 #include "x70-brain-host.hpp"
 #include "flight-recorder.hpp"
 #include "x70-live-pictures.hpp"
+#include "x70-late-pictures.hpp"
 #include "follower-thread.hpp"
 
 class face_tracker_manager {
@@ -85,6 +86,8 @@ public: // properties
 	double look_start_s = -1e9; // when the last look began
 	const texture_object *follow_offered = nullptr;
 	double follow_last_t = 0.0;                                    // picture time of the follower's latest result
+	x70::late_pictures late;                                       // OBS's own count of pictures shown late ...
+	double carry_again = 0.0;                                      // ... and until when nothing is carried for that
 	float follow_latency = 0.0f;                                   // how old its knowledge is on average, s
 	float det_latency = 0.0f;                                      // the same for the detector's looks
 	int follow_results = 0, follow_ms_sum = 0, follow_rejects = 0; // since the last minute line
@@ -127,6 +130,11 @@ public:
 	void tick(float second);
 	void post_render();
 	void update(obs_data_t *settings);
+	// A picture of the programme while it shows this camera's own shot (follower_thread::see_programme), which comes
+	// sooner than the camera's own feed; is one of use now? (OBS's video thread.)
+	bool wants_programme();
+	void see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since);
+
 	static void get_properties(obs_properties_t *);
 	static void get_defaults(obs_data_t *settings);
 

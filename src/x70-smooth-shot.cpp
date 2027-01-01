@@ -10,10 +10,13 @@
 #include "plugin-macros.generated.h"
 #include "x70-smooth-shot.hpp"
 #include "x70-feed-match.hpp"
+#include "grey-shrink.hpp"
 #include "help-tip.hpp"
 
 #define SHOT_ID "x70_smooth_shot"
 #define MAX_SPEED 0.6f                // of the crop, widths a second
+#define TRY_S 20.0                    // so often a program picture is made small only to see what that costs here
+#define HAND_MS 1.0f                  // the tracker gets every program picture while that takes less than this
 #define DELAY_KEY "x70_shot_delay_ns" // in a sound source's private settings: what an older version added to its offset
 
 namespace {
@@ -91,6 +94,7 @@ struct smooth_shot
 	// settings
 	std::atomic<float> room{0.08f}; // each side, share of the outgoing width
 	std::atomic<bool> crop{true};
+	std::atomic<bool> program_places{false}; // hand the program's pictures to the tracker (x70-smooth-shot.hpp)
 	// how much later the program shows a moment than the X70's own feed, s (may be negative): as it was measured last,
 	// kept for the next start, because it takes a while on air to be measured again
 	std::atomic<float> off{0.0f};
@@ -106,7 +110,25 @@ struct smooth_shot
 	// for the dock, and once a minute for the log
 	std::atomic<bool> s_on_air{false}, s_steering{false};
 	double minute_t = -1.0;
-	int m_frames = 0, m_air = 0, m_steer = 0, m_cuts = 0;
+	int m_frames = 0, m_air = 0, m_steer = 0, m_cuts = 0, m_handed = 0;
+	float hand_ms = 0.0f; // what handing a picture to the tracker takes, averaged
+	unsigned hand_n = 0;
+	// what it takes on this PC, for the log: this filter's work for a picture; making one small for the tracker, which
+	// is tried now and then while nobody uses it
+	struct took_s
+	{
+		float sum = 0.0f, most = 0.0f;
+		int n = 0;
+		void add(uint64_t since_ns)
+		{
+			const float ms = (float)(os_gettime_ns() - since_ns) * 1e-6f;
+			sum += ms;
+			most = std::max(most, ms);
+			n++;
+		}
+		float mean() const { return n ? sum / (float)n : 0.0f; }
+	} m_work, m_small;
+	double small_t = -1e9;
 	double m_abs = 0.0;
 	float m_max = 0.0f;
 	bool was_air = false;
@@ -120,10 +142,12 @@ struct tracker_s
 {
 	void *who;
 	x70shot::ask_fn ask;
+	x70shot::see_fn see;
 };
 std::vector<tracker_s> trackers; // the newest is asked
 smooth_shot *the_shot = nullptr; // the newest one: there is one stream
 x70::feed_match match;
+std::atomic<bool> used{false}; // the one in charge is switched on
 
 double now_s()
 {
@@ -185,6 +209,56 @@ bool shrink(const struct obs_source_frame *f, double t, x70::feed_thumb &out)
 	return true;
 }
 
+// A picture of the program, small and grey, as the tracker takes it. false: not of a kind that can be.
+bool make_small(const struct obs_source_frame *f, x70shot::picture_s &p)
+{
+	int step = 1;
+	const uint8_t *l = luma_of(f, step);
+	if (!l || f->width < 640)
+		return false;
+	const ptrdiff_t stride = (ptrdiff_t)f->linesize[0];
+	x70::grey_shrink4(f->flip ? l + (ptrdiff_t)(f->height - 1) * stride : l, step, f->flip ? -stride : stride,
+			  (int)f->width, (int)f->height, p.grey, p.w, p.h);
+	return true;
+}
+
+// The newest program picture is the X70's: the tracker gets it, small and grey.
+void hand_on(smooth_shot *s, const struct obs_source_frame *f, double now)
+{
+	// (only where it is known by how much it comes sooner, and where that is worth it)
+	if (!s->program_places || !s->crop || !match.live() || !match.offset_known() || match.offset() > -0.015 ||
+	    trackers.empty() || !trackers.back().see)
+		return;
+	if (s->hand_ms > HAND_MS && (s->hand_n++ & 1)) // a slow PC: every second one, OBS comes first
+		return;
+	const tracker_s &tr = trackers.back();
+	if (!tr.see(tr.who, nullptr))
+		return;
+	const uint64_t t0 = os_gettime_ns();
+	x70shot::picture_s p;
+	if (!make_small(f, p))
+		return;
+	p.t = now - match.offset();
+	p.since = match.live_since();
+	tr.see(tr.who, &p);
+	const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;
+	s->hand_ms = s->hand_ms <= 0.0f ? ms : s->hand_ms + 0.05f * (std::min(ms, 10.0f) - s->hand_ms);
+	s->m_handed++;
+}
+
+// The setting for that is off, and whether it may be on is a question of what it costs on this PC: three pictures a minute
+// are made small and thrown away, for the log.
+void try_small(smooth_shot *s, const struct obs_source_frame *f, double now)
+{
+	if (s->program_places || now - s->small_t < TRY_S)
+		return;
+	s->small_t = now;
+	const uint64_t t0 = os_gettime_ns();
+	x70shot::picture_s p;
+	if (make_small(f, p))
+		s->m_small.add(t0);
+}
+
 // Every live input: the picture that is streamed is looked for among these, and an older version had delayed their sound.
 bool of_the_hall(obs_source_t *src)
 {
@@ -242,6 +316,7 @@ void shot_update(void *data, obs_data_t *settings)
 	auto *s = (smooth_shot *)data;
 	s->room = (float)std::min(12.0, std::max(2.0, obs_data_get_double(settings, "room"))) * 0.01f;
 	s->crop = obs_data_get_bool(settings, "crop");
+	s->program_places = obs_data_get_bool(settings, "program_places");
 }
 
 // (what was measured goes with the settings when OBS saves them)
@@ -279,8 +354,10 @@ void shot_destroy(void *data)
 	auto *s = (smooth_shot *)data;
 	{
 		std::lock_guard<std::mutex> l(mutex);
-		if (the_shot == s)
+		if (the_shot == s) {
 			the_shot = nullptr;
+			used = false;
+		}
 	}
 	obs_enter_graphics();
 	gs_effect_destroy(s->effect);
@@ -327,6 +404,7 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 		s->idle = true;
 		return frame;
 	}
+	const uint64_t t0 = os_gettime_ns();
 	x70::feed_thumb th;
 	if (shrink(frame, now, th)) {
 		std::lock_guard<std::mutex> l(mutex);
@@ -336,12 +414,15 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 			s->idle = false;
 			match.program(std::move(th));
 			match.work(now);
-			s->weight = match.live();
-			s->s_on_air = s->weight > 0.5f;
+			s->weight = match.live_weight();
+			s->s_on_air = match.live();
+			hand_on(s, frame, now);
 			if (match.offset_known())
 				s->off = (float)match.offset();
 		}
 	}
+	s->m_work.add(t0);
+	try_small(s, frame, now);
 	return frame;
 }
 
@@ -391,12 +472,16 @@ void place(smooth_shot *s, double now)
 			blog(LOG_INFO,
 			     "smooth shot: X70 on air %d%%, changes %d, placed %d%% of the time, off the camera's middle "
 			     "%.1f%% (most %.1f%% of %.1f%%), the program shows the X70 %+.0f ms%s against its own feed, "
-			     "alike %.3f",
+			     "alike %.3f, %d handed to the tracker (%.2f ms each); %.2f ms of work a picture (most %.2f), "
+			     "making one small for the tracker %.2f ms (most %.2f, %d tried)",
 			     100 * s->m_air / s->m_frames, s->m_cuts, 100 * s->m_steer / s->m_frames,
 			     s->m_steer ? 100 * s->m_abs / s->m_steer : 0.0, 100 * s->m_max, 100 * s->room_now,
-			     1000.0 * s->off, match.offset_known() ? "" : " (as measured before)", match.score());
+			     1000.0 * s->off, match.offset_known() ? "" : " (as measured before)", match.score(),
+			     s->m_handed, s->hand_ms, s->m_work.mean(), s->m_work.most, s->m_small.mean(),
+			     s->m_small.most, s->m_small.n);
 		s->minute_t = now;
-		s->m_frames = s->m_air = s->m_steer = s->m_cuts = 0;
+		s->m_work = s->m_small = {};
+		s->m_frames = s->m_air = s->m_steer = s->m_cuts = s->m_handed = 0;
 		s->m_abs = 0.0;
 		s->m_max = 0.0f;
 	}
@@ -414,6 +499,8 @@ void shot_tick(void *data, float)
 			the_shot = s;
 			match.reset();
 		}
+		if (the_shot == s)
+			used = s->crop && obs_source_enabled(s->context);
 	}
 	// (twice: when a scene collection is loaded, the filter may be there before the microphones)
 	if (s->ticks < 1000 && (++s->ticks == 60 || s->ticks == 600))
@@ -454,8 +541,21 @@ namespace x70shot {
 void tracker(void *who, ask_fn ask)
 {
 	std::lock_guard<std::mutex> l(mutex);
-	trackers.push_back({who, ask});
+	trackers.push_back({who, ask, nullptr});
 	match.reset();
+}
+
+void newer_pictures(void *who, see_fn see)
+{
+	std::lock_guard<std::mutex> l(mutex);
+	for (tracker_s &t : trackers)
+		if (t.who == who)
+			t.see = see;
+}
+
+bool in_use()
+{
+	return used;
 }
 
 void gone(void *who)

@@ -88,6 +88,8 @@ public:
 	float get_zoom() override { return 1.0f; }
 	int proto = 2; // 1: an X70 head without protocol 2 (or its protocol answer was lost)
 	int protocol() override { return proto; }
+	bool up = true; // false: it does not answer (switched off)
+	bool link_up() override { return up; }
 	double told_t = 0;
 	int head_state(int) override { return now - told_t > 1.0 ? -1 : joystick ? 2 : 0; } // (silent: not known)
 	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
@@ -1392,6 +1394,72 @@ static int smooth_shot_handover_test(const std::string &dir)
 	return failures ? 1 : 0;
 }
 
+// The rows of the session logs in a folder, as numbers.
+static std::vector<std::vector<double>> session_rows(const std::string &dir)
+{
+	std::vector<std::vector<double>> out;
+	DIR *d = opendir(dir.c_str());
+	while (struct dirent *e = d ? readdir(d) : nullptr) {
+		const std::string nm = e->d_name;
+		if (nm.rfind("session ", 0) != 0 || nm.size() < 12 ||
+		    nm.compare(nm.size() - 11, 11, ".events.csv") == 0 || nm.compare(nm.size() - 4, 4, ".csv") != 0)
+			continue;
+		FILE *f = fopen((dir + "/" + nm).c_str(), "r");
+		char line[4096];
+		while (f && fgets(line, sizeof line, f)) {
+			if (line[0] == '#' || !isdigit((unsigned char)line[0]))
+				continue;
+			std::vector<double> v;
+			for (char *q = line; *q;) {
+				v.push_back(strtod(q, nullptr));
+				q = strchr(q, ',');
+				if (!q)
+					break;
+				q++;
+			}
+			out.push_back(v);
+		}
+		if (f)
+			fclose(f);
+		printf("    %s/%s\n", dir.c_str(), nm.c_str());
+	}
+	if (d)
+		closedir(d);
+	return out;
+}
+
+// The head is switched off after the service and OBS stays open (31 Dec 2026: 37 MB an hour of nothing, until the log
+// server's disk was full): two minutes of every row, then one in ten seconds, and every row again once it answers.
+static int head_off_test(const std::string &dir)
+{
+	printf("== the head is switched off for five minutes: the session log slows down, and is back at once\n");
+	one_person_rig r(dir);
+	for (double t = 0.0; t < 340.0; t += 0.001) {
+		r.head.up = t < 10.0 || t >= 310.0;
+		r.step(t, r.head.cam_p, 0.5f, true);
+	}
+	r.finish();
+	int before = 0, silent = 0, idle = 0, after = 0;
+	double prev = -1.0, gap = 0.0, back = 1e9;
+	for (const auto &v : session_rows(dir)) {
+		const double t = v[0];
+		(t < 10.0 ? before : t < 129.0 ? silent : t < 310.0 ? idle : after)++;
+		if (prev >= 0.0)
+			gap = std::max(gap, t - prev);
+		if (t >= 310.0)
+			back = std::min(back, t - 310.0);
+		prev = t;
+	}
+	check(before > 285, "rows while it answers (10 s)", before, "> 285");
+	check(silent > 3500, "rows in its first two minutes of silence: a lost link is logged in full", silent,
+	      "> 3500");
+	check(idle >= 17 && idle < 80, "rows in the next three minutes", idle, "one in ten seconds");
+	check(gap < 10.2, "but never nothing (longest gap, s)", gap, "< 10.2");
+	check(back < 0.1 && after > 860, "it answers again: every row again (30 s)", after, "> 860, within 0.1 s");
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}
+
 // The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
 // blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
 // 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
@@ -1406,42 +1474,17 @@ static int older_protocol_test(const std::string &dir)
 	r.finish();
 	int rows = 0, rows_p1 = 0, cols = 0;
 	double prev = -1.0, gap = 0.0, first = -1.0;
-	if (DIR *d = opendir(dir.c_str())) {
-		while (struct dirent *e = readdir(d)) {
-			const std::string nm = e->d_name;
-			if (nm.rfind("session ", 0) != 0 || nm.size() < 12 ||
-			    nm.compare(nm.size() - 11, 11, ".events.csv") == 0 ||
-			    nm.compare(nm.size() - 4, 4, ".csv") != 0)
-				continue;
-			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
-			char line[4096];
-			while (f && fgets(line, sizeof line, f)) {
-				if (line[0] == '#' || !isdigit((unsigned char)line[0]))
-					continue;
-				std::vector<double> v;
-				for (char *q = line; *q;) {
-					v.push_back(strtod(q, nullptr));
-					q = strchr(q, ',');
-					if (!q)
-						break;
-					q++;
-				}
-				cols = (int)v.size();
-				if (cols < 33)
-					continue;
-				if (first < 0.0)
-					first = v[0];
-				if (prev >= 0.0)
-					gap = std::max(gap, v[0] - prev);
-				prev = v[0];
-				rows++;
-				rows_p1 += v[0] < 10.0 && (int)v[32] == 1;
-			}
-			if (f)
-				fclose(f);
-			printf("    %s/%s\n", dir.c_str(), nm.c_str());
-		}
-		closedir(d);
+	for (const auto &v : session_rows(dir)) {
+		cols = (int)v.size();
+		if (cols < 33)
+			continue;
+		if (first < 0.0)
+			first = v[0];
+		if (prev >= 0.0)
+			gap = std::max(gap, v[0] - prev);
+		prev = v[0];
+		rows++;
+		rows_p1 += v[0] < 10.0 && (int)v[32] == 1;
 	}
 	check(cols == 70, "columns", cols, "70");
 	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
@@ -1469,6 +1512,8 @@ int main(int argc, char **argv)
 		return filter_off_test(dir);
 	if (argc > 2 && strcmp(argv[2], "older-protocol") == 0)
 		return older_protocol_test(dir);
+	if (argc > 2 && strcmp(argv[2], "head-off") == 0)
+		return head_off_test(dir);
 	if (argc > 2 && strcmp(argv[2], "release-walking") == 0)
 		return release_walking_test(dir);
 	if (argc > 2 && strcmp(argv[2], "head-reports-stop") == 0)

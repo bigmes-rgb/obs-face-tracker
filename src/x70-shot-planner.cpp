@@ -50,10 +50,27 @@ shot_settings shot_settings::live()
 	return s;
 }
 
+// The motor following the picture: the plan stays as it is for a motor that does its own thing. Tried and worse: the
+// plan freed from the camera ('led' 1: the head taken to go where the plan went, his whole speed in a walk whatever
+// the motor does). The picture was rougher (rms push 14 to 17 against 10.6) and no nearer: it is the plan's own
+// wariness of the camera that keeps the two together and the loop soft. See docs/SHOT-PLANNER.md.
+// Searched in the plugin's loop (the real law and core, a simulated head) on the tuning recordings and its made-up
+// movements, with "nothing softer or calmer worse than with live()" as conditions, judged on the held-out ones.
+// What it found: with the motor coming along, the picture can close what it is behind while it moves, fast (over
+// 0.9 s, up to half its speed again), where live() must go easy on its room; and less of his speed at the start.
 shot_settings shot_settings::live_led()
 {
 	shot_settings s = live();
-	s.led = 1.0f;
+	s.stand = 0.052f;
+	s.with_share = 0.48f;
+	s.push = 0.016f;
+	s.hard_price = 0.54f;
+	s.close_s = 0.9f;
+	s.close_share = 0.5f;
+	s.land_fade = 0.53f;
+	s.walk_after = 0.13f;
+	s.cam_guess = 0.57f;
+	s.not_behind = 24.0f;
 	return s;
 }
 

@@ -1162,13 +1162,16 @@ static int smooth_shot_test(const std::string &dir, double late, bool led = fals
 	std::vector<shown_s> shown;
 	double next_out = 6.0, reset_at = 50.0;
 	float most = 0.0f;
-	int unanswered = 0;
+	int unanswered = 0, not_followed = 0;
 	for (double t = 0.0; t < 60.0; t += 0.001) {
 		const float s = him(t), phys = r.head.cam_p;
 		lens.push_back(phys);
 		tl.push_back(r.head.cam_t);
 		sub.push_back(s);
 		r.step(t, phys, s, true);
+		if (t > 8.0 && t < 50.0 && r.pt.state() != presenter_tracker::st_locked && // (until Release)
+		    r.pt.state() != presenter_tracker::st_coast)
+			not_followed++;
 		if (t >= reset_at) {
 			reset_at = 1e9;
 			r.pt.reset(); // Release
@@ -1235,11 +1238,15 @@ static int smooth_shot_test(const std::string &dir, double late, bool led = fals
 			for (size_t i = 6; i + 97 < shown.size(); i++) {
 				if (shown[i].t < 11.0 || shown[i].t > 32.0)
 					continue;
-				const auto h = [&](size_t k) { return sub[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov; };
-				const auto q = [&](size_t k) {
-					return cam ? lens[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov : shown[k].mid / out_w;
+				const auto h = [&](size_t k) {
+					return sub[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov;
 				};
-				const double a = h(i + 3) - h(i - 3), b = q(i + 3 + (size_t)lag) - q(i - 3 + (size_t)lag);
+				const auto q = [&](size_t k) {
+					return cam ? lens[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov
+						   : shown[k].mid / out_w;
+				};
+				const double a = h(i + 3) - h(i - 3),
+					     b = q(i + 3 + (size_t)lag) - q(i - 3 + (size_t)lag);
 				xy += a * b;
 				xx += a * a;
 				yy += b * b;
@@ -1256,6 +1263,40 @@ static int smooth_shot_test(const std::string &dir, double late, bool led = fals
 	printf("    sets off %.2f s after him (the camera alone %.2f)\n", lag, lag_cam);
 	check(unanswered == 0, "pictures it had no answer for", (double)unanswered, "0");
 	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.08");
+	if (led) {
+		// The motor follows the picture. "The camera" above is then the camera as led, so the limits are numbers:
+		// in this same movement the law by itself leaves him 2.6 / 4.3 / 6.4 / 4.7 % off (lean, step, walk, all)
+		// and sets off 0.60 s after him; the crop over the law's own motor 1.3 / 2.6 / 5.5 / 3.8 % and 0.35 s.
+		check(not_followed == 0, "he is followed all the way (milliseconds he was not)", (double)not_followed,
+		      "0");
+		check(most < 0.06f, "the crop stays clear of the end of its room (share)", most, "< 0.06");
+		check(walk.off < 0.040f, "a walk: off the middle on average (share of the width)", walk.off, "< 0.040");
+		check(walk.far < 0.155f, "a walk: at the worst", walk.far, "< 0.155");
+		check(step.off < 0.030f, "a step: off the middle on average", step.off, "< 0.030");
+		check(all.off < 0.031f, "all of it: off the middle on average", all.off, "< 0.031");
+		check(lag < 0.36f, "it sets off with him (s after him)", lag, "< 0.36");
+		check(std::max(lean.push, std::max(step.push, walk.push)) < 0.35f,
+		      "never a jolt: the hardest push (widths/s2)", std::max(lean.push, std::max(step.push, walk.push)),
+		      "< 0.35");
+		// the head's reports missing for 1.2 s in mid-walk: the law turns the head meanwhile (a place that is
+		// only carried forward is not chased), and the picture is no harder for it than over the law's own motor
+		check(spell.off < 0.065f, "reports missing in mid-walk: off the middle on average", spell.off,
+		      "< 0.065");
+		check(spell.far < 0.20f, "... at the worst", spell.far, "< 0.20");
+		check(spell.push < 0.60f, "... the hardest push (widths/s2)", spell.push, "< 0.60");
+		float last = 1.0f;
+		for (const shown_s &q : shown)
+			if (q.t > 56.0)
+				last = std::max(last == 1.0f ? 0.0f : last, std::fabs(q.x));
+		check(last < 0.01f, "7 s after Release the crop is back in the middle (share)", last, "< 0.01");
+		const float after = std::fabs(lens[57000] - lens[52000]) / hfov;
+		check(after < 0.01f,
+		      "... and the head stands (its travel from 2 s after Release on, share of the width)", after,
+		      "< 0.01");
+		(void)free;
+		printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+		return failures ? 1 : 0;
+	}
 	check(all.off < 0.85f * all.off_cam, "off the middle on average (share of the camera's own)",
 	      all.off / all.off_cam, "< 0.85");
 	check(walk.far < 0.9f * walk.far_cam, "a walk: nearer to him than the camera at the worst (share of it)",
@@ -1270,8 +1311,9 @@ static int smooth_shot_test(const std::string &dir, double late, bool led = fals
 		check(lag < 0.36f && lag < 0.62f * lag_cam, "it sets off with him (s after him)", lag,
 		      "< 0.36, and < 0.62 of the camera's");
 		// (what comes in the next second is not known: it goes with a lean, but softly)
-		check(lean.push < 0.6f * lean.push_cam, "a lean of 7 % and back: the hardest push (share of the camera's)",
-		      lean.push / lean.push_cam, "< 0.6");
+		check(lean.push < 0.6f * lean.push_cam,
+		      "a lean of 7 % and back: the hardest push (share of the camera's)", lean.push / lean.push_cam,
+		      "< 0.6");
 	} else {
 		check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
 		check(lean.way < 0.5f * lean.way_cam,

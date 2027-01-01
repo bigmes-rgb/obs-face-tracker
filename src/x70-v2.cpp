@@ -1033,22 +1033,30 @@ bool x70v2_state::tick_drive(double now, float second, x70::head_dev *dev, prese
 	shot.leads(shot_leads);
 	{
 		float plan_p = 0.0f, plan_v = 0.0f;
-		const bool was = leading;
 		leading = shot_leads && seen && !held && !paused && !pan_hold && !in.cam_unknown &&
-			  shot.planned(now, now + LEAD_AHEAD_S, plan_p, plan_v);
+			  shot.planned(now, now + lead_ahead, plan_p, plan_v);
 		if (leading) {
 			const float W = geom.width_deg(), gap = plan_p - in.cam_pan;
 			// it sets off for 1.5 % of the width or a picture faster than 3 % a second, and rests within 0.4 %
-			if (!lead_moving && (std::fabs(gap) > LEAD_START_W * W || std::fabs(plan_v) > LEAD_START_V * W))
+			if (!lead_moving && (std::fabs(gap) > lead_start_w * W || std::fabs(plan_v) > lead_start_v * W))
 				lead_moving = true;
-			else if (lead_moving && std::fabs(gap) < LEAD_REST_W * W && std::fabs(plan_v) < LEAD_REST_V * W)
+			else if (lead_moving && std::fabs(gap) < lead_rest_w * W && std::fabs(plan_v) < lead_rest_v * W)
 				lead_moving = false;
 			const float top = law.set.v_max * W;
-			out.law.vpan = lead_moving ? std::max(-top, std::min(top, plan_v + LEAD_PULL * gap)) : 0.0f;
+			float v = lead_moving ? std::max(-top, std::min(top, plan_v + lead_pull * gap)) : 0.0f;
+			if (lead_ease >
+			    0.0f) // (the plan beyond the pictures already sent is still being revised: its jitter is not sent on)
+				v = lead_v += (v - lead_v) * std::min(1.0f, second / lead_ease);
+			lead_v = v;
+			// He is getting away (the law, which has been watching all along, turns after him, and he is far
+			// off the camera's middle): never slower towards him than the law would be. The picture is soft
+			// and may be behind a sudden dash; the head must not lose him for it.
+			if (std::fabs(out.law.err_pan) > lead_far_w * W)
+				v = out.law.err_pan > 0.0f ? std::max(v, out.law.vpan) : std::min(v, out.law.vpan);
+			out.law.vpan = v;
 		} else {
 			lead_moving = false;
-			if (was && shot_leads)
-				law.reset(); // (the law has not been turning the head: it starts afresh)
+			lead_v = out.law.vpan;
 		}
 	}
 	// No report from the head for a while (a Wi-Fi spell): where the camera points is not known, so pictures taken

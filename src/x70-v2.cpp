@@ -1535,8 +1535,17 @@ void x70v2_state::session_open(double now)
 
 void x70v2_state::session_write(double now, const x70v2_extra &extra, int presenter_state)
 {
-	if (!set.session_log || session_dir.empty() || session_failed || now < session_next - 0.002)
+	if (!set.session_log || session_dir.empty() || session_failed)
 		return;
+	// The head has been silent for minutes (switched off after the service, OBS left open): nothing moves, and 37 MB an
+	// hour of it filled the log server's disk (31 Dec 2026). One row in ten seconds then, and all of them again as
+	// soon as the head answers.
+	if (row.link_up || session_link_t < 0.0 || now < session_link_t)
+		session_link_t = now;
+	const bool idle = now - session_link_t > SESSION_IDLE_AFTER;
+	if (now < (idle ? session_idle_next : session_next - 0.002))
+		return;
+	session_idle_next = now + SESSION_IDLE_STEP;
 	session_next += 1.0 / 30.0; // on a fixed schedule: at most 30 rows a second whatever the tick rate
 	if (session_next < now - 0.2)
 		session_next = now + 1.0 / 30.0;
@@ -1563,7 +1572,7 @@ void x70v2_state::session_write(double now, const x70v2_extra &extra, int presen
 		r.pt_ok ? r.pt_y1 : -1.0f, r.gm_dy, r.gm_t, dir_last_ratio[1], dir_last_ratio[0], (int)tilt_reversed,
 		(int)pan_reversed, tilt_k, (int)tilt_sure, lag_meter.lag() < 0.0f ? -1.0f : 1000.0f * lag_meter.lag(),
 		r.sent_vpan, r.report_age_ms, shot.said_t, shot.said_x, shot.said_y, r.shot_w);
-	if (++session_rows % 30 == 0)
+	if (++session_rows % 30 == 0 || idle)
 		fflush(session); // once a second: a crash loses at most a second
 }
 

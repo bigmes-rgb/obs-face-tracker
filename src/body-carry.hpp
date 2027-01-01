@@ -21,12 +21,16 @@ class body_carry {
 public:
 	static constexpr int REACH = 6, REACH_Y = 3; // small pixels searched either side of where the piece is expected
 	static constexpr float UNLIKE = 1400.0f;     // squared grey levels off on average: that is not the same piece
-	static constexpr float ALIKE = 5000.0f;      // the same for a new piece, which may have changed a little
-	static constexpr float NOD = 10.0f;          // small pixels the head goes up or down on the chest at most
+	static constexpr float FITS = 500.0f;   // ... and so few: it is right there, nothing else need be looked at
+	static constexpr float ALIKE = 5000.0f; // the same for a new piece, which may have changed a little
+	static constexpr float SO_SO = 2800.0f; // up to here it may still be, if both halves of the piece say so
+	static constexpr int APART = 1;         // small pixels they may be from the place of the whole
+	static constexpr float NOD = 10.0f;     // small pixels the head goes up or down on the chest at most
 	static constexpr float CHEST = 0.5f;  // how much of the way from the shoulders to the hips belongs to the piece
 	static constexpr float SURE = 0.35f;  // a body point counts from this confidence, as in pose-anchor.hpp
-	static constexpr size_t KEEP = 24;    // pictures kept, for the pose that comes later
+	static constexpr size_t KEEP = 36;    // pictures kept, for the pose that comes later
 	static constexpr double SAME_S = 1.0; // s: this long a new piece has to look like the last one
+	static constexpr double NEAR_S = 0.02; // s: a picture this near to the pose's shows the same moment
 	static constexpr double TOO_OLD = 0.6; // s: no place is carried further than this from its pose
 
 	// The follower was started (again), or nobody is followed.
@@ -34,6 +38,12 @@ public:
 	{
 		rows.clear();
 		on = false;
+	}
+	// The pictures from now on are another feed's, or another shot's: the ones before are forgotten too.
+	void clear()
+	{
+		pics.clear();
+		start();
 	}
 	// No pose places the body: nothing is carried until one does, but what the body looks like is kept.
 	void stop() { on = false; }
@@ -71,9 +81,12 @@ public:
 	// False when the body cannot be carried from there: what the follower says is then all there is.
 	bool pose(double t, const float kp[PT_KP][3], float x, float y)
 	{
-		size_t i = 0;
-		while (i < pics.size() && std::fabs(pics[i].t - t) > 1e-4)
-			i++;
+		// (the pictures may be another feed's: then the nearest in time is taken, and what the body moved in the few
+		// milliseconds between is put right below)
+		size_t i = pics.size();
+		for (size_t j = 0; j < pics.size(); j++)
+			if (std::fabs(pics[j].t - t) < (i < pics.size() ? std::fabs(pics[i].t - t) : NEAR_S))
+				i = j;
 		if (i == pics.size()) {
 			start();
 			return false;
@@ -97,26 +110,55 @@ public:
 		}
 		on = true;
 		piece_t = t;
-		// through the pictures that came since, each looked at again around where the piece before was found
-		float ox = cx, oy = cy; // as the piece before had it in the picture before
-		bool known = carried;
+		const float nod = pics[i].nod;                        // (as the piece before had the head there)
+		const float dx = (float)px - cx, dy = (float)py - cy; // (from the corner of the piece before)
+		float vx = 0.0f, vy = 0.0f;                           // how far it went to the next picture
+		if (carried && i + 1 < pics.size()) {
+			vx = pics[i + 1].x - cx;
+			vy = pics[i + 1].y + pics[i + 1].nod - cy - nod;
+		}
+		for (size_t j = 0; j < i; j++) { // (the ones before it: the next picture is looked for as it went)
+			pics[j].found = pics[j].found && carried;
+			pics[j].x += dx;
+			pics[j].y += dy;
+			pics[j].nod -= nod;
+		}
 		pics[i].x = (float)px;
 		pics[i].y = (float)py;
 		pics[i].nod = 0.0f;
 		pics[i].found = true;
-		off_x = x - pics[i].x * pics[i].k;
-		off_y = y - pics[i].y * pics[i].k;
-		for (size_t j = i + 1; j < pics.size(); j++) {
-			pic_s &p = pics[j];
-			known = known && p.found;
-			const float sx = known ? p.x - ox : 0.0f, sy = known ? p.y - oy : 0.0f;
-			ox = p.x;
-			oy = p.y;
-			if (!find(p, pics[j - 1].x + sx, pics[j - 1].y + sy, pics[j - 1].nod)) {
-				stop();
-				return false;
+		if (carried) {
+			// The piece before knows the way to the newest picture: the new one is looked for there alone.
+			pic_s &p = pics.back();
+			if (i + 1 < pics.size()) {
+				const float ox = p.x, oy = p.y;
+				if (!find(p, ox + dx, oy + dy, p.nod - nod)) {
+					stop();
+					return false;
+				}
+				for (size_t j = i + 1; j + 1 < pics.size(); j++) {
+					pics[j].x += p.x - ox;
+					pics[j].y += p.y - oy;
+					pics[j].nod -= nod;
+				}
+			}
+		} else {
+			// through the pictures that came since, one after the other
+			for (size_t j = i + 1; j < pics.size(); j++) {
+				const float sx = j > i + 1 ? pics[j - 1].x - pics[j - 2].x : 0.0f;
+				if (!find(pics[j], pics[j - 1].x + sx, pics[j - 1].y, pics[j - 1].nod)) {
+					stop();
+					return false;
+				}
+			}
+			if (i + 1 < pics.size()) {
+				vx = pics[i + 1].x - pics[i].x;
+				vy = pics[i + 1].y + pics[i + 1].nod - pics[i].y;
 			}
 		}
+		const float part = i + 1 < pics.size() ? (float)((t - pics[i].t) / (pics[i + 1].t - pics[i].t)) : 0.0f;
+		off_x = x - ((float)px + part * vx) * pics[i].k;
+		off_y = y - ((float)py + part * vy) * pics[i].k;
 		return true;
 	}
 
@@ -237,11 +279,22 @@ private:
 	// How unlike the picture is with the piece's corner at x, y (squared grey levels a pixel); only the piece's rows and columns
 	// inside the picture count, and at least two thirds of it have to be.
 	// Only the first 'count' rows.
-	float unlike(const pic_s &p, int x, int y, size_t count) const
+	// part: all of each row (0), or its left (-1) or right (1) half
+	float unlike(const pic_s &p, int x, int y, size_t count, int part = 0) const
 	{
 		unsigned sum = 0, n = 0, all = 0;
 		for (size_t q = 0; q < count; q++) {
-			const row_s &r = rows[q];
+			row_s r = rows[q];
+			if (part != 0) {
+				const int half = r.n / 2;
+				if (part > 0) {
+					r.x += half;
+					r.at += (size_t)half;
+					r.n -= half;
+				} else {
+					r.n = half;
+				}
+			}
 			all += (unsigned)r.n;
 			const int yy = y + r.y;
 			if (yy < 0 || yy >= p.h)
@@ -297,39 +350,68 @@ private:
 		dy = std::max(-0.6f, std::min(0.6f, (float)(2.0 * (ye * xx - xe * xy) / det)));
 	}
 
+	// The left and the right half of the piece, each looked for by itself, are both where the whole was found: the body has
+	// turned a little, or an arm is up. Somebody who walks past in front covers one side first, and that half goes along.
+	bool halves_agree(const pic_s &p, int x, int y) const
+	{
+		for (int part = -1; part <= 1; part += 2) {
+			float best = unlike(p, x, y, rows.size(), part);
+			int at = 0;
+			for (int dy = -2; dy <= 2; dy++)
+				for (int dx = -4; dx <= 4; dx++) {
+					const float u = unlike(p, x + dx, y + dy, rows.size(), part);
+					if (u < best) {
+						best = u;
+						at = std::max(std::abs(dx), std::abs(dy));
+					}
+				}
+			if (at > APART)
+				return false;
+		}
+		return true;
+	}
+
 	// Around ex, ey; the head 'nod' lower on the chest than in the piece, about.
 	bool find(pic_s &p, float ex, float ey, float nod, float limit = UNLIKE) const
 	{
 		p.found = false;
-		int bx = (int)std::lround(ex), by = (int)std::lround(ey);
-		float best = 1e9f;
-		const int cx = bx, cy = by;
-		for (int y = cy - REACH_Y; y <= cy + REACH_Y; y++)
-			for (int x = cx - REACH; x <= cx + REACH; x++) {
-				const float u = unlike(p, x, y, rows.size());
-				if (u < best) {
-					best = u;
-					bx = x;
-					by = y;
-				}
-			}
-		// at the edge of what was searched: a few steps further, downhill
-		for (int i = 0; i < 12 && best < 1e8f; i++) {
-			const int ox = bx, oy = by;
-			for (int y = oy - 1; y <= oy + 1; y++)
-				for (int x = ox - 1; x <= ox + 1; x++)
-					if (std::abs(x - cx) > REACH || std::abs(y - cy) > REACH_Y) {
-						const float u = unlike(p, x, y, rows.size());
+		const int cx = (int)std::lround(ex), cy = (int)std::lround(ey);
+		int bx = cx, by = cy;
+		float best = unlike(p, bx, by, rows.size());
+		const auto downhill = [&](int steps, bool outside) {
+			for (int i = 0; i < steps && best < 1e8f; i++) {
+				const int ox = bx, oy = by;
+				for (int y = oy - 1; y <= oy + 1; y++)
+					for (int x = ox - 1; x <= ox + 1; x++) {
+						if (outside && std::abs(x - cx) <= REACH && std::abs(y - cy) <= REACH_Y)
+							continue;
+						const float u = (x == ox && y == oy) ? best
+										     : unlike(p, x, y, rows.size());
 						if (u < best) {
 							best = u;
 							bx = x;
 							by = y;
 						}
 					}
-			if (bx == ox && by == oy)
-				break;
+				if (bx == ox && by == oy)
+					break;
+			}
+		};
+		// Mostly it is next to where it is expected, and fits well there. Otherwise everywhere around.
+		downhill(REACH_Y, false);
+		if (!(best < FITS)) {
+			for (int y = cy - REACH_Y; y <= cy + REACH_Y; y++)
+				for (int x = cx - REACH; x <= cx + REACH; x++) {
+					const float u = unlike(p, x, y, rows.size());
+					if (u < best) {
+						best = u;
+						bx = x;
+						by = y;
+					}
+				}
+			downhill(12, true); // at the edge of what was searched: a few steps further
 		}
-		if (!(best < limit))
+		if (!(best < limit) && !(best < SO_SO && halves_agree(p, bx, by)))
 			return false;
 		float dx, dy;
 		between(p, bx, by, rows.size(), dx, dy);

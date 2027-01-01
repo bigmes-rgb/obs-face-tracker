@@ -597,7 +597,9 @@ void face_tracker_manager::stage_to_follower()
 		}
 		if (r.t > follow_last_t) { // (a place carried to a newer picture may be there already)
 			const float period = follow_last_t > 0.0 ? (float)(r.t - follow_last_t) : 0.0f;
-			const float l = (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period));
+			// (a place from the programme picture is newer than the camera's own newest: below 0. 0: not measured)
+			const float l =
+				std::max(0.001f, (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period)));
 			follow_latency = follow_latency <= 0.0f ? l : follow_latency + 0.1f * (l - follow_latency);
 			follow_last_t = r.t;
 		}
@@ -627,6 +629,30 @@ void face_tracker_manager::stage_to_follower()
 		follow->see(cvtex, cvtex->t, (int)(crop_cur.x1 - crop_cur.x0));
 	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, cvtex->t > 0.0 ? cvtex->t : now))
 		follow_offered = cvtex.get();
+#endif
+}
+
+// The programme shows the camera's own shot, and sooner than its own feed does.
+bool face_tracker_manager::wants_programme()
+{
+#ifdef WITH_NCNN
+	// (the places are in the pixels of the picture analysed: it has to be the whole one)
+	return follow && follow_on && detector_engine == engine_person && presenter.following() && crop_cur.x0 == 0 &&
+	       crop_cur.y0 == 0 && crop_cur.x1 > 0 && crop_cur.y1 > 0 && pace.alone((double)os_gettime_ns() * 1e-9);
+#else
+	return false;
+#endif
+}
+
+void face_tracker_manager::see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since)
+{
+#ifdef WITH_NCNN
+	// the same shape as the camera's own picture, or it is not the same picture
+	if (w > 0 && h > 0 && wants_programme() &&
+	    fabsf((float)w * (float)crop_cur.y1 / ((float)h * (float)crop_cur.x1) - 1.0f) < 0.02f)
+		follow->see_programme(std::move(grey), w, h, t, since, (int)crop_cur.x1);
+#else
+	(void)grey, (void)w, (void)h, (void)t, (void)since;
 #endif
 }
 

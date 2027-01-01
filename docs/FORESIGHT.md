@@ -2,47 +2,37 @@
 
 The smooth shot held the stream back two seconds so that the crop could know what comes. That is gone: the cameras are cut on a switcher in front of OBS, and every cut came two seconds late. The question here: how much of that knowledge can be had without waiting?
 
-**Short answer.** About 0.13 s of it, not two seconds.
+**Short answer.** About 0.16 s of it, not two seconds.
 
-- **Worth it, built:** carrying the preacher's place to the newest picture (`src/body-carry.hpp`). The place in use is 67 ms old instead of 136 ms, 30 times a second instead of 10, at the same accuracy. No new cable, no added delay.
-- **Worth it for the crop only, not built:** running the follower on the programme picture while the X70 is on air. It takes off another 60 ms. It needs changes in files that are not the detector's.
+- **Worth it, built:** carrying the preacher's place to the newest picture (`src/body-carry.hpp`). The place in use was 135 ms old, 10 times a second. Now it is that of the newest picture, 30 times a second, at nearly the same accuracy (0.16° instead of 0.15° in its own picture). No new cable, no added delay.
+- **Worth it, built:** carrying it on to the programme picture while the X70 is on air. That picture comes 50 to 70 ms sooner than the X70's own feed, so the place a crop needs is the place in the very picture that goes out. No second follower runs: the same small piece of picture is looked for there.
 - **Not worth it:** telling from the body what the preacher does next. In these pictures the body does not show it early enough.
 
-All percentages are of the picture's width. Measured on two services (29 Nov and 27 Dec, two preachers), at the church PC's speed. "Unseen" means clips that no setting was chosen on.
+Percentages are of the picture's width. Measured on two services (29 Nov and 27 Dec, two preachers), at the church PC's speed. "Unseen" means clips that no setting was chosen on.
 
 ## 1. News that is less old
 
-How far the place the camera is steered by is from where they really are at that moment, rms, while they move (27 Dec, 8 unseen clips, the plugin's own estimator):
+How far the plugin's own estimate is off while they move, rms (27 Dec, the 60 pictures a second of that recording as the programme, 60 ms ahead of the X70's own feed):
 
-| | delay | today | carried | gain |
+| | age of the place, against the X70's newest own picture | off in the picture that goes out, unseen (tuned on) | off against where they really are at that moment, unseen (tuned on) | unrest while they stand, unseen |
 |---|---|---|---|---|
-| X70's own feed (now) | 184 ms | 1.81 % | 1.62 % | 10 % |
-| programme picture | 124 ms | 1.42 % | 1.31 % | 8 % |
-| both, against now | | 1.81 % | 1.31 % | **28 %** |
-| unrest of the place while they stand | | 0.275° | 0.282° | none |
+| before | 135 ms | 1.16 % (1.22) | 1.88 % (2.00) | 0.303° |
+| carried, X70's own feed | 36 ms | 0.95 % (0.96) | 1.48 % (1.52) | 0.290° |
+| carried, programme picture | 21 ms newer than it | **0.88 %** (0.88) | **1.29 %** (1.28) | 0.287° |
 
-On the 12 clips it was tuned on, the first line is 1.91 to 1.67 % (13 %).
+11 unseen clips and 12 tuned on. The last column but one is for a feed that shows the moment 184 ms late, as the X70's own does at church.
 
-The age itself, from the plugin's own threads run in real time at the church PC's speed on two clips: 136 ms in use today, 67 ms carried. Off by 0.52 and 0.58 % today, 0.54 and 0.56 % carried.
+If the programme picture looks different, it still holds (unseen): darker, blurred, moved by 3 pixels and 0.5 % larger 1.15 %; the offset between the feeds wrong by 10 ms 1.35 % instead of 1.29 %.
 
-How soon the plugin can tell that they are setting off and not leaning (74 times they went, 75 they stayed; one false call in ten leans), after it first shows in the X70's own picture:
+How soon the plugin can tell that they are setting off and not leaning (74 times they went, 75 they stayed; one false call in ten leans), after it first shows in the X70's own picture. Measured with the first version of the carrying:
 
 | | 7 of 10 told by |
 |---|---|
-| today | 0.21 s |
-| programme picture | 0.17 s |
+| before | 0.21 s |
 | carried | 0.13 s |
-| both | 0.06 s |
+| carried, programme picture | 0.06 s |
 
-**What the questions about the programme picture came to**
-
-- **Cost.** The follower with the pose takes 56 ms a picture on the church PC, so it gets 8 to 15 pictures a second from any feed. 60 a second is not possible (the follower alone, without the pose, would need 96 % of a thread), and not needed once the place is carried. Scaling 1080p down takes 1.1 to 1.6 ms a picture here, so about 3 to 5 ms there: 10 to 14 % of a thread at 30 pictures a second. That is an estimate from this machine, not measured at the church.
-- **Steadier?** No. The 1.5 times detail is thrown away: the follower looks at 255 pixels and the pose at 192. What helps is only that it is fresher.
-- **At a cut.** It shows on the very first picture. Compare the programme picture with the X70's picture of the same moment, as `x70-feed-match` already does: at cuts the likeness was -0.16 to 0.03, in the fastest camera moves never under 0.46. A threshold of 0.25 parts them, but that is only 5 or 6 cuts of one service.
-- **One time line.** Time of the picture = its arrival minus its feed's delay. The programme's delay is the X70's minus the offset `x70-feed-match` measures. 10 ms of error there is 0.2 % of the width at 5°/s, so its steps of 1/60 s are fine. Going back to the X70's feed, the first two or so pictures are older than what is known, and the estimator leaves them out already.
-- **Where it pays most.** For a crop that is cut out of the programme picture. If the follower runs on that same picture, the place belongs to the very picture that is cropped, and nothing has to be guessed ahead.
-
-**In the closed loop** (a simulated head, today's motor law, two sets of clips) the motor's picture gains little, and not everywhere:
+**In the closed loop** (a simulated head, today's motor law, two sets of clips, the first version of the carrying) the motor's picture gains little, and not everywhere:
 
 | today / carried | 184 ms, unseen | 184 ms, tuned on | 124 ms, unseen | 124 ms, tuned on |
 |---|---|---|---|---|
@@ -98,34 +88,70 @@ The body makes the forecast about 5 % better. Two seconds ahead, nothing is much
 
 - Not the whole torso: a pulpit in front of it stands still and held the place back by 0.03 s.
 - The head is looked for once more by itself, up and down, because the height is the face's and a head nods. Without that the face's height jittered.
-- **Somebody else near the preacher:** nothing is carried until two seconds after a look last saw them side by side (`look_pace::alone` in `src/work-pace.hpp`), and it is as it was before. Without that rule the steady places kept the tracker on a passer-by longer than before. The rule costs about a third of the gain on the unseen clips, where others are often close.
-- It runs on a small thread of its own (`face-carry`) and never holds up the video or the follower. About 0.8 ms a picture here, so about 2 ms or 6 to 7 % of one thread on the church PC (estimated).
-- Tests: `tests/test-body-carry.cpp` (new) and `tests/test-work-pace.cpp`, both run on every push. The real thread class was also run on service clips with the thread checker: no races, nothing left over from before a stop.
+- **When they turn or lift an arm** the piece fits less well, and the place used to be given up. Now its left and its right half are each looked for alone. If both are where the whole is, it is still them. Somebody who walks past in front covers one half first, and then the two do not agree.
+- **Somebody else near the preacher:** nothing is carried until two seconds after a look last saw them side by side (`look_pace::alone` in `src/work-pace.hpp`), and it is as it was before. Without that rule the steady places kept the tracker on a passer-by longer than before.
+- It runs on a small thread of its own (`face-carry`) and never holds up the video or the follower.
+- Tests, run on every push: `tests/test-body-carry.cpp`, `tests/test-work-pace.cpp` and, for the cuts, `tests/test-x70-feed-match.cpp`. The real thread class was also run on service clips with the thread checker, with cuts, stops and starts: no races, nothing left over from before a stop.
 
-What else changed, on unseen clips (today / carried):
+What else changed, on unseen clips (before / carried, the X70's own feed):
 
 | | 27 Dec | 28 and 29 Nov | with somebody walking across |
 |---|---|---|---|
-| the place against where they are right now, 95 % | 1.93 / 1.33 % | 2.02 / 1.85 % | 2.05 / 1.93 % |
-| on somebody else | 0 / 0 | 0 / 0 | 0.95 / 0.30 % of the time, 6 / 3 times |
-| without their place, each crossing | | | 0.24 / 0.14 s |
-| the place against its own picture while walking, 95 % | 1.27 / 1.46 % | 1.80 / 2.12 % | 2.20 / 1.82 % |
-| sideways jumps, a minute | 0 / 0 | 0.64 / 0.96 | 1.83 / 1.83 |
-| face height, 95 % | 1.21 / 1.22 % | 1.36 / 1.28 % | 1.66 / 1.29 % |
-| face height jumps, a minute | 0.14 / 0.41 | 0.53 / 0.53 | 1.07 / 0.92 |
+| the place against where they are right now, 95 % | 1.93 / 1.34 % | 2.02 / 1.85 % | 2.05 / 2.06 % |
+| the place against its own picture while walking, 95 % | 1.27 / 1.50 % | 1.80 / 2.13 % | 2.20 / 1.92 % |
+| sideways jumps, a minute | 0 / 0.14 | 0.64 / 1.07 | 1.83 / 1.88 |
+| face height, 95 % | 1.21 / 1.24 % | 1.36 / 1.28 % | 1.66 / 1.29 % |
+| face height jumps, a minute | 0.14 / 0.55 | 0.53 / 0.53 | 1.07 / 1.02 |
+| on somebody else | 0 / 0 | 0 / 0 | 0.95 / 0.90 % of the time, 6 / 5 times |
 
-So each single place is a little rougher, and it is much newer. The crossings are few, so read them as "no worse".
+So each single place is a little rougher, and it is much newer.
 
-**Not proven yet:** it has not run on the church PC, and the Windows build has not been made (that is made for pull requests only). No setting changes, and there is no switch for it. To take it out, take out the one call of `follow->see()` in `src/face-tracker-manager.cpp`.
+**With somebody walking across** it is as good as before, not better. An earlier version of this page said 0.95 to 0.30 % on somebody else; that was luck on few crossings. On 216 new ones, drawn with other speeds, sizes and moments, the tracker was on somebody else 7 times before and 7 times with the carrying, for the same time. It was without the preacher's place 0.00 to 0.04 s longer at each crossing.
 
-## If the programme picture is to be used
+No setting changes, and there is no switch for it. To take it out, take out the one call of `follow->see()` in `src/face-tracker-manager.cpp`.
 
-Only worth it together with a crop without delay. What it needs, in files of the head's side:
+## The programme picture
 
-1. `src/x70-feed-match.*` gives the likeness of each programme picture to the X70's own at once, not only the offset. Under 0.25 the X70 is not on air, and that picture is not for the follower.
-2. The filter on the programme source hands its pictures to the follower while the X70 is on air. Otherwise the X70's own feed does.
-3. Each picture's time is its arrival minus its own feed's delay, so that the places from both feeds go into one stage estimator.
-4. At a change of feed the follower is started again on the place it had, and the carrying too. The two pictures must show the same part of the scene. If the switcher scales or crops, that has to be measured first.
+**How it works.** Each pose is made in the X70's own picture, and that moment is also there as a programme picture, since those come sooner. The piece is cut out of the programme picture of the same moment, at the place the pose gave, and looked for in the newer programme pictures. Nothing is ever searched for across the two feeds, so their brightness, sharpness and size do not matter. All places stay in the X70's own pixels and on its own clock, so the rest of the plugin, and the tracker's interface, are as they were.
+
+**At a cut: is this picture the X70's?** `feed_match::live()` in `src/x70-feed-match.*` answers for the newest picture, at once.
+
+- A picture belongs to the same shot as long as it goes on from the one before, and from the one before that.
+- Every own picture is compared with the programme picture of its moment. What that says holds for the newer pictures of that shot.
+- Right after a cut there is only the newest own picture, 50 to 90 ms older. It has to be clearly alike (0.5). In doubt the answer is no: no place, no crop.
+- After every cut the carrying starts from nothing. A place is never carried from one shot into another.
+
+| on real pictures | |
+|---|---|
+| the X70 against the other cameras, 9.8 million pairs (27 Dec) | never more than 0.35 alike; the same preacher at the same pulpit 0.24 |
+| one picture to the next with the X70 on air, 129,270 pictures | never less than 0.67 |
+| 19 real cuts in three recordings, one picture to the next | never more than 0.14 |
+| made-up cuts between real stretches: 50 to 90 ms apart, noise, up to 8 % of the pictures lost | 2,785 cuts to the X70 and as many away: no picture of another camera was ever taken for the X70's. The X70 was known on its first picture 2,775 times, the other 10 times within 0.07 s |
+| fades of half a second | the X70's from 0.32 s on, no longer after 0.36 s |
+
+So the threshold does not rest on 5 or 6 cuts any more. But all of this is one church's cameras, and the other cameras' pictures are from one service.
+
+**Known limits**
+
+- A blend of 0.05 to 0.1 s is neither a cut nor a fade: 2 or 3 pictures of the next camera are still taken for the X70's. The switcher cuts hard, so this should not come up.
+- The offset between the feeds has to be known first. It is learnt while the X70 is on air and moves; until then nothing is handed on and no crop is made.
+- It is used only while the tracker looks at the whole picture of the X70, and only while nobody else is near the preacher.
+
+**Cost**
+
+| | here | church PC (estimated, 2.5 to 3 times) |
+|---|---|---|
+| a 1080-line programme picture made small, on OBS's video thread | 0.5 ms (NV12, YUY2), 1.0 ms (BGRA) | 1.4 and 2.8 ms |
+| is it the X70's, on OBS's video thread | 0.07 ms | 0.2 ms |
+| the carrying thread, both feeds | 4 % of a thread | 10 to 12 % |
+
+- Where making the picture small takes more than 1 ms, as it will at church, only every second picture is handed over. In the clips that was as good (1.38 and 1.49 % against 1.42 %).
+- OBS's video thread never waits for the tracker: if the lock is taken, the picture is left out. The plugin's own threads were run in real time at the church PC's speed with 60 programme pictures a second. The worst call took 0.07 ms, and 0.18 ms with 3 of 4 cores kept busy (the video thread given precedence).
+- With more busy threads than cores (6 on 4) the pose comes only 1 to 2 times a second. Then the carrying runs out between two poses and the place is old, as it was before. The video thread still does not wait.
+
+**How to switch it on.** The smooth shot filter on the programme source, with "Hold the stream back" at 0. Picture and sound then go straight on, and the crop is there only while the picture is surely the X70's. The crop's planner asked there is still today's, which was made for two seconds of foresight; the live one is in `docs/SHOT-PLANNER.md` on its own branch and has to be put in. The default is still 2000 ms.
+
+**Not proven yet:** none of it has run on the church PC or inside OBS, and the Windows build has not been made. In the tests both feeds come from the same recording of the stream (640 by 360), and the difference between a USB camera picture and a capture card's is only imitated. The filter's own text still speaks of two seconds.
 
 ## Sources
 

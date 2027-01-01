@@ -127,6 +127,11 @@ public:
 	void tick(float second);
 	void post_render();
 	void update(obs_data_t *settings);
+	// A picture of the programme while it shows this camera's own shot (follower_thread::see_programme), which comes
+	// sooner than the camera's own feed; is one of use now? (OBS's video thread.)
+	bool wants_programme();
+	void see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since);
+
 	static void get_properties(obs_properties_t *);
 	static void get_defaults(obs_data_t *settings);
 

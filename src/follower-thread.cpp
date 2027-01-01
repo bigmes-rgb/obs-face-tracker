@@ -27,6 +27,7 @@
 // s between two pictures taken with the pose model on, at least: every second one of 30 a second
 static const double PICTURE_EVERY = 0.055;
 static const work_pace SHARES;
+static const size_t SEEN_MAX = 6;   // pictures that wait for the carrying at most
 static const int CARRY_WIDTH = 480; // the width of the small grey picture the place is carried in, about
 
 follower_thread::follower_thread()
@@ -83,17 +84,13 @@ void follower_thread::set_pose(const std::string &param, const std::string &bin)
 	pthread_mutex_unlock(&mutex);
 }
 
-bool follower_thread::model_error()
-{
-	pthread_mutex_lock(&mutex);
-	const bool r = model_bad;
-	pthread_mutex_unlock(&mutex);
-	return r;
-}
+// What OBS's video thread calls at each tick does not wait for the lock: the two threads here run below it, and on a busy
+// PC one of them may be put aside for some milliseconds while it holds it. Then it is the next tick's turn.
 
 bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t)
 {
-	pthread_mutex_lock(&mutex);
+	if (pthread_mutex_trylock(&mutex) != 0)
+		return false;
 	const bool take = !busy && !frame_new && !(pose_ok && t >= taken_t && t - taken_t < PICTURE_EVERY) &&
 			  pictures.due(SHARES, t, run_ms);
 	if (take) {
@@ -102,23 +99,43 @@ bool follower_thread::offer(const std::shared_ptr<texture_object> &tex, double t
 		frame = tex;
 		frame_t = t;
 		frame_new = true;
-		pthread_cond_signal(&cond);
 	}
 	pthread_mutex_unlock(&mutex);
+	if (take)
+		pthread_cond_signal(&cond);
 	return take;
 }
 
 void follower_thread::see(const std::shared_ptr<texture_object> &tex, double t, int width)
 {
-	pthread_mutex_lock(&mutex);
-	if (is_following && pose_ok && tex && t > seen_t) {
+	if (pthread_mutex_trylock(&mutex) != 0)
+		return;
+	const bool take = is_following && pose_ok && tex && t > seen_t;
+	if (take) {
 		seen_t = t;
-		seen.push_back({tex, t, width});
-		if (seen.size() > 4)
+		seen.push_back({tex, {}, 0, 0, t, 0.0, width});
+		if (seen.size() > SEEN_MAX)
 			seen.pop_front();
-		pthread_cond_signal(&seen_cond);
 	}
 	pthread_mutex_unlock(&mutex);
+	if (take)
+		pthread_cond_signal(&seen_cond);
+}
+
+void follower_thread::see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since, int width)
+{
+	if (pthread_mutex_trylock(&mutex) != 0)
+		return;
+	const bool take = is_following && pose_ok && t > seen_prog_t;
+	if (take) {
+		seen_prog_t = t;
+		seen.push_back({nullptr, std::move(grey), w, h, t, since, width});
+		if (seen.size() > SEEN_MAX)
+			seen.pop_front();
+	}
+	pthread_mutex_unlock(&mutex);
+	if (take)
+		pthread_cond_signal(&seen_cond);
 }
 
 void follower_thread::anchor(const std::shared_ptr<texture_object> &tex, double t, float x0, float y0, float x1,
@@ -150,19 +167,12 @@ void follower_thread::stop_following()
 	pthread_mutex_unlock(&mutex);
 }
 
-bool follower_thread::following()
-{
-	pthread_mutex_lock(&mutex);
-	const bool r = is_following;
-	pthread_mutex_unlock(&mutex);
-	return r;
-}
-
 void follower_thread::take(std::vector<result_s> &out)
 {
-	pthread_mutex_lock(&mutex);
+	out.clear();
+	if (pthread_mutex_trylock(&mutex) != 0)
+		return;
 	out.swap(results);
-	results.clear();
 	pthread_mutex_unlock(&mutex);
 }
 
@@ -194,24 +204,32 @@ void follower_thread::carry_loop()
 			pthread_cond_wait(&seen_cond, &mutex);
 			continue;
 		}
-		const seen_s s = seen.front();
+		seen_s s = std::move(seen.front());
 		seen.pop_front();
 		const int at_run = run;
 		pthread_mutex_unlock(&mutex);
 
-		std::vector<uint8_t> grey;
-		int w = 0, h = 0, factor = 1;
 		result_s r = {s.t, 0, 0, 0, 0, 0.0f, 0, true};
 		bool ok = false;
-		if (s.tex->get_grey(grey, w, h, factor, CARRY_WIDTH)) {
+		int factor = 1;
+		if (!s.tex) {
 			pthread_mutex_lock(&carry_mutex);
-			if (carry_run != at_run) {
-				carry.start();
-				carry_run = at_run;
+			carry_for(at_run);
+			if (s.since != prog_since) { // (after a cut: whatever was there before is another shot)
+				carry_prog.clear();
+				prog_since = s.since;
 			}
-			ok = carry.picture(s.t, std::move(grey), w, h, (float)s.width / (float)w) && carried_place(r);
+			ok = carry_prog.picture(s.t, std::move(s.grey), s.w, s.h, (float)s.width / (float)s.w) &&
+			     carried_place(carry_prog, r);
+			pthread_mutex_unlock(&carry_mutex);
+		} else if (s.tex->get_grey(s.grey, s.w, s.h, factor, CARRY_WIDTH)) {
+			pthread_mutex_lock(&carry_mutex);
+			carry_for(at_run);
+			ok = carry.picture(s.t, std::move(s.grey), s.w, s.h, (float)s.width / (float)s.w) &&
+			     carried_place(carry, r);
 			pthread_mutex_unlock(&carry_mutex);
 		}
+		s.tex.reset(); // (not under the lock: OBS's video thread may be waiting for it)
 
 		pthread_mutex_lock(&mutex);
 		if (ok)
@@ -220,10 +238,19 @@ void follower_thread::carry_loop()
 	pthread_mutex_unlock(&mutex);
 }
 
-bool follower_thread::carried_place(result_s &r) const
+void follower_thread::carry_for(int at_run)
+{
+	if (carry_run == at_run)
+		return;
+	carry.start();
+	carry_prog.start();
+	carry_run = at_run;
+}
+
+bool follower_thread::carried_place(const body_carry &c, result_s &r) const
 {
 	float x, y;
-	if (!carry.place(r.t, x, y))
+	if (!c.place(r.t, x, y))
 		return false;
 	r.x0 = x - 0.5f * carry_w;
 	r.x1 = x + 0.5f * carry_w;
@@ -238,14 +265,18 @@ bool follower_thread::carried_place(result_s &r) const
 bool follower_thread::carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest)
 {
 	pthread_mutex_lock(&carry_mutex);
-	if (carry_run != at_run) {
-		carry.start();
-		carry_run = at_run;
-	}
+	carry_for(at_run);
 	carry_w = r.x1 - r.x0;
 	carry_h = r.y1 - r.y0;
 	carry_score = r.score;
-	const bool ok = carry.pose(r.t, kp, 0.5f * (r.x0 + r.x1), r.y0) && carried_place(newest);
+	// (both, so that the one goes on when the other ends; the programme's place is the newer one)
+	const float x = 0.5f * (r.x0 + r.x1);
+	bool ok = carry.pose(r.t, kp, x, r.y0) && carried_place(carry, newest);
+	result_s n = newest;
+	if (carry_prog.pose(r.t, kp, x, r.y0) && carried_place(carry_prog, n) && (!ok || n.t > newest.t)) {
+		newest = n;
+		ok = true;
+	}
 	pthread_mutex_unlock(&carry_mutex);
 	return ok;
 }
@@ -254,6 +285,13 @@ void follower_thread::hand_over(const result_s &r, int at_run)
 {
 	if (at_run != run || !is_following || anchor_new || stop_req)
 		return;
+	if (handed_run != at_run) {
+		handed_run = at_run;
+		handed_t = r.t;
+	} else if (r.carried && r.ms == 0 && r.t <= handed_t) {
+		return; // the camera's own picture, and the programme's place is newer
+	}
+	handed_t = std::max(handed_t, r.t);
 	if (!results.empty() && results.back().carried && results.back().t >= r.t - 1e-6) {
 		// The other thread was a little faster. For the same picture the place from the newer pose counts (ms is set);
 		// a newer picture's place stays.
@@ -383,8 +421,10 @@ void follower_thread::loop()
 			} else {
 				pthread_mutex_lock(&carry_mutex);
 				carry.stop();
+				carry_prog.stop();
 				pthread_mutex_unlock(&carry_mutex);
 			}
+			tex.reset();
 			const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;
 			r.ms = std::max(1, (int)ms);
 			pthread_mutex_lock(&mutex);

@@ -150,6 +150,40 @@ static void window(const unsigned char *src, int W, int H, float x0, float y0, f
 	}
 }
 
+// The programme picture, small, k pixels to one: made to look like another feed's (look: gain, offset, blur, shift, scale).
+static void prog_shrink(const uint8_t *g, int W, int H, int k, const float *look, std::vector<uint8_t> &out, int &w,
+			int &h)
+{
+	w = W / k;
+	h = H / k;
+	out.resize((size_t)w * h);
+	const auto at = [&](float x, float y) {
+		const int a = std::max(0, std::min(W - 2, (int)x)), b = std::max(0, std::min(H - 2, (int)y));
+		const float u = std::min(1.0f, std::max(0.0f, x - a)), v = std::min(1.0f, std::max(0.0f, y - b));
+		const uint8_t *p = g + (size_t)b * W + a;
+		return (1 - v) * ((1 - u) * p[0] + u * p[1]) + v * ((1 - u) * p[W] + u * p[W + 1]);
+	};
+	std::vector<float> f((size_t)w * h), q = f;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float s = 0;
+			for (int j = 0; j < k; j++)
+				for (int i = 0; i < k; i++)
+					s += at(((float)(x * k + i) - 0.5f * W) * look[4] + 0.5f * W + look[3],
+						((float)(y * k + j) - 0.5f * H) * look[4] + 0.5f * H);
+			f[(size_t)y * w + x] = s / (float)(k * k);
+		}
+	q = f;
+	for (int y = 1; y + 1 < h; y++) // blur above 0, sharper below
+		for (int x = 1; x + 1 < w; x++) {
+			const size_t i = (size_t)y * w + x;
+			const float m = 0.25f * (f[i - 1] + f[i + 1] + f[i - w] + f[i + w]);
+			q[i] = f[i] + look[2] * (m - f[i]);
+		}
+	for (size_t i = 0; i < q.size(); i++)
+		out[i] = (uint8_t)std::max(0.0f, std::min(255.0f, look[0] * q[i] + look[1] + 0.5f));
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 5) {
@@ -159,12 +193,13 @@ int main(int argc, char **argv)
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {
-		{"model", "tiny"},   {"look_ms", "50"},   {"pipe_ms", "33"}, {"follow", "1"},   {"carry", "0"},
-		{"carry_ms", "33"},  {"carry_k", "2"},    {"manual", "1"},   {"cam", "1"},      {"crop_h", "0"},
-		{"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},   {"pace", "1"},     {"look_share", ""},
-		{"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},   {"cache", ""},     {"key", ""},
-		{"fps", "30"},       {"win", ""},         {"win_w", "400"},  {"fol_pose", "1"}, {"loop", "0"},
-		{"truth", ""},       {"session", ""}};
+		{"model", "tiny"},  {"look_ms", "50"},   {"pipe_ms", "33"},   {"follow", "1"},   {"carry", "0"},
+		{"carry_ms", "33"}, {"carry_k", "2"},    {"prog_ms", "0"},    {"prog_hz", "60"}, {"prog_phase", "0"},
+		{"prog_cmd", ""},   {"prog_err", "0"},   {"prog_look", ""},   {"manual", "1"},   {"cam", "1"},
+		{"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},   {"pace", "1"},
+		{"look_share", ""}, {"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},   {"cache", ""},
+		{"key", ""},        {"fps", "30"},       {"win", ""},         {"win_w", "400"},  {"fol_pose", "1"},
+		{"loop", "0"},      {"truth", ""},       {"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -331,6 +366,18 @@ int main(int argc, char **argv)
 	const double carry_s = atof(opt["carry_ms"].c_str()) * 1e-3;
 	const int carry_k = atoi(opt["carry_k"].c_str());
 	body_carry carry;
+	// The programme picture: the same scene from another cable, prog_ms earlier, prog_hz a second. prog_cmd prints its
+	// pictures, grey, W x H, 60 a second from the clip's start; prog_look: "gain,offset,blur,shift,scale" makes it look
+	// different from the X70's own; prog_err: how wrong the offset between the feeds is taken, ms
+	const double prog_s = atof(opt["prog_ms"].c_str()) * 1e-3, prog_err = atof(opt["prog_err"].c_str()) * 1e-3;
+	const int prog_step = atoi(opt["prog_hz"].c_str()) > 30 ? 1 : 2;
+	const int prog_phase = prog_step > 1 ? atoi(opt["prog_phase"].c_str()) : 0;
+	float prog_look[5] = {1, 0, 0, 0, 1};
+	sscanf(opt["prog_look"].c_str(), "%f,%f,%f,%f,%f", prog_look, prog_look + 1, prog_look + 2, prog_look + 3,
+	       prog_look + 4);
+	FILE *prog = carry_on && prog_s > 0 && !opt["prog_cmd"].empty() ? popen(opt["prog_cmd"].c_str(), "r") : nullptr;
+	long prog_i = 0;
+	std::vector<uint8_t> prog_raw((size_t)W * H);
 	float carry_box[3] = {0, 0, 0}; // half as wide, as high as the follower's box; its score
 	struct carried_s
 	{
@@ -423,6 +470,23 @@ int main(int argc, char **argv)
 
 		// ---- the newest picture, with the place carried to it
 		const bool carry_now = carry_on && !(loop && perfect_eyes) && pt.following() && lp_pace.alone(t);
+		// (what is there until the next own picture comes: a programme picture 16 ms later belongs to the same turn)
+		while (prog && prog_i / 60.0 <= t + prog_s + 1e-6 &&
+		       fread(prog_raw.data(), 1, prog_raw.size(), prog) == prog_raw.size()) {
+			const double pt_s = prog_i / 60.0 + prog_err;
+			if (prog_i++ % prog_step != prog_phase || !carry_now)
+				continue;
+			std::vector<uint8_t> grey;
+			int gw = 0, gh = 0;
+			prog_shrink(prog_raw.data(), W, H, carry_k, prog_look, grey, gw, gh);
+			const double a = ms_now();
+			double ct;
+			float cx, cy;
+			if (carry.picture(pt_s, std::move(grey), gw, gh, (float)carry_k) && carry.place(ct, cx, cy))
+				carried.push_back({prog_i / 60.0 - 1 / 60.0 - prog_s + carry_s, ct, cx, cy});
+			ms_carry += ms_now() - a;
+			n_carry++;
+		}
 		if (!carry_now) {
 			carry.start();
 			carried.clear();
@@ -430,13 +494,17 @@ int main(int argc, char **argv)
 			const double a = ms_now();
 			std::vector<uint8_t> grey;
 			int gw = 0, gh = 0;
-			x70::gm_shrink_rgb((const unsigned char *)&(*im)(0, 0), W, H, W * 3, carry_k, grey, gw, gh);
 			double ct;
 			float cx, cy;
-			if (carry.picture(t, std::move(grey), gw, gh, (float)carry_k) && carry.place(ct, cx, cy))
-				carried.push_back({t + carry_s, ct, cx, cy});
+			if (!prog) {
+				x70::gm_shrink_rgb((const unsigned char *)&(*im)(0, 0), W, H, W * 3, carry_k, grey, gw,
+						   gh);
+				if (carry.picture(t, std::move(grey), gw, gh, (float)carry_k) &&
+				    carry.place(ct, cx, cy))
+					carried.push_back({t + carry_s, ct, cx, cy});
+				n_carry++;
+			}
 			ms_carry += ms_now() - a;
-			n_carry++;
 			while (!carried.empty() && carried.front().ready <= t + 1e-6) {
 				const carried_s &c = carried.front();
 				const bool used = pt.follow_update(c.t, c.x - carry_box[0], c.y, c.x + carry_box[0],
@@ -587,7 +655,7 @@ int main(int argc, char **argv)
 						if (on && carry.place(ct, cx, cy)) {
 							if (!carried.empty() && carried.back().t >= ct - 1e-6)
 								carried.pop_back();
-							carried.push_back({ct + carry_s, ct, cx, cy});
+							carried.push_back({(prog ? t : ct) + carry_s, ct, cx, cy});
 						}
 					} else {
 						carry.stop();

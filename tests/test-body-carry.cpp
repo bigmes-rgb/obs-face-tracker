@@ -4,6 +4,7 @@
 //
 //   g++ -O2 -std=c++17 -Wall -Wextra -Isrc tests/test-body-carry.cpp -o tbc && ./tbc
 #include "body-carry.hpp"
+#include "grey-shrink.hpp"
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -22,7 +23,7 @@ static const float K = 4.0f; // full pixels a small one: a 1920 wide picture
 static float grain(int seed, float x, float y)
 {
 	const auto at = [&](int i, int j) {
-		unsigned h = (unsigned)(i * 374761393 + j * 668265263 + seed * 1274126177);
+		unsigned h = (unsigned)i * 374761393u + (unsigned)j * 668265263u + (unsigned)seed * 1274126177u;
 		h = (h ^ (h >> 13)) * 1274126177u;
 		return (float)((h ^ (h >> 16)) & 1023) / 1023.0f;
 	};
@@ -168,6 +169,51 @@ static result run(const std::function<scene(int)> &at, int frames, const std::fu
 	return r;
 }
 
+// The pictures come over another cable: 60 a second, 'early' s before the camera's own, darker, and the scene a little to
+// the side. The poses are still the own feed's, whose pictures fall between these. Judged at each picture's own moment.
+static result other_cable(const std::function<scene(double)> &at, double seconds, double early)
+{
+	static constexpr float ASIDE = 3.0f;
+	body_carry c;
+	result r;
+	double sum = 0.0;
+	for (int i = 0; i < (int)(seconds * 60.0); i++) {
+		const double t = i / 60.0 + 0.004; // the moment it shows, by the own feed's clock
+		scene s = at(t);
+		s.x += ASIDE;
+		s.cam -= ASIDE;
+		std::vector<uint8_t> g = draw(s, i);
+		for (uint8_t &v : g)
+			v = (uint8_t)(0.86f * (float)v + 16.0f);
+		c.picture(t, std::move(g), W, H, K);
+		// the own feed is 'early' behind; a pose every 8 pictures, of the own picture 0.1 s before
+		const double own = t - early - 0.1;
+		if (i % 8 == 0 && own > 0.0) {
+			const double tp = std::floor(own * 30.0) / 30.0;
+			const scene p = at(tp);
+			float kp[PT_KP][3];
+			points(p, kp);
+			c.pose(tp, kp, p.x * K, (p.y - 45.0f) * K);
+		}
+		if (own < 0.2)
+			continue;
+		double tc;
+		float x, y;
+		if (!c.place(tc, x, y) || std::fabs(tc - t) > 1e-6) {
+			r.lost++;
+			continue;
+		}
+		const float e = x / K - at(t).x;
+		sum += e * e;
+		r.worst = std::max(r.worst, std::fabs(e));
+		r.n++;
+	}
+	r.rms = r.n ? (float)std::sqrt(sum / r.n) : 1e9f;
+	printf("      off %.2f, at worst %.2f small pixels; not carried in %d of %d pictures\n", r.rms, r.worst, r.lost,
+	       r.n + r.lost);
+	return r;
+}
+
 int main()
 {
 	const auto stands = [](int i) {
@@ -265,6 +311,48 @@ int main()
 	r = run(stands, 180, [](int i) { return (i / 4) % 2 ? 1.0f : -1.0f; });
 	check(r.worst < 1.5f, "the place is no further off than they are");
 
+	printf("The pictures come over another cable, before the camera's own:\n");
+	r = other_cable(
+		[](double t) {
+			scene s;
+			s.x = 150.0f + 90.0f * (float)std::min(1.5, std::max(0.0, t - 1.0)) -
+			      90.0f * (float)std::max(0.0, std::min(1.5, t - 3.0));
+			return s;
+		},
+		5.0, 0.06);
+	check(r.rms < 0.6f && r.worst < 2.0f && r.lost == 0,
+	      "the place is that of their moment, in the own feed's pixels");
+
+	printf("Small grey pictures of a frame:\n");
+	{
+		bool right = true;
+		for (const int step : {1, 2, 4})
+			for (const int w : {64, 70, 72})
+				for (const int up : {1, -1}) {
+					const int h = 21, first = step == 1 ? 0 : 1, stride = w * step + 6;
+					std::vector<uint8_t> f((size_t)stride * h);
+					for (size_t i = 0; i < f.size(); i++)
+						f[i] = (uint8_t)((i * 7919u) >> 3);
+					// (the last row ends where its last value does)
+					std::vector<uint8_t> g(f.begin(), f.begin() + stride * (h - 1) +
+										  (w - 1) * step + first + 1),
+						o;
+					int gw = 0, gh = 0;
+					const uint8_t *from = g.data() + first + (up > 0 ? 0 : stride * (h - 1));
+					x70::grey_shrink4(from, step, up * stride, w, h, o, gw, gh);
+					right = right && gw == w / 4 && gh == h / 4 && o.size() == (size_t)gw * gh;
+					for (int y = 0; right && y < gh; y++)
+						for (int x = 0; x < gw; x++) {
+							int sum = 0;
+							for (int q = 0; q < 16; q++)
+								sum += from[(4 * y + q / 4) * up * stride +
+									    (4 * x + q % 4) * step];
+							right = right && o[(size_t)(y * gw + x)] == (sum + 8) / 16;
+						}
+				}
+		check(right, "every value is the mean of its 4 x 4, whatever the format, the width or the way up");
+	}
+
 	printf("When there is nothing to go by:\n");
 	{
 		body_carry c;
@@ -305,6 +393,19 @@ int main()
 		i++;
 		check(!c.picture(i / 30.0, std::vector<uint8_t>(320 * 180, 90), 320, 180, 6.0f),
 		      "another picture size starts afresh");
+		{
+			body_carry d;
+			for (int j = 0; j < 6; j++)
+				d.picture(j / 60.0, draw(s, j), W, H, K);
+			points(s, kp);
+			d.pose(2 / 60.0, kp, 960, 180);
+			const bool before = d.carrying();
+			d.clear();
+			const bool carried = d.picture(6 / 60.0, draw(s, 6), W, H, K) || d.place(t, x, y);
+			check(before && !carried && !d.pose(2 / 60.0, kp, 960, 180),
+			      "after a cut nothing is carried, and a pose from before it starts nothing");
+			check(d.pose(6 / 60.0 + 0.005, kp, 960, 180) && d.place(t, x, y), "...one from after it does");
+		}
 		for (float &v : kp[5])
 			v = NAN;
 		c.picture((i + 1) / 30.0, std::vector<uint8_t>(320 * 180, 90), 320, 180, 6.0f);

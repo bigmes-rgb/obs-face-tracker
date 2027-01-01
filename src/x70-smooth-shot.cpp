@@ -11,10 +11,12 @@
 #include "plugin-macros.generated.h"
 #include "x70-smooth-shot.hpp"
 #include "x70-feed-match.hpp"
+#include "grey-shrink.hpp"
 #include "help-tip.hpp"
 
 #define SHOT_ID "x70_smooth_shot"
 #define MAX_SPEED 0.6f                // of the crop, widths a second
+#define HAND_MS 1.0f                  // the tracker gets every program picture while that takes less than this
 #define DELAY_KEY "x70_shot_delay_ns" // in a sound source's private settings: how much of its sync offset is ours
 
 namespace {
@@ -110,8 +112,10 @@ struct smooth_shot
 	double room_t = -1.0;
 	// for the dock, and once a minute for the log
 	std::atomic<bool> s_on_air{false}, s_steering{false}, s_filling{true};
+	float hand_ms = 0.0f; // what handing a picture to the tracker takes, averaged
+	unsigned hand_n = 0;
 	double minute_t = -1.0;
-	int m_frames = 0, m_air = 0, m_steer = 0, m_skipped = 0, m_waited = 0;
+	int m_frames = 0, m_air = 0, m_steer = 0, m_skipped = 0, m_waited = 0, m_handed = 0;
 	double m_abs = 0.0;
 	float m_max = 0.0f;
 	std::atomic<bool> gone{false};
@@ -124,6 +128,7 @@ struct tracker_s
 {
 	void *who;
 	x70shot::ask_fn ask;
+	x70shot::see_fn see;
 };
 std::vector<tracker_s> trackers; // the newest is asked
 smooth_shot *the_shot = nullptr; // the newest one: there is one stream
@@ -194,6 +199,33 @@ bool shrink(const struct obs_source_frame *f, double t, x70::feed_thumb &out)
 	else
 		x70::feed_shrink(l, step, stride, (int)f->width, (int)f->height, out);
 	return true;
+}
+
+// The newest program picture is the X70's: the tracker gets it, small and grey.
+void hand_on(smooth_shot *s, const struct obs_source_frame *f, double now)
+{
+	// (only where it is known by how much it comes sooner, and where that is worth it)
+	if (!match.live() || !match.offset_known() || match.offset() > -0.015 || trackers.empty() ||
+	    !trackers.back().see)
+		return;
+	if (s->hand_ms > HAND_MS && (s->hand_n++ & 1)) // a slow PC: every second one, OBS comes first
+		return;
+	const tracker_s &tr = trackers.back();
+	int step = 1;
+	const uint8_t *l = luma_of(f, step);
+	if (!l || f->width < 640 || !tr.see(tr.who, nullptr))
+		return;
+	const uint64_t t0 = os_gettime_ns();
+	const ptrdiff_t stride = (ptrdiff_t)f->linesize[0];
+	x70shot::picture_s p;
+	x70::grey_shrink4(f->flip ? l + (ptrdiff_t)(f->height - 1) * stride : l, step, f->flip ? -stride : stride,
+			  (int)f->width, (int)f->height, p.grey, p.w, p.h);
+	p.t = now - match.offset();
+	p.since = match.live_since();
+	tr.see(tr.who, &p);
+	const float ms = (float)(os_gettime_ns() - t0) * 1e-6f;
+	s->hand_ms = s->hand_ms <= 0.0f ? ms : s->hand_ms + 0.05f * (std::min(ms, 10.0f) - s->hand_ms);
+	s->m_handed++;
 }
 
 // ---- the sound: every live input (the source itself, microphones, capture cards) runs as late as the picture. Media
@@ -292,7 +324,9 @@ void drop_held(smooth_shot *s)
 void shot_update(void *data, obs_data_t *settings)
 {
 	auto *s = (smooth_shot *)data;
-	s->delay_ms = (int)std::min(2500LL, std::max(1500LL, (long long)obs_data_get_int(settings, "delay_ms")));
+	// (under three quarters of a second: not held back at all)
+	const long long ms = (long long)obs_data_get_int(settings, "delay_ms");
+	s->delay_ms = ms < 750 ? 0 : (int)std::min(2500LL, std::max(1500LL, ms));
 	s->room = (float)std::min(12.0, std::max(2.0, obs_data_get_double(settings, "room"))) * 0.01f;
 	s->crop = obs_data_get_bool(settings, "crop");
 }
@@ -368,7 +402,7 @@ obs_properties_t *shot_properties(void *)
 	set_help(p,
 		 obs_module_text("While the X70 is on air its picture is shown this much closer; the other cameras are "
 				 "not touched. Zoom the X70 out a little to get the framing you had."));
-	p = obs_properties_add_int_slider(pp, "delay_ms", obs_module_text("Hold the stream back"), 1500, 2500, 100);
+	p = obs_properties_add_int_slider(pp, "delay_ms", obs_module_text("Hold the stream back"), 0, 2500, 100);
 	obs_property_int_set_suffix(p, " ms");
 	return pp;
 }
@@ -378,6 +412,24 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	auto *s = (smooth_shot *)data;
 	const double now = now_s(), delay = s->delay_ms * 0.001;
 	obs_source_t *parent = obs_filter_get_parent(s->context);
+
+	x70::feed_thumb th;
+	if (shrink(frame, now, th)) {
+		std::lock_guard<std::mutex> l(mutex);
+		if (the_shot == s) {
+			match.program(std::move(th));
+			match.work(now);
+			s->s_on_air = delay > 0.0 ? match.on_air() : match.live();
+			hand_on(s, frame, now);
+		}
+	}
+	if (delay <= 0.0) { // the stream is not held back: the picture goes straight on
+		if (!s->held.empty())
+			drop_held(s);
+		s->filled = true;
+		s->last_in = s->shown = now;
+		return frame;
+	}
 
 	const uint64_t now_ns = obs_get_video_frame_time();
 	// Nothing came in for longer than the delay (the source restarted, the filter was off for a while): all that is
@@ -389,15 +441,6 @@ struct obs_source_frame *shot_video(void *data, struct obs_source_frame *frame)
 	s->last_in = now;
 	s->held.push_back({frame, now, now_ns});
 
-	x70::feed_thumb th;
-	if (shrink(frame, now, th)) {
-		std::lock_guard<std::mutex> l(mutex);
-		if (the_shot == s) {
-			match.program(std::move(th));
-			match.work(now);
-			s->s_on_air = match.on_air();
-		}
-	}
 	// One frame out for each one in, so the delay adds no unevenness of its own; it is put right only when the time
 	// is off by more than a frame and a half (OBS skipped, the camera stalled, the setting changed).
 	const double tick = tick_s(), slack = 1.5 * tick;
@@ -444,8 +487,9 @@ void place(smooth_shot *s, double now)
 	if (s->room_now > 0.0f && s->shown > 0.0) {
 		std::lock_guard<std::mutex> l(mutex);
 		if (!trackers.empty() && the_shot == s) {
-			w = match.weight(s->shown);
-			ok = trackers.back().ask(trackers.back().who, s->shown - match.offset(), s->room_now, w, x, y);
+			w = s->delay_ms > 0 ? match.weight(s->shown) : match.live_weight();
+			ok = (s->delay_ms > 0 || match.offset_known()) &&
+			     trackers.back().ask(trackers.back().who, s->shown - match.offset(), s->room_now, w, x, y);
 		}
 	}
 	// (whatever happens behind the answer, a tracking update while it runs say, the picture never jumps)
@@ -474,13 +518,13 @@ void place(smooth_shot *s, double now)
 		blog(LOG_INFO,
 		     "smooth shot: %d ms late, X70 on air %d%%, placed %d%% of the time, off the camera's middle %.1f%% "
 		     "(most %.1f%% of %.1f%%), the program shows the X70 %+.0f ms%s against its own feed, alike %.3f, "
-		     "frames skipped %d, waited %d",
+		     "frames skipped %d, waited %d, %d handed to the tracker (%.2f ms each)",
 		     (int)s->delay_ms, 100 * s->m_air / s->m_frames, 100 * s->m_steer / s->m_frames,
 		     s->m_steer ? 100 * s->m_abs / s->m_steer : 0.0, 100 * s->m_max, 100 * s->room_now,
 		     1000 * match.offset(), match.offset_known() ? "" : " (not known yet)", match.score(), s->m_skipped,
-		     s->m_waited);
+		     s->m_waited, s->m_handed, s->hand_ms);
 		s->minute_t = now;
-		s->m_frames = s->m_air = s->m_steer = s->m_skipped = s->m_waited = 0;
+		s->m_frames = s->m_air = s->m_steer = s->m_skipped = s->m_waited = s->m_handed = 0;
 		s->m_abs = 0.0;
 		s->m_max = 0.0f;
 	}
@@ -504,7 +548,7 @@ void shot_tick(void *data, float)
 		}
 	}
 	if (the_shot == s)
-		sound_follow(enabled, s->delay_ms);
+		sound_follow(enabled && s->delay_ms > 0, s->delay_ms);
 }
 
 void shot_render(void *data, gs_effect_t *)
@@ -541,8 +585,16 @@ namespace x70shot {
 void tracker(void *who, ask_fn ask)
 {
 	std::lock_guard<std::mutex> l(mutex);
-	trackers.push_back({who, ask});
+	trackers.push_back({who, ask, nullptr});
 	match.reset();
+}
+
+void newer_pictures(void *who, see_fn see)
+{
+	std::lock_guard<std::mutex> l(mutex);
+	for (tracker_s &t : trackers)
+		if (t.who == who)
+			t.see = see;
 }
 
 void gone(void *who)

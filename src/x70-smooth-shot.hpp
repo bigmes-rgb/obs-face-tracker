@@ -1,4 +1,7 @@
 #pragma once
+// Not held back (delay 0), only what is known at once is used: whether the X70 is on air (feed_match::live()) and where the
+// presenter is, which the tracker then sees in the program's own pictures (newer_pictures).
+//
 // The smooth shot: the stream runs about two seconds late, so for every picture that goes out it is already known where
 // the presenter goes next, and a small crop puts the picture where a cameraman who knew that would have put it. The
 // motor keeps following as before; the crop takes out what the motor cannot do in time.
@@ -24,6 +27,19 @@ void tracker(void *who, ask_fn ask);
 void gone(void *who);
 // ... and each frame of its own feed (OBS's video thread; cheap, nothing when no smooth shot is in use)
 void own_frame(void *who, const struct obs_source_frame *frame);
+
+// The tracker may also have the program's pictures themselves while they show the X70: they come sooner than its own
+// feed (a capture card against USB: 50 to 70 ms), so where the presenter is can be told that much sooner. Called once
+// with null: is one wanted now? Then with the picture. (OBS's video thread.)
+struct picture_s
+{
+	std::vector<uint8_t> grey; // small and grey, w x h
+	int w, h;
+	double t;     // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
+	double since; // names the shot: the same number until the next cut
+};
+typedef bool (*see_fn)(void *who, picture_s *p);
+void newer_pictures(void *who, see_fn see); // after tracker()
 
 // What the dock shows and does (UI thread).
 struct state_s

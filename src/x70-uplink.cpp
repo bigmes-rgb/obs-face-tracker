@@ -311,8 +311,11 @@ void engine::scan()
 bool engine::send_piece(file &f, int64_t max_bytes, int64_t &sent_bytes)
 {
 	sent_bytes = 0;
+	// Where the server is, is asked with nothing in hand: after a restart it has most files already, and a piece of
+	// each would only be refused (20 files while live: 3 MB for nothing).
+	const bool ask = f.sent < 0;
 	const int64_t from = std::max<int64_t>(0, f.sent);
-	const int64_t n = std::max<int64_t>(0, std::min({f.size - from, max_bytes, PIECE_MAX}));
+	const int64_t n = ask ? 0 : std::max<int64_t>(0, std::min({f.size - from, max_bytes, PIECE_MAX}));
 	std::string piece((size_t)n, '\0');
 	if (n > 0) {
 		std::ifstream in(to_path(f.path), std::ios::binary);
@@ -341,8 +344,10 @@ bool engine::send_piece(file &f, int64_t max_bytes, int64_t &sent_bytes)
 		if (code == 200)
 			sent_bytes = (int64_t)piece.size();
 		f.sent = there;
-		// the server's file is longer than ours: another file of that name, left alone
-		f.skip = there > f.size;
+		// The server's file is longer than ours: another file of that name, left alone. Or it refused a piece that
+		// does join on: its file is as long as it lets one grow (600 MiB), and the rest stays on this PC. Offered
+		// again and again, that piece took 80 KB/s of a service's upload.
+		f.skip = there > f.size || (code == 409 && there == from && !piece.empty());
 		state = 1;
 		return true;
 	}

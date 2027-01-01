@@ -73,8 +73,8 @@ struct x70v2_state
 	// at the picture's own speed plus lead_pull of what it is behind a second, eased over lead_ease s; it sets off
 	// for lead_start_w of the width or a picture faster than lead_start_v widths / s and rests again within
 	// lead_rest_w and lead_rest_v; from lead_far_w off the camera's middle the law's own speed counts too.
-	double lead_ahead = 0.025;
-	float lead_pull = 1.4f, lead_ease = 0.15f, lead_start_w = 0.03f, lead_start_v = 0.01f, lead_rest_w = 0.004f,
+	double lead_ahead = 0.0;
+	float lead_pull = 1.0f, lead_ease = 0.18f, lead_start_w = 0.033f, lead_start_v = 0.01f, lead_rest_w = 0.004f,
 	      lead_rest_v = 0.01f, lead_far_w = 0.15f;
 	float lead_v = 0.0f; // the speed asked of the head for the picture, eased
 	std::thread solver;

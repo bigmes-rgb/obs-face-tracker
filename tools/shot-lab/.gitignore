@@ -10,3 +10,4 @@ recordings/
 *.bin
 __pycache__/
 looprec
+looprand

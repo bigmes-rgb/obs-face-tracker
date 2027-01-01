@@ -54,26 +54,27 @@ shot_settings shot_settings::live()
 // plan freed from the camera ('led' 1: the head taken to go where the plan went, his whole speed in a walk whatever
 // the motor does). The picture was rougher (rms push 14 to 17 against 10.6) and no nearer: it is the plan's own
 // wariness of the camera that keeps the two together and the loop soft. See docs/SHOT-PLANNER.md.
-// Searched in the plugin's loop (the real law and core, a simulated head) on the tuning recordings, a piece of the
-// late part of 31 December and its made-up movements, with "softness, calm, out-and-back moves and the start of a
-// move no worse than with live()" as conditions; judged on movement it has not seen (docs/SHOT-PLANNER.md). What
-// it found: with the motor coming along, the picture can close what it is behind while it moves, fast (over 0.7 s,
-// up to half its speed again), where live() must go easy on its room; it starts on less of a move, with less of
+// Searched in the plugin's loop (the real law and core, a simulated head) on 40 made-up movements drawn at random
+// (tools/shot-lab/looprand.cpp, seeds 1 to 40), the tuning recordings and a piece of the late part of 31 December,
+// with "softness, calm, out-and-back moves and the start of a move no worse than with live()" as conditions; judged
+// on 30 other movements (seeds 101 to 130) and on recordings it has not seen (docs/SHOT-PLANNER.md). What it found:
+// with the motor coming along, the picture can close what it is behind while it moves, fast (over 0.6 s, up to three
+// quarters of its speed again), where live() must go easy on its room; it starts on less of a move, with less of
 // his speed.
 shot_settings shot_settings::live_led()
 {
 	shot_settings s = live();
-	s.stand = 0.043f;
-	s.with_share = 0.45f;
-	s.push = 0.022f;
-	s.hard_price = 0.31f;
-	s.close_s = 0.69f;
-	s.close_share = 0.49f;
-	s.land_fade = 0.48f;
-	s.walk_after = 0.25f;
-	s.margin_plan = 0.88f;
-	s.cam_guess = 0.72f;
-	s.not_behind = 12.0f;
+	s.stand = 0.0465f;
+	s.with_share = 0.47f;
+	s.push = 0.035f;
+	s.hard_price = 0.30f;
+	s.close_s = 0.63f;
+	s.close_share = 0.76f;
+	s.land_fade = 0.47f;
+	s.walk_after = 0.22f;
+	s.margin_plan = 0.95f;
+	s.cam_guess = 0.87f;
+	s.not_behind = 5.5f;
 	return s;
 }
 
@@ -607,9 +608,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		else
 			land_allow = std::min(land_allow * std::exp(-h / set.land_fade), std::fabs(v_start));
 	}
-	double land[NMAX];
+	double land[NMAX], away[NMAX];
 	for (int k = 0; k < n; k++)
-		land[k] = 0.0;
+		land[k] = away[k] = 0.0;
 	// the motor's own speed lately, widths / s
 	double cam_v = 0.0;
 	if (set.walk > 0.0f && cn >= 2) {
@@ -669,6 +670,21 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 					up = std::max(up, going * vw[k] * (1.0 + set.close_share));
 					dn = std::max(dn, -going * vw[k] * (1.0 + set.close_share));
 				}
+				// Off the middle and still going away: his whole speed is free then, however slow he is.
+				away[k] = 0.0;
+				if (set.away > 0.0f && s >= 1) {
+					const double e = x[k + NBACK] - c[k], vh = s == 2 ? vw[k] : vs[k];
+					if (e * vh > 0.0) {
+						away[k] = set.away * vh *
+							  std::max(0.0, std::min(1.0, (std::fabs(e) - set.away_from) /
+											      std::max(0.005f,
+												       set.away_over)));
+						if (away[k] > 0.0)
+							up = std::max(up, away[k] * (1.0 + set.close_share));
+						else
+							dn = std::max(dn, -away[k] * (1.0 + set.close_share));
+					}
+				}
 				land[k] = 0.0;
 				if (set.land_s > 0.0f && s >= 1 &&
 				    !free) { // going on to him at what is left of its own speed
@@ -716,6 +732,10 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				// ... and it closes what it is behind him: slowly while it moves with him anyway, and when he
 				// stops it goes on to him, more and more slowly (never faster than it is going already)
 				const double e = x[k + NBACK] - c[k];
+				// (off the middle and still going away, also slowly: it goes with him, and does not wait for
+				// a speed that tells a walk from a sway; around the middle a sway is still left alone)
+				if (std::fabs(away[k]) > std::fabs(vt) && away[k] * e > 0.0)
+					vt = away[k];
 				// (he is coming back towards the middle of the picture: it lets him come, and goes with him
 				// again once he is nearly there)
 				if (set.come > 0.0f && s >= 1 && e * vt < 0.0)

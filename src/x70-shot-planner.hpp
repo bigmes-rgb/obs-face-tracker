@@ -125,6 +125,11 @@ struct shot_settings
 	// Letting him come (for no hold): while he moves back TOWARDS the middle of the picture it does not go with him
 	// (1: not at all, until he is within a hundredth of the width of the middle). 0: not used.
 	float come = 0.0f;
+	// Off the middle and still going away (for no hold): from away_from off the middle of the picture (in full
+	// away_over further) the picture takes 'away' of his whole speed, however slow he is. A walk that begins as a
+	// slow drift is then not taken for swaying until he is far off. 0: not used.
+	float away = 0.0f;
+	float away_from = 0.04f, away_over = 0.03f;
 	// Never behind the camera (for no hold): the price, per width squared and second, of the picture looking to the
 	// far side of the camera's middle from him, where the crop shows him further off than no crop would. 0: not used.
 	float not_behind = 0.0f;

@@ -13,6 +13,7 @@
 //   X70_TEST_SOUND_LATE_MS=40     ... and hands its sound over that long after it was taken, in pieces that come
 //   X70_TEST_SOUND_JITTER_MS=4    unevenly
 // The filter must change nothing about time in any of them: not the picture's, not the sound's.
+// Once with X70_TEST_MINUTE=1: for a minute, until the filter writes its line to the log.
 // And once with X70_TEST_PROGRAM_PLACES=1: the program's pictures are handed to the tracker too (a hidden setting).
 #include <obs-module.h>
 #include <obs-nix-platform.h>
@@ -174,7 +175,7 @@ static void run(camera *c)
 			// hands a piece of sound over once it is full: SOUND_LATE after its first sample.
 			for (size_t i = 0; i < snd.size(); i++) {
 				const double ts = t - SOUND_LATE + (double)i / 48000;
-				snd[i] = beat(ts) ? 0.5f * (float)std::sin(6283.185 * ts)
+				snd[i] = beat(ts) ? 0.5f * (float)std::sin(2.0 * M_PI * 1000.0 * ts)
 						  : 0.05f * (float)std::sin(2.0 * M_PI * 250.0 * ts);
 			}
 			struct obs_source_audio a = {};
@@ -384,6 +385,10 @@ static void in_sync(double a, double b, double &apart, int &n)
 	n = (int)d.size();
 }
 
+// the filter's line in the log, once a minute: what its work takes, and what handing a picture on would
+static float took[4] = {};
+static int tried = 0, minutes = 0;
+
 int main()
 {
 	const long before = bnum_allocs();
@@ -399,6 +404,13 @@ int main()
 			vsnprintf(b, sizeof b, f, a);
 			if (strstr(b, "smooth shot") || strstr(b, "rror"))
 				printf("   log: %s\n", b);
+			const char *w = strstr(b, "ms of work a picture");
+			if (w && (w = strstr(b, "ms each); ")) &&
+			    sscanf(w,
+				   "ms each); %f ms of work a picture (most %f), making one small for the tracker %f ms "
+				   "(most %f, %d tried)",
+				   took, took + 1, took + 2, took + 3, &tried) == 5)
+				minutes++;
 		},
 		nullptr);
 	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
@@ -503,8 +515,16 @@ int main()
 	shown_part = 1.0 / 1.16;
 	const double t_on = now_s();
 	obs_source_filter_add(prog, shot);
-	ui_run(22.0);
+	const bool minute = getenv("X70_TEST_MINUTE") != nullptr;
+	ui_run(minute ? 62.0 : 22.0);
 	const double t_end = now_s();
+	if (minute) {
+		check(minutes == 1 && took[0] > 0.0f && took[1] >= took[0], "the log's line: its work a picture (ms)",
+		      took[0], "> 0, once");
+		check(places ? tried == 0 : tried >= 3 && took[2] > 0.0f && took[3] >= took[2],
+		      "...making one small for the tracker, tried three times a minute (ms)", took[2],
+		      places ? "not tried" : "> 0");
+	}
 	const x70shot::state_s st = x70shot::state();
 	{
 		std::lock_guard<std::mutex> lk(mx);

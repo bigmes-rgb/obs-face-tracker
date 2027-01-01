@@ -279,6 +279,94 @@ static void live(const char *name, double early, bool half, bool stutter, double
 	check(cost / PICTURES < 0.0002, "time per picture (ms)", 1000 * cost / PICTURES, "< 0.2");
 }
 
+// The own feed stalls for two seconds (a busy USB bus), once while the X70 turns on air, once with a cut away in it and back.
+static void stall()
+{
+	printf("\n== live: the own feed stalls for two seconds\n");
+	const hall x70cam(1), other(2);
+	std::mt19937 r(7);
+	std::normal_distribution<float> nd(0, 1);
+	x70::feed_match m;
+	std::vector<uint8_t> px((size_t)W * H);
+	std::vector<float> a;
+	const auto send = [&](double t) {
+		x70::feed_thumb f;
+		for (size_t i = 0; i < a.size(); i++)
+			px[i] = (uint8_t)std::min(255.0f, std::max(0.0f, 20 + a[i] + 2.0f * nd(r)));
+		x70::feed_shrink(px.data(), 1, W, W, H, f);
+		f.t = t;
+		return f;
+	};
+	int off = 0, wrong = 0, missing = 0;
+	float least = 1.0f;
+	for (int i = 0; i < 60 * 26; i++) {
+		const double t = i / 60.0;
+		const bool stalls = (t >= 15.0 && t < 17.0) || (t >= 20.0 && t < 22.0);
+		if (i % 2 == 0 && !stalls) {
+			x70cam.see(pan_at(t - 0.18, true), 0.03f * (float)std::sin(t), a);
+			m.own(send(t));
+		}
+		const bool on = t < 21.0 || t >= 21.5;
+		if (on)
+			x70cam.see(pan_at(t - 0.12, true), 0.03f * (float)std::sin(t + 0.06), a);
+		else
+			other.see(0.0f, 0.1f * (float)std::sin(0.4 * t), a);
+		m.program(send(t));
+		m.work(t);
+		if (t > 5.0 && t < 21.0) {
+			off += !m.live();
+			least = std::min(least, m.live_weight());
+		}
+		wrong += !on && (m.live() || m.live_weight() > 0.0f);
+		missing += t >= 22.2 && !m.live();
+	}
+	check(off == 0, "the X70 on air and turning: pictures it went off for", off, "0");
+	check(least >= 1.0f, "...and a crop stays as it is (least weight)", least, "1");
+	check(wrong == 0, "a cut away in it: pictures of the other camera taken for the X70's", wrong, "0");
+	check(missing == 0, "a cut back in it: known 0.2 s after the own feed is back", missing, "0");
+}
+
+// A camera swung round fast, 30 pictures a second: one picture is little like the next, and that is no cut.
+static void swing()
+{
+	printf("\n== live: swung round fast, 30 pictures a second\n");
+	const hall cam(1);
+	x70::feed_match m;
+	std::vector<uint8_t> px((size_t)W * H);
+	std::vector<float> a;
+	const auto at = [](double t) { // stands, and every 3 s it is swung round for a third of a second
+		const double p = std::fmod(t, 6.0), k = std::min(1.0, std::max(0.0, (p - 2.0) / 0.33)),
+			     b = std::min(1.0, std::max(0.0, (p - 5.0) / 0.33));
+		return 0.19f * (float)(k - b);
+	};
+	const auto see = [&](double t, double shown) {
+		x70::feed_thumb f;
+		cam.see(at(shown), 0.0f, a);
+		for (size_t i = 0; i < a.size(); i++)
+			px[i] = (uint8_t)std::min(255.0f, std::max(0.0f, 20 + a[i]));
+		x70::feed_shrink(px.data(), 1, W, W, H, f);
+		f.t = t;
+		return f;
+	};
+	x70::feed_patches now, last;
+	float least = 1.0f;
+	int off = 0;
+	for (int i = 0; i < 30 * 30; i++) {
+		const double t = i / 30.0;
+		m.own(see(t, t - 0.18));
+		x70::feed_thumb f = see(t, t - 0.12);
+		x70::feed_cut(f, now);
+		if (i)
+			least = std::min(least, x70::feed_alike(last, now));
+		last = now;
+		m.program(std::move(f));
+		m.work(t);
+		off += t > 1.0 && !m.live();
+	}
+	check(least < 0.5f && least > 0.4f, "one picture like the next, the least", least, "0.4 to 0.5, else no test");
+	check(off == 0, "pictures it went off for", off, "0");
+}
+
 int main(int argc, char **argv)
 { // a number: only that case
 
@@ -298,6 +386,8 @@ int main(int argc, char **argv)
 		live("...90 ms earlier, a picture half of each in the cut", 0.09, true, false, 0.0);
 		live("...the own feed drops 0.4 s every 5 s", 0.06, false, true, 0.0);
 		live("fades of half a second", 0.06, false, false, 0.5);
+		stall();
+		swing();
 	}
 	{
 		printf("\n== odd pictures\n");

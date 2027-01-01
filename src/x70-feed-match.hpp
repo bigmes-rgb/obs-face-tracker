@@ -58,11 +58,12 @@ public:
 	// ---- At once, for a stream that is not held back: is the newest program frame the X70's? In doubt it is not.
 	// The own feed shows the same moment only later, so the two cannot be compared right away. What is known at once is
 	// whether the frame goes on from the one before (on 129,000 frames of the X70 on air one was never less than 0.67
-	// like the next; at a cut it is under 0.25, and was never over 0.43). So every own frame is compared with the
-	// program frame of its moment, and what that says holds for the newer ones as long as they go on from there. Right
-	// after a cut there is only the newest own frame, about 0.1 s older, and that has to be clearly alike: pictures of
-	// two cameras were never more than 0.35 alike (9.8 million pairs of one service, the same preacher at the same
-	// pulpit among them: 0.24), and the X70's own, 0.08 s apart and turning fast, less than 0.5 once in 500.
+	// like the next; at 30 frames a second and with a camera swung round fast 0.3 to 0.5; at a cut between two cameras
+	// under 0.15). So every own frame is compared with the program frame of its moment, and what that says holds for the
+	// newer ones as long as they go on from there, also while the own feed stalls for two seconds. Right after a cut
+	// there is only the newest own frame, about 0.1 s older, and that has to be clearly alike: pictures of two cameras
+	// were never more than 0.35 alike (9.8 million pairs of one service, the same preacher at the same pulpit among
+	// them: 0.24), and the X70's own, 0.08 s apart and turning fast, less than 0.5 once in 500.
 	bool live() const { return live_on; }
 	double live_since() const { return run_t; } // the frames since then go on from each other (no cut between them)
 	float live_weight() const { return live_w; } // the same for a crop: at once at a cut, eased through a fade
@@ -100,8 +101,8 @@ private:
 	feed_thumb tmp;
 	feed_patches now_p, own_p;
 	// live
-	static constexpr float GOES_ON = 0.5f, GOES_ON_2 = 0.4f, CLEAR = 0.5f, SAME = 0.7f;
-	static constexpr double VERDICT_S = 0.5; // a verdict holds so long without a new one (the own feed stalls)
+	static constexpr float GOES_ON = 0.4f, CLEAR = 0.5f, SAME = 0.7f;
+	static constexpr double VERDICT_S = 2.2; // a verdict holds so long without a new one (the own feed stalls)
 	static constexpr double OWN_OLD_S = 0.2; // an own frame older than this says nothing about the newest frame
 	static constexpr double FADE_S = 0.3, LATE_S = 0.15;
 	struct fresh_s

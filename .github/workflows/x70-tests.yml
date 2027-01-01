@@ -28,6 +28,13 @@ jobs:
           # the same checks with the crop left in the middle: the motor alone must not pass them all
           if ./test-x70-shot motor > shot-motor-alone.txt; then echo "the motor alone passed every check"; exit 1; fi
           tail -n 1 shot-motor-alone.txt
+          # the stream not held back (the news of him is 0.12 s old when the picture goes out), and held back a quarter
+          # and half a second: the conditions of a soft, quick hand; the motor alone must not pass them all either
+          ./test-x70-shot live
+          if ./test-x70-shot live motor > shot-live-motor-alone.txt; then echo "the motor alone passed every live check"; exit 1; fi
+          tail -n 1 shot-live-motor-alone.txt
+          ./test-x70-shot live 0.25
+          ./test-x70-shot live 0.5
       - name: Steady following on the 6 Dec sermon (his real walk in a 9 degree picture; surges, small corrections, framing)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-sermon.cpp src/x70-framing-law.cpp src/x70-stage-estimator.cpp -o test-x70-sermon

@@ -4,71 +4,174 @@
 
 ## Verdict, 1 January: the crop with the stream NOT held back
 
-**A live crop gets about a third to a half of what the 2 s shot gave.** It takes out the hard pushes and the steps,
-leaves small leans alone and never rests off to the side. It cannot move *with* the person: the news of where they are
-is 0.12 s old when the picture goes out, and anything smooth made from old news arrives late. A quarter to half a
-second of holding back brings most of that back.
+**A live crop alone gets about a third of what the 2 s shot gave. Holding the picture back a quarter to half a second,
+instead of two, gets nearly all of it.**
 
-Held out (the other half of the tuning service and four other services), released Lively motor, room 8 % each side,
-30 readings a second. Smaller is better everywhere. The live settings are a first search (`shot_settings::live()`).
+Live, the crop takes out the hard pushes and the steps, leaves small leans alone and hardly ever rests off to the
+side. It cannot move *with* the person: the news of where they are is 0.12 s old when the picture goes out, and anything
+smooth made from old news arrives late. That is not a matter of tuning: late travel is about (age of the news +
+smoothing time) x their speed x how often they stop, so "with them" and "soft" cannot both be had without knowing a
+little ahead. Three kinds of design were tried and searched; they end in the same place.
 
-| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
-|---|---|---|---|---|---|---|---|---|
-| Lively motor alone | 5.1 | 9.0 | 48 | 9.1 | 3.7 | 2.7 | 0.1 | 22.3 |
-| **live crop, news 0.12 s old** | 4.6 | 6.4 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.7 |
-| live crop, news 0.20 s old | 4.8 | 7.9 | 43 | 7.7 | 0.2 | 2.3 | 0.0 | 17.3 |
-| the 2 s shot (released settings) | 3.3 | 2.1 | 16 | 5.0 | 0.0 | 2.1 | 0.2 | 13.1 |
-
-What each bit of holding back buys (the same live settings, not searched again for each):
+Held out (the other half of the tuning service and four other services), the released Lively motor, room 8 % each
+side, 30 readings a second. Smaller is better everywhere.
 
 | programme picture held | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
 |---|---|---|---|---|---|---|---|---|
-| not at all | 4.6 | 6.4 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.7 |
-| 0.10 s | 4.4 | 4.7 | 32 | 7.3 | 0.2 | 2.2 | 0.0 | 15.8 |
-| 0.25 s | 4.2 | 2.6 | 23 | 7.0 | 0.2 | 2.2 | 0.0 | 14.7 |
-| 0.50 s | 4.0 | 2.1 | 15 | 6.3 | 0.1 | 2.1 | 0.0 | 12.3 |
-| 0.75 s | 4.0 | 2.1 | 13 | 5.5 | 0.1 | 2.0 | 0.0 | 10.7 |
-| 1.00 s | 4.1 | 2.1 | 13 | 5.1 | 0.0 | 1.9 | 0.1 | 10.8 |
+| Lively motor alone | 5.1 | 9.0 | 48 | 9.1 | 3.7 | 2.7 | 0.1 | 22.3 |
+| **not held (live)** | 4.8 | 7.1 | 33 | 6.8 | 0.1 | 2.1 | 0.1 | 15.5 |
+| 0.10 s | 4.7 | 5.7 | 28 | 6.5 | 0.1 | 2.0 | 0.1 | 14.7 |
+| **0.25 s** | 4.5 | 3.8 | 21 | 6.2 | 0.1 | 2.1 | 0.0 | 13.4 |
+| **0.50 s** | 4.4 | 3.0 | 14 | 5.6 | 0.0 | 2.0 | 0.0 | 11.3 |
+| 0.75 s | 4.1 | 2.1 | 12 | 5.6 | 0.0 | 2.1 | 0.0 | 13.5 |
+| 1.00 s | 3.8 | 2.1 | 13 | 5.3 | 0.0 | 2.2 | 0.0 | 12.7 |
+| 1.50 s | 3.5 | 2.1 | 15 | 5.2 | 0.0 | 2.1 | 0.1 | 12.6 |
+| 2.00 s (as released) | 3.3 | 2.1 | 16 | 5.0 | 0.0 | 2.1 | 0.2 | 12.8 |
 
-Under stress, live (news 0.12 s old):
+(Up to 0.5 s with `shot_settings::live()`, from 0.75 s with the released `pan()`: `shot_settings::for_hold(seconds)`
+picks.) Of the late travel, the part more than 0.4 s away from the person's own movement is 22 for the motor alone,
+10 live, 3 at a quarter second, 2.5 at half a second, 3.5 at 2 s.
+
+The same on the tracker's own log of a real service (22 minutes followed, the motor as it really moved that day, an
+older and lazier setting than Lively; `tests/data/service-2026-12-27.csv.gz` on the plugin's branch):
+
+| programme picture held | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| the camera alone | 6.5 | 14.9 | 90 | 17.5 | 14.5 | 1.1 | 19.1 | 9.1 |
+| not held (live) | 6.0 | 13.6 | 62 | 9.4 | 0.7 | 2.2 | 2.1 | 18.0 |
+| 0.25 s | 5.5 | 10.1 | 46 | 8.7 | 0.3 | 1.9 | 1.8 | 14.7 |
+| 0.50 s | 5.4 | 8.4 | 38 | 8.3 | 0.4 | 1.8 | 1.9 | 12.3 |
+| 0.75 s | 5.2 | 7.4 | 34 | 8.1 | 0.3 | 1.8 | 1.6 | 13.6 |
+| 1.00 s | 4.9 | 6.9 | 36 | 8.3 | 0.5 | 2.0 | 1.7 | 13.1 |
+| 2.00 s | 4.4 | 6.5 | 39 | 8.3 | 0.5 | 1.9 | 1.8 | 13.2 |
+
+On the real log half a second equals the 2 s shot in travel, pushes and calm; 2 s keeps an edge in centring (4.4
+against 5.4). Against that day's lazy motor the crop makes more out-and-back moves and moves more while the person
+stands (as against the Normal and Calm feels in the simulator): it goes with small moves that motor ignored.
+
+What is lost without holding back, plainly:
+
+- **Moving with them.** Live, a move of the picture starts when the person has left the still zone and is known to
+  have (about half a second into a step), and ends after them. On a short move most of the picture's travel comes
+  after theirs. Walks are followed about as the Lively motor follows them now, only softer.
+- **Centring.** 4.8 against 3.3 at 2 s (the motor alone 5.1): little is gained live.
+- **Telling a lean from a step.** Only the still zone protects against a lean.
+
+What is kept live: hard pushes 3.7 a minute to 0.1, push 9.1 to 6.8, out-and-back 2.7 to 2.1, calm 22 to 15.5, and on
+every one of the five services every measure is better than or equal to the motor alone's but "rests off" (0.1 to 0.3 %
+against 0.0 to 0.2 %).
+
+### Using it
+
+```cpp
+x70::shot_planner pan(x70::shot_settings::for_hold(hold_s));        // 0: not held; 0.25; 0.5; ... 2
+x70::shot_planner tilt(x70::shot_settings::tilt_for_hold(hold_s));
+```
+
+and `at(t)` for every frame as it goes out, with the time it was taken, as before. Nothing else changes in the
+interface. The planner as released took the person for not seen whenever the newest news of them was older than
+the frame asked for; now the plan may start beyond the newest reading and is made on a guess of where they go from
+there. With the stream held back 0.75 s or more (the released settings) the output is the same as before, bit for bit.
+What is new in the live settings: plan steps of 25 ms (`step_ms`; two steps ahead of each frame have to be settled
+for the curve through them), the head taken to go on as it went for half a second beyond its newest report so that
+the plan sees the margin coming (`cam_guess`), a wider soft edge at the margin (`margin_plan` 0.70), a firmer pull
+back to the middle while the person is not seen, and the jitter of their readings kept out of the guess
+(`guess_dead`). Cost: about 15 microseconds a frame for one axis, 0.2 % of a core for both at 60 frames a second.
+
+### Live under stress (held out)
 
 | | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
 |---|---|---|---|---|---|---|---|---|
-| room 5 % instead of 8 % | 4.6 | 6.7 | 39 | 7.4 | 0.2 | 2.3 | 0.0 | 16.7 |
-| 17 readings a second, twice the jitter | 4.5 | 6.9 | 40 | 7.5 | 0.2 | 2.4 | 0.0 | 19.8 |
-| the head's reports missing 0.5 s every 20 s | 4.6 | 6.4 | 39 | 7.6 | 0.3 | 2.3 | 0.0 | 17.2 |
-| no news of the person for 0.5 s every 20 s | 4.6 | 6.6 | 38 | 7.5 | 0.1 | 2.3 | 0.0 | 16.6 |
-| the frames believed 30 ms later than they were | 4.6 | 6.7 | 37 | 7.3 | 0.2 | 2.2 | 0.0 | 17.2 |
-| ... 30 ms earlier | 4.5 | 5.8 | 37 | 8.4 | 1.0 | 2.2 | 0.0 | 16.1 |
+| live, as above | 4.8 | 7.1 | 33 | 6.8 | 0.1 | 2.1 | 0.1 | 15.5 |
+| the news 0.20 s old | 5.0 | 8.2 | 38 | 7.1 | 0.1 | 2.1 | 0.2 | 16.1 |
+| the news 0.1 s older for a second every 10 s | 4.9 | 7.2 | 34 | 6.8 | 0.1 | 2.1 | 0.1 | 15.6 |
+| room 6 % | 4.9 | 7.6 | 34 | 6.5 | 0.2 | 2.0 | 0.1 | 15.7 |
+| room 5 % | 5.0 | 7.9 | 35 | 6.4 | 0.2 | 2.0 | 0.1 | 15.9 |
+| 17 readings a second, twice the jitter | 4.8 | 7.6 | 36 | 6.7 | 0.1 | 2.3 | 0.1 | 20.2 |
+| 9 readings a second | 4.8 | 7.5 | 36 | 6.9 | 0.2 | 2.2 | 0.1 | 16.6 |
+| the head's reports missing 0.5 s every 20 s | 4.8 | 7.1 | 34 | 6.9 | 0.3 | 2.1 | 0.1 | 16.1 |
+| no news of the person 0.5 s every 20 s, not told | 4.8 | 7.2 | 34 | 6.8 | 0.1 | 2.1 | 0.1 | 15.5 |
+| ... told (`lost()`) | 4.9 | 7.4 | 34 | 6.9 | 0.2 | 2.1 | 0.2 | 15.6 |
+| frames believed 50 ms earlier than they were | 4.8 | 6.3 | 32 | 8.0 | 1.3 | 2.1 | 0.1 | 15.0 |
+| ... 30 ms earlier | 4.8 | 6.6 | 32 | 7.6 | 0.3 | 2.1 | 0.2 | 14.9 |
+| ... exact | 4.8 | 7.0 | 32 | 7.0 | 0.1 | 2.1 | 0.2 | 15.2 |
+| ... 30 ms later | 4.9 | 7.3 | 33 | 6.6 | 0.1 | 2.1 | 0.2 | 16.0 |
+| ... 50 ms later | 4.9 | 7.6 | 34 | 6.5 | 0.2 | 2.1 | 0.2 | 16.7 |
 
-What is lost without the future, plainly:
+- Room matters little live: 5 % is nearly as good as 8 %. The crop's news is only a little fresher than the motor's, so
+  the two stay close and the margin is seldom reached.
+- Rough readings (17 a second with twice the jitter) cost calm; nothing else.
+- The frames' times: a frame believed **earlier** than it was is the side that hurts live (the motor's own starts show
+  as pushes): from 50 ms it brings hard pushes back. If in doubt, take the programme picture to be a little later.
+- One or two frames of holding back buy little by themselves (0.10 s: late travel 33 to 28); the steep part is the
+  first quarter to half second.
 
-- **Moving with them.** The 2 s shot starts and ends its move with the person (late travel 16, of which only 4 is more
-  than 0.4 s off their own movement). Live it is 38 (11), the motor alone 48 (22).
-- **Centring.** 4.6 against 3.3: the picture sets off late and gently, so the person gets ahead at the start of a walk.
-- **Telling a lean from a step.** Live, only the still zone protects against a lean; the out-and-back moves are about
-  the same (2.3 against 2.1), the calm is not (16.7 against 13.1).
+### The motor's settings that go with it
 
-What was found on the way:
+The live picture hardly depends on the motor: it is planned on the stage, and the motor only has to keep the person
+within the crop's reach. Held out, frame times exact, motor alone / with the live crop:
 
-- Live, the crop hardly ever reaches its margin: the numbers are the same with 5 % and with 8 % room. The crop's news is
-  only a little fresher than the motor's, so the two stay close. The motor is not what limits the picture any more,
-  and it may be calmer; 5 % room is enough.
-- One or two frames of holding back buy little (late travel 38 to about 36). The steep part of the gain is the first
-  quarter to half second.
-- A design made for the live case without a plan (the picture's speed is the person's own, let through by a still
-  zone) was tried on the tuning recordings: it centres better (about 3 % off) but pushes as hard as the motor alone.
-  The planner working from a guess of where the person goes is the smoother of the two at the same lateness.
-- The planner as released cannot be used live as it is: with news older than the frame it takes the person for not
-  seen. That is changed here; with the stream held back it behaves exactly as before (the same output, bit for bit).
+| | off | >12 % | late travel | push | hard | out-and-back | rests off | calm |
+|---|---|---|---|---|---|---|---|---|
+| Lively as released | 5.2 / 4.8 | 9.1 / 7.0 | 47 / 32 | 9.2 / 7.0 | 3.7 / 0.1 | 2.7 / 2.1 | 0.1 / 0.2 | 22.1 / 15.2 |
+| Lively, `hand_ff` 0.1 | 5.5 / 4.9 | 10.2 / 7.3 | 40 / 31 | 7.7 / 6.7 | 2.1 / 0.1 | 2.5 / 2.1 | 0.1 / 0.2 | 22.5 / 15.5 |
+| Lively, softer head (`accel` 0.45, `decel` 0.8, `jerk` 2.5) | 5.2 / 4.9 | 9.3 / 7.1 | 50 / 33 | 9.0 / 7.0 | 3.4 / 0.2 | 2.6 / 2.1 | 0.1 / 0.2 | 21.9 / 15.3 |
+| Lively, `hand_k` 0.6 | 5.9 / 5.0 | 11.3 / 7.9 | 38 / 31 | 7.1 / 6.5 | 1.5 / 0.1 | 2.2 / 2.1 | 0.8 / 0.2 | 22.3 / 15.9 |
+| Normal | 5.3 / 4.8 | 9.1 / 7.1 | 65 / 35 | 12.9 / 7.3 | 10.4 / 0.3 | 2.3 / 2.0 | 10.0 / 1.0 | 10.7 / 14.9 |
+| Calm | 5.7 / 5.0 | 11.4 / 7.9 | 61 / 33 | 11.3 / 6.9 | 9.0 / 0.2 | 1.7 / 1.9 | 11.7 / 1.5 | 10.6 / 15.0 |
 
-Not done yet: the motor's settings that go with it, the made-up checks for the live case, tilt live, the real-service
-log, and a proper search (this one is a first pass on one service).
+- Keep Lively as released. Nothing in the law's settings changes the live picture by more than a few tenths.
+- The one change that helps a little in every case, with frame times exact or 30 ms off either way and with 5 % or
+  8 % room: `hand_ff` 0.1 instead of 0.4 (the motor takes on less of the person's speed directly). Push with the crop
+  7.0 to 6.7, and the motor by itself is calmer (push 9.2 to 7.7, hard pushes 3.7 to 2.1) at the price of centring
+  when the crop is off (5.2 to 5.5).
+- A lazier motor (Normal, Calm, a softer pull) gives the same picture until the person is out of the crop's reach:
+  then "rests off" rises (1.0 to 1.5 %), and by themselves those motors are rougher. No reason to go there.
+- A search of sixteen of the law's settings under the live crop was started and stopped after 128 candidates: its
+  best was the `hand_ff` 0.1 row again within a tenth.
 
-To try it: `x70::shot_planner pan(x70::shot_settings::live());` and ask `at()` for each frame as it goes out. Cost:
-13 microseconds a frame for one axis (plan steps of 25 ms), under 0.2 % of a core for both at 60 frames a second.
+### Other live designs tried
 
-Everything below describes the planner with the stream held back, as first searched for one second ahead.
+- No plan at all: the picture's speed is the person's own speed, let through by where they are in a still zone, eased
+  and limited in push. Centres best (2.4 to 3.2 % off on the tuning recordings) and pushes harder than the motor alone
+  (9 to 11), with two to five out-and-back moves a minute. Dropped.
+- "Taken to be walking": the further the person has got from the picture's middle, the longer their speed is expected
+  to last and the more freely the picture goes with them. Better centred (3.2 against 3.6 on the tuning recordings),
+  hard pushes back (1.7 a minute). The search with the made-up checks as conditions switched it off. Taken out.
+- A straight line through the newest readings for the person's place and speed at the newest one: no better than
+  what was there. Taken out.
+
+### Tests
+
+`tests/test-x70-shot.cpp` has a second set of checks for the stream not held back (and the same held a quarter and
+half a second): the conditions of a soft, quick hand. No push for a lean, nothing for a sway, back to the middle after
+a small step, no turning back, a walk followed no worse than the motor alone and softly, found again without a jump,
+the head's reports lost, a cut, the frames' clock 30 ms off, old and rough news, the margin, tilt, smoothness, cost.
+
+```
+./test-x70-shot live          # not held: every check passes
+./test-x70-shot live motor    # the crop left in the middle: 7 of them fail
+./test-x70-shot live 0.25     # held a quarter second
+./test-x70-shot live 0.5      # held half a second
+```
+
+On clean made-up movement the live crop is only a little better than the Lively motor in a walk (worst off-centre
+15 against 17 % of the width, about the same push), which is honest: what it adds live shows on real movement, where the
+motor is restless and jerky and the crop is not.
+
+### Not proven
+
+- Everything is the simulator's picture and the tracker's log: no live crop has been looked at. The real-log replay
+  uses the tracker's own estimate of the person's place as the news, which is smoother than single readings.
+- Tilt live has its settings checked on made-up nods, bows and sitting down only.
+- The settings were searched on one service (and the same movement in a wider shot) with the made-up checks as
+  conditions, and judged on four others.
+
+`tools/shot-lab/` has the tools all this was made with (no recordings).
+
+Everything below describes the planner with the stream held back, as first searched for one second ahead. (The
+release took the planner with one set of pan settings searched for two seconds ahead; the four balances `pan(0..3)`
+described below are not in it.)
 
 # The delayed cameraman
 

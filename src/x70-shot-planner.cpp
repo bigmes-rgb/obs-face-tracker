@@ -9,23 +9,54 @@ shot_settings shot_settings::live()
 {
 	shot_settings s;
 	s.step_ms = 25;
-	s.slack = 0.0475f;
-	s.centre = 0.74f;
-	s.still_price = 0.226f;
-	s.ride_price = 0.0f;
-	s.stand = 0.072f;
-	s.ride = 0.235f;
+	s.slack = 0.053f;
+	s.centre = 0.61f;
+	s.still_price = 0.585f;
+	s.ride_price = 0.032f;
+	s.stand = 0.041f;
+	s.ride = 0.30f;
 	s.creep = 0.0033f;
-	s.push = 0.020f;
-	s.push_l1 = 0.0075f;
-	s.hard_price = 0.216f;
-	s.jerk = 0.0001f;
-	s.jerk_l1 = 0.0f;
-	s.smooth = 0.05f;
-	s.speed_span = 0.10f;
+	s.push = 0.11f;
+	s.push_l1 = 0.0003f;
+	s.hard_price = 0.58f;
+	s.jerk = 0.00005f;
+	s.jerk_l1 = 0.00036f;
+	s.smooth = 0.086f;
+	s.speed_span = 0.08f;
+	s.span = 2.4f;
+	s.tail_fade = 0.44f;
+	s.tail_weight = 2.17f;
+	s.lost_pull = 0.5f; // (moving costs more here than with the stream held back: the pull back has to be firmer)
+	s.cam_guess = 0.5f;
+	s.margin_plan = 0.70f; // a wider soft edge: without a hold the margin is met with less warning
+	s.guess_dead = 0.02f;
+	return s;
+}
+
+// Measured on the held-out recordings: the live settings are the better ones up to about half a second of hold
+// (beyond it they sit out too many leans they see coming back), the released ones from three quarters on.
+shot_settings shot_settings::for_hold(float seconds)
+{
+	return seconds < 0.65f ? live() : pan();
+}
+
+shot_settings shot_settings::tilt_for_hold(float seconds)
+{
+	return seconds < 0.65f ? live_tilt() : tilt();
+}
+
+// The height of his face with the stream not held back: the tilt settings, planned in the shorter steps.
+shot_settings shot_settings::live_tilt()
+{
+	shot_settings s = tilt();
+	s.step_ms = 25;
 	s.span = 1.6f;
 	s.tail_fade = 0.26f;
-	s.tail_weight = 1.19f;
+	s.push = 0.2f; // softer still: sitting down is followed late anyway, and a late quick tilt is what shows
+	s.lost_pull = 0.5f;
+	s.cam_guess = 0.5f;
+	s.margin_plan = 0.70f;
+	s.guess_dead = 0.02f;
 	return s;
 }
 
@@ -324,6 +355,10 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		if (a < last)
 			v_end = (x[last + NBACK] - x[a + NBACK]) / ((last - a) * h);
 		v_end = std::max(-0.6, std::min(0.6, v_end));
+		// (a speed this small at the end of what is known is the jitter of his readings as likely as a move: it
+		// is not carried on into the guess)
+		if (set.guess_dead > 0.0f)
+			v_end -= std::max(-(double)set.guess_dead, std::min((double)set.guess_dead, v_end));
 	}
 	const bool silent = t_c - t_h > set.lost_after; // his readings have stopped while the camera's go on
 	for (int k = kend; k < n; k++) {
@@ -373,6 +408,25 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 			q[k] = q_last;
 		q_any = true;
 	}
+	// With little or no hold the head's reports end a tenth of a second ahead, and the plan would run into a
+	// margin it cannot see. For cam_guess s beyond the newest report the head is taken to go on as it went, more
+	// and more slowly: the margin is then in the plan (as a softer wall), and the picture comes to it eased.
+	bool qg[NMAX];
+	for (int k = 0; k < n; k++)
+		qg[k] = false;
+	if (set.cam_guess > 0.0f && cn >= 2) {
+		double at_end = 0.0, v_c = 0.0;
+		if (camera_at(t_c, at_end, &v_c)) {
+			const double tau = 0.3;
+			for (int k = 0; k < n; k++) {
+				const double dt = t0 + k * h - t_c;
+				if (qk[k] || dt <= 0.0 || dt > set.cam_guess)
+					continue;
+				q[k] = (at_end + v_c * tau * (1.0 - std::exp(-dt / tau)) - org) / w;
+				qg[k] = true;
+			}
+		}
+	}
 
 	// where to start the search: the last plan moved on one step, or (free) on him
 	double c[NMAX];
@@ -417,11 +471,11 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				B.a[k][0] += set.lost_pull * h;
 				B.b[k] += set.lost_pull * h * q[k];
 			}
-			if (qk[k]) { // inside the margin
-				const double f = c[k] - q[k];
+			if (qk[k] || qg[k]) { // inside the margin
+				const double f = c[k] - q[k], wall = qk[k] ? 300.0 : 100.0;
 				if (std::fabs(f) > mp) {
-					B.a[k][0] += 300.0 * h;
-					B.b[k] += 300.0 * h * (q[k] + (f > 0 ? mp : -mp));
+					B.a[k][0] += wall * h;
+					B.b[k] += wall * h * (q[k] + (f > 0 ? mp : -mp));
 				}
 			}
 			// (a free plan has no steps before it)

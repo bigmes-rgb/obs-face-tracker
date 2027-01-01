@@ -31,6 +31,8 @@
 //     the picture whenever the motor turns under a picture that should stand: 30 ms is harmless, 70 ms shows.
 //   - the head's reports for a frame must be in before that frame is asked for. A frame whose reports are missing
 //     keeps the last crop; when they are back the crop is eased to where it belongs.
+//   - (the stream need not be held back: see shot_settings::live() and for_hold(). Then the news of him is older
+//     than the frame asked for, and known_ahead() is below zero.)
 //   - what makes the planner good is what it knows ahead: his readings should run about two seconds ahead of the
 //     frames asked for (one still works, less close or less still: whether a step out stays or comes back is mostly
 //     known after one and a half). known_ahead() says what it has.
@@ -82,11 +84,23 @@ struct shot_settings
 	// ms between plan steps. Two steps ahead of each frame have to be settled for the curve through them: 0.1 s at
 	// 50, which costs nothing with the stream held back, and is too much without (25 there).
 	int step_ms = 50;
+	// s beyond the head's newest report over which the head is taken to go on as it went, so that the plan sees
+	// the margin coming. For little or no hold (the reports then end a tenth of a second ahead); 0: not used.
+	float cam_guess = 0.0f;
+	// widths / s taken off his speed at the end of what is known before the guess goes on from it (the jitter of
+	// his readings looks like a slow move). For little or no hold, where every plan rests on that speed; 0: not used.
+	float guess_dead = 0.0f;
 	static shot_settings pan() { return shot_settings(); }
-	// Pan with the stream NOT held back: the newest news of him is older than the picture that goes out (0.1 to
-	// 0.2 s), so every plan is made on a guess of where he goes from there. First search, on one service; see
-	// docs/SHOT-PLANNER.md for what this can and cannot give.
+	// Pan with the stream NOT held back, or held back up to about half a second. Not held, the newest news of him is
+	// older than the picture that goes out (0.1 to 0.2 s), and every plan is made on a guess of where he goes from
+	// there: softer and calmer than the motor alone, but it cannot move with him. Searched on one service with the
+	// checks of tests/test-x70-shot.cpp ("live") as conditions, judged on four others: docs/SHOT-PLANNER.md.
 	static shot_settings live();
+	static shot_settings live_tilt();
+	// The settings for a programme picture held back this long, s: live() and live_tilt() up to about half a second
+	// (they are as good there as settings searched for a quarter or half a second), pan() and tilt() beyond.
+	static shot_settings for_hold(float seconds);
+	static shot_settings tilt_for_hold(float seconds);
 	// The height of his face: calmer (a nod or a bow is no reason to move), slower.
 	static shot_settings tilt();
 };

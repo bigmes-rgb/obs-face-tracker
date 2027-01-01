@@ -10,8 +10,11 @@
 // Build and run (from the repository root):
 //   g++ -O2 -std=c++17 tests/test-x70-shot.cpp src/x70-shot-planner.cpp src/x70-framing-law.cpp
 //       src/x70-stage-estimator.cpp -o test-x70-shot   (one line)
-//   ./test-x70-shot          (the planner: every check must pass)
-//   ./test-x70-shot motor    (the motor alone: must fail)
+//   ./test-x70-shot               (the planner, two seconds ahead: every check must pass)
+//   ./test-x70-shot motor         (the motor alone: must fail)
+//   ./test-x70-shot live          (the stream not held back: its own checks, see live_checks)
+//   ./test-x70-shot live 0.25     (... held back a quarter second; 0.5: half a second)
+//   ./test-x70-shot live motor    (the motor alone against the live checks: must fail)
 #include "x70-sim.hpp"
 #include "../src/x70-shot-planner.hpp"
 #include <algorithm>
@@ -101,6 +104,10 @@ struct feed
 	int readings_per_second = 17; // analysed pictures a second
 	float noise = 0.003f;         // jitter of his place in the picture, share of the width
 	bool tilt = false;            // the other axis: the height of his head, with the planner's tilt settings
+	// The stream not held back (look below zero: the news of him is that old when the picture goes out), with the
+	// planner's settings for that.
+	bool live = false;
+	float hold = 0.0f; // ... or held back only this long, s, with the settings for that
 };
 
 struct shot
@@ -150,7 +157,9 @@ static shot run(const stage_path &p, const feed &f)
 	std::mt19937 rng(7);
 	std::normal_distribution<float> nd(0.0f, 1.0f);
 
-	x70::shot_settings ps = f.tilt ? x70::shot_settings::tilt() : x70::shot_settings::pan();
+	x70::shot_settings ps =
+		f.tilt ? (f.live ? x70::shot_settings::tilt_for_hold(f.hold) : x70::shot_settings::tilt())
+		       : (f.live ? x70::shot_settings::for_hold(f.hold) : x70::shot_settings::pan());
 	ps.margin = f.margin;
 	x70::shot_planner pl(ps);
 	pl.reset(0.0);
@@ -324,9 +333,236 @@ static float worst_crop(const shot &s)
 	return m;
 }
 
+// The live checks' limits that depend on the balance between soft and prompt, in one place (shares of the width;
+// pushes in widths / s2).
+static const double L_LEAN_TRAVEL = 0.005, L_LEAN_PUSH = 0.03;
+static const double L_STEP_BACK = 0.03, L_STEP_PUSH = 0.195, L_STEP_OFF = 0.095;
+static const double L_WALK_WORST = 0.162, L_WALK_MEAN = 0.106, L_WALK_PUSH = 0.21;
+static const double L_STOP_WORST = 0.153, L_STOP_PUSH = 0.25;
+static const double L_FOUND_PUSH = 0.20;
+static const double L_GAP_WORST = 0.185, L_GAP_PUSH = 0.27;
+static const double L_CLOCK_PUSH = 0.22;
+static const double L_OLD_WORST = 0.195, L_OLD_PUSH = 0.27;
+static const double L_TILT_PUSH = 0.15;
+
+// The stream NOT held back: the picture goes out as it comes in, and the news of where he is is 0.12 s old by then (0.2
+// in one check). Nobody knows the next second here, so the conditions are those of a soft, quick hand: no hard push,
+// nothing for a lean or a sway, never resting off to the side, no turning back, and a walk followed sooner and more
+// gently than the motor alone does it. What it cannot do is start and end its move with him.
+static int live_checks(float hold)
+{
+	printf(motor_alone ? "THE MOTOR ALONE, stream held back %.2f s: these checks must not all pass\n"
+			   : "The shot planner with the stream held back %.2f s: every check must pass\n",
+	       hold);
+	feed normal;
+	normal.live = true;
+	normal.hold = hold;
+	normal.look = hold - 0.12; // with no hold the news of him is 0.12 s old when the picture goes out
+	normal.readings_per_second = 30;
+	float crop_worst = 0.0f, jolt_worst = 0.0f;
+	double us = 0.0;
+	int runs = 0;
+	auto note = [&](const shot &s, bool jolts = true) {
+		crop_worst = std::max(crop_worst, worst_crop(s));
+		if (jolts)
+			jolt_worst = std::max(jolt_worst, jolt60(s, 2.0, s.t.back()));
+		us += s.us_per_frame;
+		runs++;
+	};
+	auto below = [](double value, double limit, const char *what) {
+		char cond[32];
+		snprintf(cond, sizeof cond, "< %.3g", limit);
+		check(value < limit, what, value, cond);
+	};
+
+	printf("A lean: 5 %% of the width out in 0.5 s, back at once\n");
+	{
+		const shot s = run(made_up({{6.0f, 6.5f, 0.05f}, {6.6f, 7.2f, -0.05f}}, 16.0f), normal);
+		note(s);
+		below(travel(s, 4.0, 14.0, SEEN), L_LEAN_TRAVEL,
+		      "the picture does not go after a lean (travel seen, widths)");
+		below(top_push(s, 4.0, 14.0), L_LEAN_PUSH, "... and no push (widths/s2)");
+	}
+
+	printf("A step out and back: 9 %% out, 1.5 s there, back\n");
+	{
+		const shot s = run(made_up({{6.0f, 6.8f, 0.09f}, {8.3f, 9.1f, -0.09f}}, 18.0f), normal);
+		note(s);
+		below(out_and_back(s, 4.0, 16.0), L_STEP_BACK,
+		      "hardly a move out and another back (the smaller one, widths)");
+		below(top_push(s, 4.0, 16.0), L_STEP_PUSH, "a soft push at most (widths/s2)");
+		below(worst_off(s, 4.0, 16.0), L_STEP_OFF, "he stays well inside the picture (worst off-centre)");
+	}
+
+	printf("A small step: 4 %% and he stays there\n");
+	{
+		const shot s = run(made_up({{6.0f, 6.6f, 0.04f}}, 26.0f), normal);
+		note(s);
+		below(top_speed(s, 4.0, 26.0), 0.010, "no move that is seen for a small step (top speed, widths/s)");
+		below(mean_off(s, 20.0, 24.0), 0.02, "he is back near the middle 15 s later (off-centre)");
+	}
+
+	printf("A walk: 45 %% of the width in 4 s\n");
+	{
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 22.0f), normal);
+		note(s);
+		const float his_top = 0.45f * 1.5f / 4.0f;
+		below(worst_off(s, 4.0, 20.0), L_WALK_WORST,
+		      "he stays in the middle part all the way (worst off-centre)");
+		below(mean_off(s, 6.0, 10.0), L_WALK_MEAN, "... on average while he walks");
+		below(travel(s, 11.5, 20.0, SEEN), 0.02,
+		      "it stands 1.5 s after he does (travel seen from there, widths)");
+		below(top_push(s, 4.0, 20.0), L_WALK_PUSH, "one soft motion (hardest push, widths/s2)");
+		below(out_and_back(s, 4.0, 20.0), 0.005, "it does not go past him and come back (widths)");
+		below(top_speed(s, 4.0, 20.0) / his_top, 1.25, "never much faster than he is (top speed against his)");
+	}
+
+	printf("Swaying: 2.5 %% either side, every 2.5 s, for 20 s\n");
+	{
+		const shot s = run(made_up({}, 26.0f, 0.025f, 0.4f), normal);
+		note(s);
+		below(travel(s, 4.0, 24.0, SEEN), 0.005,
+		      "the picture stands through the sway (travel seen in 20 s, widths)");
+		below(top_speed(s, 4.0, 24.0), 0.008, "... and is never seen to move (top speed, widths/s)");
+	}
+
+	printf("A stop in the middle of a walk: 20 %%, 1.2 s standing, 20 %% more\n");
+	{
+		const shot s = run(made_up({{6.0f, 8.0f, 0.20f}, {9.2f, 11.2f, 0.20f}}, 22.0f), normal);
+		note(s);
+		below(worst_off(s, 4.0, 20.0), L_STOP_WORST, "he stays in the middle part (worst off-centre)");
+		below(out_and_back(s, 4.0, 20.0), 0.005, "the picture never turns back (widths)");
+		below(top_push(s, 4.0, 20.0), L_STOP_PUSH, "no hard push (widths/s2)");
+		below(travel(s, 12.7, 20.0, SEEN), 0.02,
+		      "it stands 1.5 s after he does (travel seen from there, widths)");
+	}
+
+	printf("Not seen for 3 s (and told so), then seen again 6 %% further on\n");
+	{
+		feed f = normal;
+		f.gap_t0 = 8.0;
+		f.gap_len = 3.0;
+		f.told = true;
+		const shot s = run(made_up({{6.0f, 7.0f, 0.10f}, {9.0f, 10.0f, 0.06f}}, 24.0f), f);
+		note(s);
+		below(std::fabs(s.off[at_time(s, 10.9)]) / s.W, 0.05,
+		      "while he is not seen the crop goes towards the middle of the camera's picture");
+		below(top_push(s, 7.5, 16.0), L_FOUND_PUSH, "found again: eased in, no jump (hardest push, widths/s2)");
+		below(jolt60(s, 7.5, 16.0), 1.5, "... nor a jolt between two frames (widths/s2)");
+	}
+
+	printf("No news of him for 0.6 s in the middle of a walk (not told)\n");
+	{
+		feed f = normal;
+		f.gap_t0 = 7.6;
+		f.gap_len = 0.6;
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 22.0f), f);
+		note(s);
+		below(worst_off(s, 4.0, 20.0), L_GAP_WORST, "he stays in the picture (worst off-centre)");
+		below(top_push(s, 4.0, 20.0), L_GAP_PUSH, "no hard push where the news comes back (widths/s2)");
+		below(out_and_back(s, 4.0, 20.0), 0.005, "the picture never turns back (widths)");
+	}
+
+	printf("The head's reports lost for 1.5 s while he walks (Wi-Fi)\n");
+	{
+		feed f = normal;
+		f.blind_t0 = 7.0;
+		f.blind_len = 1.5;
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 22.0f), f);
+		note(s);
+		below(jolt60(s, 4.0, 20.0), 1.5,
+		      "no jump when they stop or come back (jolt between frames, widths/s2)");
+		below(top_push(s, 4.0, 20.0), 0.42, "the push stays under the motor's own limit (widths/s2)");
+		below(out_and_back(s, 4.0, 20.0), 0.01, "the picture never turns back (widths)");
+	}
+
+	printf("A cut to this camera while he stands 6 %% off the camera's middle\n");
+	{
+		feed f = normal;
+		f.cut_at = 12.0;
+		const shot s = run(made_up({{6.0f, 6.8f, 0.06f}}, 22.0f), f);
+		note(s, false); // the picture may jump at the cut: nobody saw the frame before
+		const size_t i = at_time(s, 12.0 + 0.02);
+		below(std::fabs(s.him[i] - s.pic[i]) / s.W, 0.03,
+		      "the first frame after the cut has him in the middle");
+		below(travel(s, 12.1, 20.0, SEEN), 0.005,
+		      "... and the picture stands from there (travel seen, widths)");
+	}
+
+	printf("The outgoing frames' clock 30 ms off, either way: a walk, then standing\n");
+	for (int sign = -1; sign <= 1; sign += 2) {
+		feed f = normal;
+		f.clock = 0.03 * sign;
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 24.0f), f);
+		note(s);
+		below(top_push(s, 4.0, 22.0), L_CLOCK_PUSH,
+		      sign < 0 ? "-30 ms: no hard push (widths/s2)" : "+30 ms: no hard push (widths/s2)");
+		below(travel(s, 12.0, 22.0, SEEN), 0.02,
+		      "        the picture stands 2 s after he does (travel seen, widths)");
+	}
+
+	printf("Older and rougher news: 0.2 s old, 17 readings a second, twice the jitter; a walk and a sway\n");
+	{
+		feed f = normal;
+		f.look = hold - 0.2;
+		f.readings_per_second = 17;
+		f.noise = 0.006f;
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 30.0f, 0.02f, 0.4f), f);
+		note(s);
+		below(worst_off(s, 4.0, 28.0), L_OLD_WORST, "he stays in the picture (worst off-centre)");
+		below(moves_while_he_stands(s, 12.0, 28.0), 0.3,
+		      "the picture stands through the sway afterwards (s moving)");
+		below(top_push(s, 4.0, 28.0), L_OLD_PUSH, "no hard push (widths/s2)");
+	}
+
+	printf("A quick walk the motor cannot keep up with: 60 %% in 2.4 s\n");
+	{
+		const shot s = run(made_up({{6.0f, 8.4f, 0.60f}}, 20.0f), normal);
+		note(s);
+		below(worst_crop(s), MARGIN + 1e-4, "the crop never passes its margin (share of the width)");
+		below(jolt60(s, 4.0, 18.0), 1.5, "no jolt between frames (widths/s2)");
+		below(out_and_back(s, 4.0, 18.0), 0.01, "the picture does not swing back afterwards (widths)");
+	}
+
+	printf("The height of his head (shares of the picture's height)\n");
+	{
+		feed f = normal;
+		f.tilt = true;
+		const shot nod = run(made_up({}, 16.0f, 0, 0.4f, {{6.0f, 6.4f, -0.06f}, {6.5f, 6.9f, 0.06f}}), f);
+		note(nod);
+		below(travel(nod, 4.0, 14.0, SEEN), 0.005, "a nod moves nothing (travel seen)");
+		const shot bow = run(made_up({}, 22.0f, 0, 0.4f, {{6.0f, 6.8f, -0.07f}, {10.8f, 11.6f, 0.07f}}), f);
+		note(bow);
+		below(out_and_back(bow, 4.0, 20.0), 0.01, "a bow over his notes for 4 s: no move down and another up");
+		const shot sit = run(made_up({}, 30.0f, 0, 0.4f, {{6.0f, 7.5f, -0.16f}}), f);
+		note(sit);
+		below(worst_off(sit, 4.0, 28.0), 0.17, "he sits down (16 % lower): his head stays inside (worst off)");
+		below(top_push(sit, 4.0, 28.0), L_TILT_PUSH, "... gently (hardest push, heights/s2)");
+		below(out_and_back(sit, 4.0, 28.0), 0.005, "... in one motion (no turning back)");
+	}
+
+	printf("Everything above together\n");
+	below(crop_worst, MARGIN + 1e-4, "the crop never passed its margin (share of the width)");
+	below(jolt_worst, 1.5, "smooth at 60 frames a second (largest jolt between frames, widths/s2)");
+	// one axis; pan and tilt together must stay under 1 % of a core at 60 frames a second: 83 microseconds each
+	below(us / runs, 50.0, "cost for one axis, with the feeding (microseconds a frame)");
+
+	printf(motor_alone ? "\n%d check(s) fail for the motor alone\n" : "\n%d check(s) failed\n", failures);
+	return failures;
+}
+
 int main(int argc, char **argv)
 {
-	motor_alone = argc > 1 && !strcmp(argv[1], "motor");
+	bool live = false;
+	float hold = 0.0f;
+	for (int a = 1; a < argc; a++) {
+		motor_alone = motor_alone || !strcmp(argv[a], "motor");
+		live = live || !strcmp(argv[a], "live");
+		if (argv[a][0] == '0' || argv[a][0] == '.')
+			hold = (float)atof(argv[a]); // "live 0.25": held back a quarter second
+	}
+	if (live)
+		return live_checks(hold);
 	printf(motor_alone ? "THE MOTOR ALONE (the crop left in the middle): these checks must not all pass\n"
 			   : "The shot planner: every check must pass\n");
 	const feed normal;

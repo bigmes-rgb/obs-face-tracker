@@ -915,12 +915,12 @@ void FTDock::updateShot()
 		line = obs_module_text("Smooth shot: off");
 		level = 0;
 	} else if (s.steering) {
-		line = obs_module_text("Smooth shot: on, moving with them");
+		line = obs_module_text("Smooth shot: following");
 	} else if (s.on_air) {
-		line = obs_module_text("Smooth shot: on, waiting for somebody to follow");
+		line = obs_module_text("Smooth shot: nobody to follow");
 		level = 2;
 	} else {
-		line = obs_module_text("Smooth shot: on (another camera is on air)");
+		line = obs_module_text("Smooth shot: X70 not on air");
 	}
 	tools->set_shot(
 		line, level, obs_module_text(on ? "Switch off" : "Switch on"),

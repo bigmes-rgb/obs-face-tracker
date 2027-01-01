@@ -10,6 +10,7 @@
 #include <obs-module.h>
 #include <string>
 #include <vector>
+#include "grey-shrink.hpp"
 
 namespace x70shot {
 
@@ -31,16 +32,16 @@ void own_frame(void *who, const struct obs_source_frame *frame);
 bool in_use();
 
 // The tracker may also have the program's pictures themselves while they show the X70: they come sooner than its own
-// feed (a capture card against USB: 50 to 70 ms), so where the presenter is can be told that much sooner. Called once
-// with null: is one wanted now? Then with the picture. (OBS's video thread.)
-// Off unless the filter's setting "program_places" is on. It is not shown: making the pictures small costs OBS's video
-// thread 1.4 to 2.8 ms on the church's PC by estimate, and that has to be measured there first.
+// feed (a capture card against USB: 50 to 70 ms), so where the presenter is can be told that much sooner. Called first
+// without grey values: is one wanted now, and which part of it (that is filled in)? Then with them. (OBS's video thread.)
+// Whether this computer can take it is measured all the time (x70-places-gate.hpp). The filter's setting "program_places",
+// which is not shown, forbids it.
 struct picture_s
 {
-	std::vector<uint8_t> grey; // small and grey, w x h
-	int w, h;
-	double t;     // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
-	double since; // names the shot: the same number until the next cut
+	std::vector<uint8_t> grey; // at.w x at.h small pixels, each the mean of 4 x 4
+	x70::small_part at; // the part wanted, around the presenter (full_w, full_h: a quarter of the picture's size)
+	double t;           // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
+	double since;       // names the shot: the same number until the next cut
 };
 typedef bool (*see_fn)(void *who, picture_s *p);
 void newer_pictures(void *who, see_fn see); // after tracker()

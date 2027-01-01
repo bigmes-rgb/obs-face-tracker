@@ -114,6 +114,18 @@ It runs only while the smooth shot is switched on (`x70shot::in_use()`), and not
 
 **How it works.** Each pose is made in the X70's own picture, and that moment is also there as a programme picture, since those come sooner. The piece is cut out of the programme picture of the same moment, at the place the pose gave, and looked for in the newer programme pictures. Nothing is ever searched for across the two feeds, so their brightness, sharpness and size do not matter. All places stay in the X70's own pixels and on its own clock, so the rest of the plugin, and the tracker's interface, are as they were.
 
+**Only the part around them is made.** Making the whole programme picture small cost too much of OBS's video thread. So the tracker says first which part it wants: where the head and chest were last, how fast they go, room for turning round, and some more the longer ago that was. That is a seventh of the picture. Whatever would have to look at a pixel that was not made ends without a place, so a part never gives a place the whole picture would not. If nobody knows where they were in the last 0.3 s, no picture is made.
+
+| the part against the whole picture | 11 clips the room was chosen on | 11 unseen |
+|---|---|---|
+| of the whole picture's places the part has too | 97.9 % | 97.9 % |
+| of these the very same place | 99.4 % | 99.4 % |
+| more than 0.05 small pixels apart (480 to the picture's width) | 0.6 % | 0.6 %, 5 pixels at most |
+| off while they move, rms, in the picture that goes out | | 1.33 %, whole picture 1.33 % |
+| unrest while they stand | | 0.293°, whole picture 0.293° |
+
+The places that differ come right after a gap in the part, and until the next pose: the place is then taken from a neighbouring picture. Most of the missing 2 % is the first 0.2 s after the following starts. (1.33 % and not 1.29 % as in the table above: here the small programme picture is 480 wide, as in the plugin, and not 320.)
+
 **At a cut: is this picture the X70's?** `feed_match::live()` in `src/x70-feed-match.*` answers for the newest picture, at once.
 
 - A picture belongs to the same shot as long as it goes on from the one before, and from the one before that (0.4 alike).
@@ -148,23 +160,34 @@ So the threshold does not rest on 5 or 6 cuts any more. But all of this is one c
 
 | | here | church PC (estimated, 2.5 to 3 times) |
 |---|---|---|
-| a 1080-line programme picture made small, on OBS's video thread | 0.5 ms (NV12, YUY2), 1.0 ms (BGRA) | 1.4 and 2.8 ms |
+| the part of a 1080-line programme picture made small, on OBS's video thread | 0.06 ms (NV12, YUY2), 0.09 ms (BGRA); 95 of 100 under 0.16 | 0.15 to 0.3 ms |
+| ... the whole picture, as it was at first | 0.45 to 0.5 ms, 0.9 ms (BGRA) | 1.4 to 2.8 ms |
 | is it the X70's, on OBS's video thread | 0.07 ms | 0.2 ms |
 | the carrying thread, both feeds | 4 % of a thread | 10 to 12 % |
 
-- Where making the picture small takes more than 1 ms, as it will at church, only every second picture is handed over. In the clips that was as good (1.38 and 1.49 % against 1.42 %).
-- OBS's video thread never waits for the tracker: if the lock is taken, the picture is left out. The plugin's own threads were run in real time at the church PC's speed with 60 programme pictures a second. The worst call took 0.07 ms, and 0.18 ms with 3 of 4 cores kept busy (the video thread given precedence).
+- OBS's video thread never waits for the tracker: if the lock is taken, the picture is left out. The plugin's own threads were run in real time at the church PC's speed with 60 programme pictures a second. Half of the calls took under 0.013 ms, 99 of 100 under 0.11 ms, the worst of more than 10,000 took 1.2 ms (nothing there has precedence over other programs).
 - With more busy threads than cores (6 on 4) the pose comes only 1 to 2 times a second. Then the carrying runs out between two poses and the place is old, as it was before. The video thread still does not wait.
 
-**How to switch it on.** It is off. The smooth shot filter has a setting for it that is not shown, `program_places`; what it costs on the church's PC has to be measured first. The crop itself does not need it.
+**The plugin decides by itself whether the PC can take it** (`src/x70-places-gate.hpp`). After the smooth shot is switched on, 60 pictures are made, timed and thrown away. The tracker gets them only if
 
-**The measurement makes itself.** While the smooth shot is switched on, three programme pictures a minute are made small and thrown away. The line the smooth shot writes to OBS's log every minute ends with what that took, and what its other work took for each picture, both on OBS's video thread:
+- one takes under 0.5 ms on average, and 95 of 100 under 1.5 ms,
+- OBS needs less than 75 % of the time it has for a picture, and
+- OBS does not show pictures late (from 2 %, as in the dock).
 
-`0.24 ms of work a picture (most 0.73), making one small for the tracker 0.05 ms (most 0.07, 3 tried)`
+This is checked with every picture. As soon as one of them fails, it stops at once, for five minutes, and is then tried again. The places then come from the X70's own feed. Every change is one line in OBS's log, with the numbers and the reason, and the line every minute ends like this:
 
-(These are from a test with small pictures, so the second number says nothing about the church.) At 60 pictures a second OBS has 16.7 ms for each. My advice: switch `program_places` on if making one small takes under 2 ms, and under 5 ms at most, over a whole service.
+`the program's pictures for the tracker: on, 3149 handed on, 0.003 ms each (most 0.05 of 3209); 0.26 ms of work a picture (most 0.76); OBS needs 5.1 ms of 16.7 for one`
 
-**Not proven yet:** none of it has run on the church PC. The filter's part runs in a real OBS core (`tests/test-x70-smooth-shot.cpp`), the carrying itself only on recordings. In the tests both feeds come from the same recording of the stream (640 by 360), and the difference between a USB camera picture and a capture card's is only imitated.
+(From a test with small pictures; the numbers say nothing about the church.) The filter's setting `program_places`, which is not shown, forbids it when it is false.
+
+**When it changes between the two feeds.** With a change every 3 s on the 11 unseen clips, 143 changes: in the quarter of a second after one, the place moves 15 % more from picture to picture than it does otherwise (rms 0.148 against 0.129 % of the width). The large steps are as large as ever: 99.9 % of them under 1.1 %, without changes 1.4 %. One change had a step of 3.1 %, the largest without any is 3.0 %.
+
+**What this rests on.**
+
+- Proven in tests that run on every push: the part against the whole, somebody who walks out of the part, the gate with made-up costs.
+- Proven in a real OBS core (`tests/test-x70-smooth-shot.cpp`, not among the tests of every push): five ways of timing, 658 to 876 pictures handed on in 22 s, none of the other camera, the presenter where they belong in every one. Forbidden by the setting: none.
+- Shown on recordings only: how good the places are. Both feeds come from the same recording of the stream (640 by 360), so the difference between a USB camera picture and a capture card's is only imitated.
+- **Not proven:** anything at the church. The costs there are estimates. On 27 Dec OBS showed 9 % of its pictures late there while the camera followed, and 1.3 % at rest. If it is still like that, both the gate and the carrying itself stay off for most of a service, because both stop from 2 %.
 
 ## Sources
 

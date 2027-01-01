@@ -113,7 +113,7 @@ void follower_thread::see(const std::shared_ptr<texture_object> &tex, double t, 
 	const bool take = is_following && pose_ok && tex && t > seen_t;
 	if (take) {
 		seen_t = t;
-		seen.push_back({tex, {}, 0, 0, t, 0.0, width});
+		seen.push_back({tex, {}, {}, t, 0.0, width});
 		if (seen.size() > SEEN_MAX)
 			seen.pop_front();
 	}
@@ -122,20 +122,31 @@ void follower_thread::see(const std::shared_ptr<texture_object> &tex, double t, 
 		pthread_cond_signal(&seen_cond);
 }
 
-void follower_thread::see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since, int width)
+void follower_thread::see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+				    int width)
 {
 	if (pthread_mutex_trylock(&mutex) != 0)
 		return;
 	const bool take = is_following && pose_ok && t > seen_prog_t;
 	if (take) {
 		seen_prog_t = t;
-		seen.push_back({nullptr, std::move(grey), w, h, t, since, width});
+		seen.push_back({nullptr, std::move(grey), at, t, since, width});
 		if (seen.size() > SEEN_MAX)
 			seen.pop_front();
 	}
 	pthread_mutex_unlock(&mutex);
 	if (take)
 		pthread_cond_signal(&seen_cond);
+}
+
+bool follower_thread::programme_part(double t, int width, x70::small_part &at)
+{
+	if (at.full_w <= 0 || pthread_mutex_trylock(&mutex) != 0)
+		return false;
+	const bool on = is_following && pose_ok && t > seen_prog_t;
+	const body_carry::area_s a = where;
+	pthread_mutex_unlock(&mutex);
+	return on && body_carry::part_for(a, t, at.full_w, at.full_h, (float)width / (float)at.full_w, at);
 }
 
 void follower_thread::anchor(const std::shared_ptr<texture_object> &tex, double t, float x0, float y0, float x1,
@@ -151,6 +162,7 @@ void follower_thread::anchor(const std::shared_ptr<texture_object> &tex, double 
 	anchor_new = true;
 	stop_req = false;
 	run++;
+	where = {};
 	pthread_cond_signal(&cond);
 	pthread_mutex_unlock(&mutex);
 }
@@ -163,6 +175,7 @@ void follower_thread::stop_following()
 	is_following = false;
 	results.clear();
 	run++;
+	where = {};
 	pthread_cond_signal(&cond);
 	pthread_mutex_unlock(&mutex);
 }
@@ -210,8 +223,9 @@ void follower_thread::carry_loop()
 		pthread_mutex_unlock(&mutex);
 
 		result_s r = {s.t, 0, 0, 0, 0, 0.0f, 0, true};
+		body_carry::area_s area;
 		bool ok = false;
-		int factor = 1;
+		int w = 0, h = 0, factor = 1;
 		if (!s.tex) {
 			pthread_mutex_lock(&carry_mutex);
 			carry_for(at_run);
@@ -219,21 +233,23 @@ void follower_thread::carry_loop()
 				carry_prog.clear();
 				prog_since = s.since;
 			}
-			ok = carry_prog.picture(s.t, std::move(s.grey), s.w, s.h, (float)s.width / (float)s.w) &&
-			     carried_place(carry_prog, r);
+			ok = carry_prog.picture(s.t, std::move(s.grey), s.at, (float)s.width / (float)s.at.full_w) &&
+			     carried_place(carry_prog, r) && carry_prog.area(area);
 			pthread_mutex_unlock(&carry_mutex);
-		} else if (s.tex->get_grey(s.grey, s.w, s.h, factor, CARRY_WIDTH)) {
+		} else if (s.tex->get_grey(s.grey, w, h, factor, CARRY_WIDTH)) {
 			pthread_mutex_lock(&carry_mutex);
 			carry_for(at_run);
-			ok = carry.picture(s.t, std::move(s.grey), s.w, s.h, (float)s.width / (float)s.w) &&
-			     carried_place(carry, r);
+			ok = carry.picture(s.t, std::move(s.grey), w, h, (float)s.width / (float)w) &&
+			     carried_place(carry, r) && carry.area(area);
 			pthread_mutex_unlock(&carry_mutex);
 		}
 		s.tex.reset(); // (not under the lock: OBS's video thread may be waiting for it)
 
 		pthread_mutex_lock(&mutex);
-		if (ok)
+		if (ok) {
 			hand_over(r, at_run);
+			was_at(area, at_run);
+		}
 	}
 	pthread_mutex_unlock(&mutex);
 }
@@ -262,7 +278,8 @@ bool follower_thread::carried_place(const body_carry &c, result_s &r) const
 	return true;
 }
 
-bool follower_thread::carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest)
+bool follower_thread::carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest,
+				 body_carry::area_s &area)
 {
 	pthread_mutex_lock(&carry_mutex);
 	carry_for(at_run);
@@ -271,14 +288,23 @@ bool follower_thread::carry_from(const result_s &r, const float kp[PT_KP][3], in
 	carry_score = r.score;
 	// (both, so that the one goes on when the other ends; the programme's place is the newer one)
 	const float x = 0.5f * (r.x0 + r.x1);
-	bool ok = carry.pose(r.t, kp, x, r.y0) && carried_place(carry, newest);
+	// (whether it is the same person's has to be found out once: the own feed's pictures are whole)
+	const bool known = carry.pose(r.t, kp, x, r.y0);
+	bool ok = known && carried_place(carry, newest) && carry.area(area);
 	result_s n = newest;
-	if (carry_prog.pose(r.t, kp, x, r.y0) && carried_place(carry_prog, n) && (!ok || n.t > newest.t)) {
+	if (carry_prog.pose(r.t, kp, x, r.y0, known) && carried_place(carry_prog, n) && (!ok || n.t > newest.t)) {
 		newest = n;
+		carry_prog.area(area);
 		ok = true;
 	}
 	pthread_mutex_unlock(&carry_mutex);
 	return ok;
+}
+
+void follower_thread::was_at(const body_carry::area_s &a, int at_run)
+{
+	if (at_run == run && a.t >= where.t)
+		where = a;
 }
 
 void follower_thread::hand_over(const result_s &r, int at_run)
@@ -392,6 +418,7 @@ void follower_thread::loop()
 			pthread_mutex_unlock(&mutex);
 			result_s r = {t, 0, 0, 0, 0, 0.0f, 0, false}, newest = r;
 			float kp[PT_KP][3] = {};
+			body_carry::area_s area;
 			bool ok = false, placed = false, on = false;
 			const uint64_t t0 = os_gettime_ns();
 			if (tex && tex->get_dlib_rgb_image(img) && img.size() > 0) {
@@ -417,7 +444,7 @@ void follower_thread::loop()
 				}
 			}
 			if (placed) {
-				on = carry_from(r, kp, at_run, newest);
+				on = carry_from(r, kp, at_run, newest, area);
 			} else {
 				pthread_mutex_lock(&carry_mutex);
 				carry.stop();
@@ -438,6 +465,7 @@ void follower_thread::loop()
 				if (on) {
 					newest.ms = r.ms;
 					hand_over(newest, at_run);
+					was_at(area, at_run);
 				} else {
 					results.push_back(r);
 					if (results.size() > 64)

@@ -45,10 +45,13 @@ public:
 	// The newest picture, whether the follower is free or not (the same one again does nothing): the body's place is
 	// carried to it. Returns at once. width: the full picture's.
 	void see(const std::shared_ptr<texture_object> &tex, double t, int width);
-	// A programme picture that shows the camera's own shot, grey, w x h. t: when the camera's own feed shows this moment
-	// (most likely it has not yet); since: names the shot, another number after each cut; width: the full width of the
-	// own feed's picture, in whose pixels the places are. Returns at once.
-	void see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since, int width);
+	// A programme picture that shows the camera's own shot, grey: the part 'at' of it. t: when the camera's own feed shows
+	// this moment (most likely it has not yet); since: names the shot, another number after each cut; width: the full
+	// width of the own feed's picture, in whose pixels the places are. Returns at once.
+	void see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since, int width);
+	// Which part of one is wanted, at.full_w x at.full_h small pixels being the whole: around where the body was last. False:
+	// none (nobody followed, or not known where). Returns at once.
+	bool programme_part(double t, int width, x70::small_part &at);
 	// Start (again) on this box in this picture. Done before the next picture is followed.
 	void anchor(const std::shared_ptr<texture_object> &tex, double t, float x0, float y0, float x1, float y1);
 	void stop_following();
@@ -63,10 +66,12 @@ private:
 	void carry_loop();
 	// The follower's result with the pose kp of the same picture (pixels of the full picture): from now on that place is
 	// carried to the newer pictures; 'newest' is where it is in the newest one. False when it cannot be.
-	bool carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest);
+	bool carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest,
+			body_carry::area_s &area);
 	bool carried_place(const body_carry &c, result_s &r) const; // (with 'carry_mutex' held)
 	void carry_for(int at_run);                                 // (the same)
 	void hand_over(const result_s &r, int at_run);              // (with 'mutex' held)
+	void was_at(const body_carry::area_s &a, int at_run);       // (the same)
 
 	pthread_t thread, carry_thread;
 	pthread_mutex_t mutex;
@@ -91,16 +96,17 @@ private:
 	{
 		std::shared_ptr<texture_object> tex; // one of the camera's own, or
 		std::vector<uint8_t> grey;           // one of the programme
-		int w, h;
+		x70::small_part at;
 		double t, since;
 		int width;
 	};
 	std::deque<seen_s> seen; // pictures the carrying has not done yet
 	double seen_t = 0.0, seen_prog_t = 0.0;
 	pthread_cond_t seen_cond;
-	int run = 0;           // counts the starts and stops: a place carried from before one is not handed over
-	int handed_run = -1;   // (the newest place handed over,
-	double handed_t = 0.0; // and in which run)
+	int run = 0;              // counts the starts and stops: a place carried from before one is not handed over
+	int handed_run = -1;      // (the newest place handed over,
+	double handed_t = 0.0;    // and in which run)
+	body_carry::area_s where; // the newest place, and how fast it goes: there the next programme picture is wanted
 
 	// The carrying, under a lock of its own, which is never held together with 'mutex'.
 	pthread_mutex_t carry_mutex;

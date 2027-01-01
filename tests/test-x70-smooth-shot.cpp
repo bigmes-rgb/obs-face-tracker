@@ -14,7 +14,8 @@
 //   X70_TEST_SOUND_JITTER_MS=4    unevenly
 // The filter must change nothing about time in any of them: not the picture's, not the sound's.
 // Once with X70_TEST_MINUTE=1: for a minute, until the filter writes its line to the log.
-// And once with X70_TEST_PROGRAM_PLACES=1: the program's pictures are handed to the tracker too (a hidden setting).
+// The program's pictures are handed to the tracker too, if this computer can take it. Once with X70_TEST_PROGRAM_PLACES=0:
+// it is forbidden (a hidden setting).
 #include <obs-module.h>
 #include <obs-nix-platform.h>
 #include <util/platform.h>
@@ -219,16 +220,40 @@ static struct obs_source_frame *own_video(void *data, struct obs_source_frame *f
 	x70shot::own_frame(data, f);
 	return f;
 }
-static std::atomic<int> handed{0}, handed_wrong{0};
+// The program's pictures, the part around the presenter: first which part, then that part.
+static std::atomic<int> handed{0}, handed_wrong{0}, handed_other{0}, part_wrong{0};
+static std::atomic<double> first_handed{-1.0};
 static bool newer(void *, x70shot::picture_s *p)
 {
-	if (p) {
-		handed++;
-		// (small, whole, and of a moment the own feed will show only in a few hundredths of a second)
-		const double ahead = p->t - (double)obs_get_video_frame_time() * 1e-9;
-		if (p->grey.size() != (size_t)p->w * (size_t)p->h || p->w < 100 || ahead < 0.02 || ahead > 0.1)
-			handed_wrong++;
+	const double at = (0.5 + off_at(p->t - 0.10 - t0)) * W / 4; // the bar's middle at that moment, small pixels
+	if (p->grey.empty()) {
+		part_wrong += p->at.full_w != W / 4 || p->at.full_h != H / 4;
+		p->at.x0 = (int)at - 20;
+		p->at.y0 = 36;
+		p->at.w = 40;
+		p->at.h = 18;
+		return true;
 	}
+	handed++;
+	if (first_handed < 0.0)
+		first_handed = now_s();
+	// (of a moment the own feed will show only in a few hundredths of a second)
+	const double ahead = p->t - (double)obs_get_video_frame_time() * 1e-9;
+	if (p->grey.size() != 40 * 18 || ahead < 0.02 || ahead > 0.1) {
+		handed_wrong++;
+		return true;
+	}
+	// the bar has to be in it, where it is at that moment; the other camera shows none
+	double sum = 0.0, m = 0.0;
+	for (int x = 0; x < 40; x++) {
+		const double v = std::max(0, p->grey[(size_t)(8 * 40 + x)] - 90);
+		sum += v;
+		m += v * (p->at.x0 + x + 0.5);
+	}
+	if (sum < 600.0)
+		handed_other++;
+	else if (std::fabs(m / sum - at) > 1.0)
+		handed_wrong++;
 	return true;
 }
 static std::atomic<int> asked{0};
@@ -387,7 +412,8 @@ static void in_sync(double a, double b, double &apart, int &n)
 
 // the filter's line in the log, once a minute: what its work takes, and what handing a picture on would
 static float took[4] = {};
-static int tried = 0, minutes = 0;
+static int made = 0, given = 0, minutes = 0;
+static float obs_needs = 0.0f;
 
 int main()
 {
@@ -404,12 +430,14 @@ int main()
 			vsnprintf(b, sizeof b, f, a);
 			if (strstr(b, "smooth shot") || strstr(b, "rror"))
 				printf("   log: %s\n", b);
-			const char *w = strstr(b, "ms of work a picture");
-			if (w && (w = strstr(b, "ms each); ")) &&
+			const char *w = strstr(b, " handed on, ");
+			while (w && w > b && w[-1] >= '0' && w[-1] <= '9')
+				w--;
+			if (w &&
 			    sscanf(w,
-				   "ms each); %f ms of work a picture (most %f), making one small for the tracker %f ms "
-				   "(most %f, %d tried)",
-				   took, took + 1, took + 2, took + 3, &tried) == 5)
+				   "%d handed on, %f ms each (most %f of %d); %f ms of work a picture (most %f); OBS "
+				   "needs %f ms",
+				   &given, took + 2, took + 3, &made, took, took + 1, &obs_needs) == 7)
 				minutes++;
 		},
 		nullptr);
@@ -503,13 +531,14 @@ int main()
 	check(!x70shot::in_use(), "the tracker is told that nobody needs fresher places", x70shot::in_use(), "0");
 
 	printf("== switched on, while it runs\n");
-	const bool places = getenv("X70_TEST_PROGRAM_PLACES") != nullptr;
+	const bool forbidden = env_ms("X70_TEST_PROGRAM_PLACES", 1) == 0,
+		   places = !forbidden && !getenv("X70_TEST_CONTROL");
 	obs_data_t *fs = obs_data_create();
 	obs_data_set_double(fs, "room", 8.0);
 	if (getenv("X70_TEST_CONTROL")) // the same with the filter doing nothing: what OBS does by itself
 		obs_data_set_bool(fs, "crop", false);
-	if (places)
-		obs_data_set_bool(fs, "program_places", true);
+	if (forbidden)
+		obs_data_set_bool(fs, "program_places", false);
 	obs_source_t *shot = obs_source_create("x70_smooth_shot", "smooth shot", fs, nullptr);
 	obs_data_release(fs);
 	shown_part = 1.0 / 1.16;
@@ -521,9 +550,10 @@ int main()
 	if (minute) {
 		check(minutes == 1 && took[0] > 0.0f && took[1] >= took[0], "the log's line: its work a picture (ms)",
 		      took[0], "> 0, once");
-		check(places ? tried == 0 : tried >= 3 && took[2] > 0.0f && took[3] >= took[2],
-		      "...making one small for the tracker, tried three times a minute (ms)", took[2],
-		      places ? "not tried" : "> 0");
+		check(places ? given > 1000 && made >= given + 60 && took[2] > 0.0f && took[3] >= took[2] : made == 0,
+		      "...making one small for the tracker, and handing it on (ms)", took[2],
+		      places ? "> 0, 60 more than were handed on" : "none");
+		check(obs_needs > 0.0f, "...what OBS needs for a picture (ms)", obs_needs, "> 0");
 	}
 	const x70shot::state_s st = x70shot::state();
 	{
@@ -606,7 +636,9 @@ int main()
 	      x70shot::in_use(), "1");
 	check(places ? handed > 100 : handed == 0, "program pictures handed to the tracker", handed,
 	      places ? "> 100" : "0");
-	check(handed_wrong == 0, "...wrong ones", handed_wrong, "0");
+	check(handed_other == 0, "...the other camera's", handed_other, "0");
+	check(handed_wrong == 0 && part_wrong == 0,
+	      "...wrong ones (the moment, the part, or the bar not where it belongs)", handed_wrong + part_wrong, "0");
 
 	printf("== an older version had held the sound back two seconds\n");
 	{

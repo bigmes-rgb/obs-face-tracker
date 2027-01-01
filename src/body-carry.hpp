@@ -7,15 +7,19 @@
 // piece in every newer picture, near where it just was. That takes well under a millisecond, so it is done for every
 // picture, and the place is as new as the picture. The pose stays the judge: every new one gives a fresh piece, so nothing
 // drifts.
+// Of a picture only the part around the body need be there (small_part). Whatever would have to look at a pixel that is not
+// there ends without a place: a place found in a part is the one that would have been found in the whole picture.
 // No dependency on ncnn or OBS, so it can be tested on its own (tests/test-body-carry.cpp).
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <vector>
 #include "pt-det.hpp"
+#include "grey-shrink.hpp"
 
 class body_carry {
 public:
@@ -37,6 +41,7 @@ public:
 	void start()
 	{
 		rows.clear();
+		std::fill(room, room + 4, 0.0f);
 		on = false;
 	}
 	// The pictures from now on are another feed's, or another shot's: the ones before are forgotten too.
@@ -52,11 +57,17 @@ public:
 	// A new picture, grey, w x h small pixels of k full pixels each. True when the body was found in it: place().
 	bool picture(double t, std::vector<uint8_t> &&grey, int w, int h, float k)
 	{
+		return picture(t, std::move(grey), x70::small_part::whole(w, h), k);
+	}
+	// The same with a part of it only.
+	bool picture(double t, std::vector<uint8_t> &&grey, const x70::small_part &at, float k)
+	{
+		const int w = at.full_w, h = at.full_h;
 		if (!pics.empty() && (t <= pics.back().t || w != pics.back().w || h != pics.back().h)) {
 			pics.clear();
 			start();
 		}
-		pics.push_back({t, w, h, k, std::move(grey), 0.0f, 0.0f, 0.0f, false});
+		pics.push_back({t, w, h, k, std::move(grey), at, 0.0f, 0.0f, 0.0f, false});
 		if (pics.size() > KEEP)
 			pics.pop_front();
 		if (!carrying())
@@ -79,7 +90,8 @@ public:
 
 	// The pose kp made for the picture of time t (full pixels), and the place x, y the follower gives for it.
 	// False when the body cannot be carried from there: what the follower says is then all there is.
-	bool pose(double t, const float kp[PT_KP][3], float x, float y)
+	// known: that this pose is the same person's was just found in the other feed's pictures.
+	bool pose(double t, const float kp[PT_KP][3], float x, float y, bool known = false)
 	{
 		// (the pictures may be another feed's: then the nearest in time is taken, and what the body moved in the few
 		// milliseconds between is put right below)
@@ -95,7 +107,7 @@ public:
 		const float cx = pics[i].x, cy = pics[i].y;
 		// Somebody who walks past in front gets the pose for a moment: what is there now has to look like the body
 		// did. (Else the place went along with them.) After a while it may look different: turned round, other light.
-		if (!rows.empty() && t - piece_t < SAME_S) {
+		if (!known && !rows.empty() && t - piece_t < SAME_S) {
 			const float ex = (x - off_x) / pics[i].k, ey = (y - off_y) / pics[i].k;
 			const bool agree = carried && std::fabs(cx - ex) <= (float)REACH;
 			if (!agree &&
@@ -174,16 +186,78 @@ public:
 		return true;
 	}
 
+	// Where the head and chest are in the newest picture, and how fast they go (full pixels, a second). Room for them as they
+	// are seen from the front, however narrow the piece is now: they may turn round before the next pose.
+	struct area_s
+	{
+		double t = -1e9;
+		float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f, vx = 0.0f, vy = 0.0f;
+	};
+	bool area(area_s &a) const
+	{
+		if (!carrying() || pics.empty() || !pics.back().found)
+			return false;
+		const pic_s &p = pics.back();
+		a.t = p.t;
+		a.x0 = (p.x + mid_x - room[0]) * p.k;
+		a.x1 = (p.x + mid_x + room[2]) * p.k;
+		a.y0 = (p.y + mid_y - room[1] + std::min(0.0f, p.nod)) * p.k;
+		a.y1 = (p.y + mid_y + room[3] + std::max(0.0f, p.nod)) * p.k;
+		a.vx = a.vy = 0.0f;
+		for (size_t n = pics.size() - 1; n-- > 0 && pics[n].found && p.t - pics[n].t < 0.1;) {
+			const double dt = p.t - pics[n].t;
+			if (dt < 0.03 && n > 0)
+				continue; // (over so short a time it is mostly noise)
+			a.vx = (float)((p.x - pics[n].x) * p.k / dt);
+			a.vy = (float)((p.y - pics[n].y) * p.k / dt);
+			break;
+		}
+		return true;
+	}
+
+	// The part of a picture at time t worth making, when the body was in 'a': with room for what is searched, and for
+	// what they and the camera may do in the meantime. False: that is too long ago.
+	static constexpr double RECENT = 0.3;                  // s
+	static constexpr float ROOM_X = 17.0f, ROOM_Y = 12.0f; // small pixels either side ...
+	static constexpr float FASTER = 130.0f;                // ... and so many more a second
+	static bool part_for(const area_s &a, double t, int full_w, int full_h, float k, x70::small_part &out)
+	{
+		const double dt = t - a.t;
+		for (const float v : {a.x0, a.y0, a.x1, a.y1, a.vx, a.vy})
+			if (!(std::fabs(v) < 1e5f)) // (nor a number that is none)
+				return false;
+		if (!(dt < RECENT) || !(dt > -RECENT) || !(k > 0.0f))
+			return false;
+		const float d = (float)dt, more = FASTER * std::fabs(d), q = 1.0f / k;
+		out.full_w = full_w;
+		out.full_h = full_h;
+		out.x0 = std::max(0, (int)std::floor((a.x0 + d * a.vx) * q - ROOM_X - more));
+		out.y0 = std::max(0, (int)std::floor((a.y0 + d * a.vy) * q - ROOM_Y - 0.5f * more));
+		out.w = std::min(full_w, (int)std::ceil((a.x1 + d * a.vx) * q + ROOM_X + more)) - out.x0;
+		out.h = std::min(full_h, (int)std::ceil((a.y1 + d * a.vy) * q + ROOM_Y + 0.5f * more)) - out.y0;
+		return out.w >= 16 && out.h >= 16;
+	}
+
 private:
 	struct pic_s
 	{
 		double t;
-		int w, h;
+		int w, h; // the whole picture
 		float k;
-		std::vector<uint8_t> v;
+		std::vector<uint8_t> v; // the part of it that is there
+		x70::small_part at;
 		float x, y; // where the piece's corner is in it (small pixels)
 		float nod;  // how much lower the head is on the chest than in the piece
 		bool found;
+		// n pixels from x, y on: are they there?
+		bool there(int xx, int yy, int n) const
+		{
+			return yy >= at.y0 && yy < at.y0 + at.h && xx >= at.x0 && xx + n <= at.x0 + at.w;
+		}
+		const uint8_t *px(int xx, int yy) const
+		{
+			return v.data() + (ptrdiff_t)(yy - at.y0) * at.w + (xx - at.x0);
+		}
 	};
 	struct row_s
 	{
@@ -195,9 +269,12 @@ private:
 	std::vector<row_s> rows;    // empty: nobody known
 	bool on = false;            // it is being carried
 	size_t n_head = 0;          // the first rows are the head's alone
-	int px = 0, py = 0, pw = 0, ph = 0;
+	int px = 0, py = 0;
+	float mid_x = 0.0f, mid_y = 0.0f; // the shoulders' middle from the piece's corner
+	float room[4] = {};               // left, up, right and down from there: what the next piece may take in
 	double piece_t = 0.0;
 	float off_x = 0.0f, off_y = 0.0f; // the body's place from the piece's corner (full pixels)
+	mutable bool missing = false;     // something looked at a pixel that is not there
 
 	// Cuts the piece: the head, and the upper half of the torso, a little narrower than the shoulders (no background). Not
 	// the lower half: a pulpit in front of it stands still, and held the piece back (0.03 s behind a walking body).
@@ -251,6 +328,8 @@ private:
 				  i1 = std::min(p.w, (int)std::lround(b > -1e8f ? b : 0.0f));
 			if (i1 - i0 < 2)
 				continue;
+			if (!p.there(i0, y, i1 - i0))
+				return false;
 			r.push_back({i0, y, i1 - i0, 0});
 			x0 = std::min(x0, i0);
 			x1 = std::max(x1, i1);
@@ -259,11 +338,17 @@ private:
 			return false;
 		px = x0;
 		py = r.front().y;
-		pw = x1 - x0;
-		ph = r.back().y + 1 - py;
+		const float torso = std::max(hy - sy, 1.3f * std::fabs(kp[5][0] - kp[6][0]) * q);
+		const float need[4] = {std::max(sx - (float)x0, 0.34f * torso), std::max(sy - (float)py, 0.7f * torso),
+				       std::max((float)x1 - sx, 0.34f * torso),
+				       std::max((float)(r.back().y + 1) - sy, CHEST * torso)};
+		for (int i = 0; i < 4; i++) // (one pose says more, one less: the most counts for a while)
+			room[i] = std::max(need[i], 0.95f * room[i]);
+		mid_x = sx - (float)px;
+		mid_y = sy - (float)py;
 		for (row_s &s : r) {
 			s.at = piece.size();
-			const uint8_t *from = &p.v[(size_t)s.y * p.w + s.x];
+			const uint8_t *from = p.px(s.x, s.y);
 			piece.insert(piece.end(), from, from + s.n);
 			s.x -= px;
 			s.y -= py;
@@ -303,7 +388,11 @@ private:
 			const int a = std::max(0, -(x + r.x)), b = std::min(r.n, p.w - (x + r.x));
 			if (b <= a)
 				continue;
-			const uint8_t *u = piece.data() + r.at, *v = p.v.data() + (size_t)yy * p.w + (x + r.x);
+			if (!p.there(x + r.x + a, yy, b - a)) {
+				missing = true;
+				return 1e9f;
+			}
+			const uint8_t *u = piece.data() + r.at, *v = p.px(x + r.x, yy);
 			unsigned s = 0;
 			for (int i = a; i < b; i++) {
 				const int d = (int)u[i] - (int)v[i];
@@ -326,10 +415,18 @@ private:
 			if (py < 1 || py >= p.h - 1)
 				continue;
 			const int a = std::max(0, 1 - (x + r.x)), b = std::min(r.n, p.w - 1 - (x + r.x));
-			const uint8_t *u = piece.data() + r.at, *v = p.v.data() + (size_t)py * p.w + (x + r.x);
+			if (b <= a)
+				continue;
+			if (!p.there(x + r.x + a - 1, py - 1, b - a + 2) ||
+			    !p.there(x + r.x + a - 1, py + 1, b - a + 2)) {
+				missing = true;
+				break;
+			}
+			const uint8_t *u = piece.data() + r.at, *v = p.px(x + r.x, py);
+			const int w = p.at.w;
 			int sxx = 0, sxy = 0, syy = 0, sxe = 0, sye = 0;
 			for (int i = a; i < b; i++) {
-				const int gx = (int)v[i + 1] - (int)v[i - 1], gy = (int)v[i + p.w] - (int)v[i - p.w];
+				const int gx = (int)v[i + 1] - (int)v[i - 1], gy = (int)v[i + w] - (int)v[i - w];
 				const int e = (int)u[i] - (int)v[i];
 				sxx += gx * gx;
 				sxy += gx * gy;
@@ -375,7 +472,7 @@ private:
 	// Around ex, ey; the head 'nod' lower on the chest than in the piece, about.
 	bool find(pic_s &p, float ex, float ey, float nod, float limit = UNLIKE) const
 	{
-		p.found = false;
+		p.found = missing = false;
 		const int cx = (int)std::lround(ex), cy = (int)std::lround(ey);
 		int bx = cx, by = cy;
 		float best = unlike(p, bx, by, rows.size());
@@ -438,7 +535,8 @@ private:
 				p.nod = std::max(-NOD, std::min(NOD, (float)ay + dy - p.y));
 			}
 		}
-		p.found = true;
-		return true;
+		// (somewhere it would have had to look further than the picture goes: who knows what is there)
+		p.found = !missing;
+		return p.found;
 	}
 };

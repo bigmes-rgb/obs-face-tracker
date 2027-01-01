@@ -13,8 +13,8 @@ run the plugin. The movement recordings the searches ran on are not in the repos
   as it really moved that day. `python3 real.py service.csv liveset=1` prints the measures; with `path=crop.csv` it also
   writes the crop's path for a before/after clip: for every outgoing frame (60 a second, the stretches the person was
   followed) the moment it shows on the log's clock, and the crop's offset from the middle of the camera's picture in
-  degrees and as a share of the outgoing width. `set=with-them` and `set=waits` pick the two candidates in
-  `candidates.json`.
+  degrees and as a share of the outgoing width. `set=<name>` picks a candidate of `candidates.json` (`as-set`: the
+  live preset as it is; the others are earlier settings and variants, each written as changes to the preset).
 - `testlab`: `tests/test-x70-shot.cpp` with the planner's settings taken from the environment, so that the made-up
   checks can be conditions of a search (`checks.py`).
 

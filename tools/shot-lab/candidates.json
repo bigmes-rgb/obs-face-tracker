@@ -1,6 +1,26 @@
 {
- "with-them": {},
+ "as-set": {},
+ "with-them": {
+  "margin_plan": 0.7,
+  "hard_price": 0.305,
+  "cam_follows": 0,
+  "walk": 0,
+  "walk_after": 0,
+  "close_s": 0,
+  "land_s": 0,
+  "not_behind": 0,
+  "go_speed": 0.12
+ },
  "waits": {
+  "margin_plan": 0.7,
+  "hard_price": 0.58,
+  "cam_follows": 0,
+  "walk": 0,
+  "walk_after": 0,
+  "close_s": 0,
+  "land_s": 0,
+  "not_behind": 0,
+  "go_speed": 0.12,
   "slack": 0.053,
   "centre": 0.61,
   "still_price": 0.585,
@@ -10,7 +30,6 @@
   "creep": 0.0033,
   "push": 0.11,
   "push_l1": 0.0003,
-  "hard_price": 0.58,
   "jerk": 5e-05,
   "jerk_l1": 0.00036,
   "smooth": 0.086,
@@ -23,25 +42,42 @@
   "with_share": 1,
   "speed_noise": 0
  },
- "rides": {
-  "walk": 1,
-  "cam_follows": 1
- },
  "lands": {
-  "walk": 1,
+  "margin_plan": 0.7,
+  "hard_price": 0.305,
   "cam_follows": 1,
+  "walk": 1,
+  "walk_after": 0,
   "close_s": 2,
   "land_s": 0.5,
-  "land_fade": 0.5
+  "not_behind": 0,
+  "go_speed": 0.12,
+  "land_fade": 0.5,
+  "land_after": 0
  },
  "lands-fully": {
-  "walk": 1,
+  "margin_plan": 0.7,
+  "hard_price": 0.305,
   "cam_follows": 1,
+  "walk": 1,
+  "walk_after": 0,
   "close_s": 2,
   "land_s": 0.5,
-  "land_fade": 2
+  "not_behind": 0,
+  "go_speed": 0.12,
+  "land_fade": 2,
+  "land_after": 0
  },
  "looks-ahead": {
+  "margin_plan": 0.7,
+  "hard_price": 0.305,
+  "cam_follows": 0,
+  "walk": 0,
+  "walk_after": 0,
+  "close_s": 0,
+  "land_s": 0,
+  "not_behind": 0,
+  "go_speed": 0.12,
   "cam_guess": 1
  }
 }

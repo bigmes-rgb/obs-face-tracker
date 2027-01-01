@@ -506,7 +506,32 @@ So two things move. The crop goes with him as soon as his place is known, softly
 
 **Which moment a picture shows.** At the church the switcher's program (a capture card) shows a moment 50 to 71 ms before the picture of the X70's own feed that arrives with it, because the own feed is slower to come in. So the place measured on the own feed is older than the picture it is for; the comparison measures by how much, the planner bridges it with his speed, and the lens's direction at that moment is covered by the head's reports.
 
-@@RESULTS@@
+**What it does to the picture.** Three ways of measuring, the camera alone against the same with the crop:
+
+| | the camera alone | with the crop |
+| --- | --- | --- |
+| **The real picture** (recording of 31 December, three stretches of 25 s with a lot of movement; the wall in the picture is measured and the crop's path added) | | |
+| the picture's speed follows his after | 0.79 s | 0.27 s |
+| off the middle, mean | 8.3 % | 6.3 % |
+| more than 12 % off | 22 % of the time | 13 % |
+| hard pushes in 75 s | 21 | 10 |
+| **The session log** of the same evening (a part not used for choosing the settings) | | |
+| off the middle, mean | 5.1 % | 3.4 % |
+| hard pushes a minute | 3.2 | 0.9 |
+| out-and-back moves a minute | 2.2 | **4.3** |
+| **In the loop** (the real law, a made-up head; 23 movements the settings were not chosen on) | | |
+| sets off after him | 0.68 s | 0.40 s |
+| off the middle: a lean, a step, a walk | 3.3, 5.0, 6.7 % | 1.5, 3.6, 5.8 % |
+| all of it nearer to him than the camera alone | | in 23 of 23 |
+| the walk alone nearer to him than the camera alone | | in 19 of 23 |
+
+What is not solved, and what it costs:
+
+- **A long walk is hardly better centred** (5.8 against 6.7 %). The motor starts when he is about 8 % off, and 8 % is all the room the crop has: in a walk the one is used up when the other begins.
+- **The picture goes out and back more often** (4.3 times a minute against 2.2), because it goes with him before it can know whether he stays there.
+- **A walk while the head's reports are missing** ends further off than with the camera alone (7.5 against 6.5 %): the crop is held then, on purpose.
+- In `tests/test-x70-v2.cpp smooth-shot` the limits for softness, lateness and centring are met together, but only just. They are limits for that one piece of movement; on others single ones are missed while the crop is still better than the camera alone.
+- None of this has run at the church yet.
 
 **From the two-second version.** The first start takes what it had added to the sound inputs' sync offsets out again, once, and only that: an offset set by hand stays. A tracking core of this kind that meets an older plugin (the dock's live update brings only the core) sees from the times it is asked for that the picture is still held back, and plans with the old settings.
 

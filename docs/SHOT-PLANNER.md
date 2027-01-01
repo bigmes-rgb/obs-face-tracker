@@ -4,6 +4,14 @@
 
 ## The live settings as set for Sunday (2 January)
 
+**Changed after this was written:** `margin_plan` 0.78 (here 0.93), `hard_price` 0.5 (0.6), `land_fade` 0.45 s (0.4).
+In the real picture of 31 December (the wall in the recording plus the crop's path, three stretches of 25 s) the
+settings below gave 16 hard pushes and an rms push of 11.2, where the camera alone had 21 and 16.2: the crop ran to
+the end of its room and then had to copy the motor's hard start. With the change it is 10 and 9.9, and the person is
+as well centred (6.3 % off against 6.2). On the judge: off 3.4 %, lag 0.48 / 0.48, hard 0.9 a minute, push 7.0,
+out-and-back 4.3. The plugin's loop test and this branch's checks pass with it. The tables below are of the settings
+before the change; `set=as-set` gives the changed ones.
+
 **The live settings now pass the plugin's loop test** (`tests/test-x70-v2.cpp`, "smooth-shot", on the plugin's
 branch: the real law, a simulated head, a lean, a step, a walk of half a picture, a walk with the head's reports
 missing, Release), **all eleven conditions, and all of this branch's own checks. They centre better than the

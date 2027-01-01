@@ -35,14 +35,16 @@ shot_settings shot_settings::live()
 	// From the loop with the real law and a simulated head (tests/test-x70-v2.cpp, "smooth-shot"), where the settings
 	// up to here left him further off in a long walk than the camera alone did: in a walk the picture is not slower
 	// than the motor, it closes what it is behind, goes on to him when he stops, and is never behind the camera.
-	s.margin_plan = 0.93f; // (the motor is taken to keep following him, so the margin is met less blindly)
-	s.hard_price = 0.6f;
+	// (margin_plan: at 0.93 the crop ran to the end of its room and then had to copy the motor's hard start: 16 hard
+	// pushes in 75 s of the recording of 31 December, 10 with this, and he is as well centred.)
+	s.margin_plan = 0.78f;
+	s.hard_price = 0.5f;
 	s.cam_follows = 1.0f;
 	s.walk = 1.0f;
 	s.walk_after = 0.15f;
 	s.close_s = 2.0f;
 	s.land_s = 0.5f;
-	s.land_fade = 0.4f;
+	s.land_fade = 0.45f;
 	s.not_behind = 25.0f;
 	s.go_speed = 0.09f;
 	return s;

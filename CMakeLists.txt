@@ -88,9 +88,13 @@ set(PLUGIN_SOURCES
 	src/presenter-tracker.cpp
 	src/x70-stage-estimator.cpp
 	src/x70-framing-law.cpp
+	src/x70-shot-desk.cpp
+	src/x70-shot-planner.cpp
 	src/x70-global-motion.cpp
 	src/x70-calibration.cpp
 	src/x70-status.cpp
+	src/x70-smooth-shot.cpp
+	src/x70-feed-match.cpp
 	src/x70-v2.cpp
 	src/x70-fast-line.cpp
 	src/x70-telemetry.cpp
@@ -235,6 +239,8 @@ add_library(x70-brain MODULE
 	src/presenter-tracker.cpp
 	src/x70-stage-estimator.cpp
 	src/x70-framing-law.cpp
+	src/x70-shot-desk.cpp
+	src/x70-shot-planner.cpp
 	src/x70-global-motion.cpp
 	src/x70-calibration.cpp
 	src/x70-status.cpp

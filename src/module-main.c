@@ -14,6 +14,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 void register_face_tracker_filter(bool hide_filter, bool hide_source);
 void register_face_tracker_ptz(bool hide_ptz);
 void register_face_tracker_monitor(bool hide_monitor);
+void register_x70_smooth_shot(void);
 
 const char *obs_module_name(void)
 {
@@ -54,6 +55,7 @@ bool obs_module_load(void)
 	register_face_tracker_filter(!show_filter, !show_source);
 	register_face_tracker_ptz(!show_ptz);
 	register_face_tracker_monitor(!show_monitor);
+	register_x70_smooth_shot();
 
 #ifdef WITH_DOCK
 	config_set_default_bool(cfg, CONFIG_SECTION_NAME, "LoadDock", true);

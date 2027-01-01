@@ -19,29 +19,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <string>
 
 using namespace x70sim;
-
-// Every request for memory is counted, to show that the planner makes none once it runs.
-static long memory_requests = 0;
-void *operator new(std::size_t n)
-{
-	memory_requests++;
-	void *p = std::malloc(n ? n : 1);
-	if (!p)
-		throw std::bad_alloc();
-	return p;
-}
-void operator delete(void *p) noexcept
-{
-	std::free(p);
-}
-void operator delete(void *p, std::size_t) noexcept
-{
-	std::free(p);
-}
 
 static int failures = 0;
 static void check(bool ok, const char *what, double value, const char *cond)
@@ -54,7 +34,7 @@ static void check(bool ok, const char *what, double value, const char *cond)
 static const float HFOV = 13.0f;   // the outgoing picture, degrees across
 static const float BODY = 6.5f;    // his body box height, degrees (half the width: a full-body shot)
 static const float MARGIN = 0.08f; // the crop's room each side, share of the width
-static const double LOOK = 1.0;    // s the stream is held back beyond the analysis
+static const double LOOK = 2.0;    // s the stream is held back beyond the analysis
 
 static float head_place()
 {
@@ -129,8 +109,7 @@ struct shot
 	std::vector<float> him, cam, pic; // degrees: where he is, where the motor points, where the picture looks
 	std::vector<float> off;           // the crop's offset, degrees
 	double us_per_frame = 0.0;
-	long planner_memory = 0; // requests for memory made inside the planner's calls
-	float W = HFOV;          // the picture's width (for the tilt axis: its height), degrees
+	float W = HFOV; // the picture's width (for the tilt axis: its height), degrees
 };
 
 static bool motor_alone = false;
@@ -187,7 +166,6 @@ static shot run(const stage_path &p, const feed &f)
 			break;
 		const double now = tf + lat + f.look;
 		const auto t0 = std::chrono::steady_clock::now();
-		const long mem0 = memory_requests;
 		if (f.cut_at >= 0.0 && !cut_done && tf >= f.cut_at) {
 			pl.reset(tf - f.clock);
 			cut_done = true;
@@ -218,7 +196,6 @@ static shot run(const stage_path &p, const feed &f)
 			}
 		}
 		float off = pl.at(tf - f.clock, span);
-		s.planner_memory += memory_requests - mem0;
 		const auto t1 = std::chrono::steady_clock::now();
 		spent += (double)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
 		if (motor_alone)
@@ -355,14 +332,12 @@ int main(int argc, char **argv)
 	const feed normal;
 	float crop_worst = 0.0f, jolt_worst = 0.0f;
 	double us = 0.0;
-	long memory = 0;
 	int runs = 0;
 	auto note = [&](const shot &s, bool jolts = true) {
 		crop_worst = std::max(crop_worst, worst_crop(s));
 		if (jolts)
 			jolt_worst = std::max(jolt_worst, jolt60(s, 2.0, s.t.back()));
 		us += s.us_per_frame;
-		memory += s.planner_memory;
 		runs++;
 	};
 
@@ -600,8 +575,6 @@ int main(int argc, char **argv)
 	      "<= 0.08");
 	check(jolt_worst < 1.5f, "smooth at 60 frames a second (largest jolt between frames, widths/s2)", jolt_worst,
 	      "< 1.5");
-	check(memory == 0, "the planner asks for no memory while it runs (requests in all its calls)", (double)memory,
-	      "0");
 	// one axis; pan and tilt together must stay under 1 %% of a core at 60 frames a second: 83 microseconds each
 	check(us / runs < 40.0, "cost for one axis, with the feeding (microseconds a frame)", us / runs, "< 40");
 

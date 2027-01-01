@@ -453,9 +453,16 @@ law_output framing_law::step(const law_input &in, float dt)
 		float want = with + pull;
 		if (std::fabs(want) < rough * set.hand_min * W * (hand_on ? 0.4f : 1.0f))
 			want = 0.0f;
-		// eased twice (critically damped): soft at the start, in the middle and at the end of every move
-		hand_a += (set.hand_rate * set.hand_rate * (want - hand_v) - 2.0f * set.hand_rate * hand_a) * dt;
-		hand_v += hand_a * dt;
+		// eased twice (critically damped): soft at the start, in the middle and at the end of every move. In steps
+		// of a thirtieth of a second at most: taken in one step, a tick longer than a tenth of a second (OBS held
+		// up) overshot, and one of half a second sent the camera off at full speed, the wrong way after a stop.
+		const int steps = std::max(1, std::min(64, (int)std::ceil(dt / 0.034f)));
+		const float h = std::min(dt, 2.0f) / (float)steps;
+		for (int i = 0; i < steps; i++) {
+			hand_a += (set.hand_rate * set.hand_rate * (want - hand_v) - 2.0f * set.hand_rate * hand_a) * h;
+			hand_v += hand_a * h;
+		}
+		hand_v = clampf(hand_v, -set.v_max * W, set.v_max * W);
 		if (want == 0.0f && std::fabs(hand_v) < 0.002f * W && std::fabs(hand_a) < 0.02f * W)
 			hand_v = hand_a = 0.0f;
 		if (hand_v != 0.0f && !hand_on)
@@ -659,6 +666,17 @@ law_output framing_law::step(const law_input &in, float dt)
 
 	o.pmode = planned || hand ? (o.vpan != 0.0f ? pan_mode::follow : pan_mode::rest) : pm;
 	o.tmode = tm;
+	// A place or speed that is not a number (it never should be) must not reach the head, where the limit on the
+	// speed turns it into full speed, and must not stay in the law's memory: stand, and start afresh.
+	if (!std::isfinite(o.vpan) || !std::isfinite(o.vtilt)) {
+		reset();
+		hand_ok = false;
+		hand_v = hand_a = 0.0f;
+		cmd_prev = 0.0f;
+		o.vpan = o.vtilt = o.v_rule = o.vff = o.trim = 0.0f;
+		o.pmode = pan_mode::rest;
+		o.tmode = tilt_mode::rest;
+	}
 	return o;
 }
 

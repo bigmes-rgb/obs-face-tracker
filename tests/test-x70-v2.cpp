@@ -420,9 +420,11 @@ struct one_person_rig
 				if (have)
 					pc.dx = -F * std::tan((phys - prev_phys) * RAD) + 0.3f * nd(rng);
 				if (have && tilt_k_true > 0.0f)
-					pc.dy = F * tilt_k_true * std::tan((head.cam_t - prev_tilt) * RAD) + 0.3f * nd(rng);
+					pc.dy = F * tilt_k_true * std::tan((head.cam_t - prev_tilt) * RAD) +
+						0.3f * nd(rng);
 				pc.px = 0.5f * W + F * std::tan((subj - phys) * RAD);
-				if (tilt_k_true > 0.0f) // (he stands on the stage: the camera tilting up moves him down)
+				if (tilt_k_true >
+				    0.0f) // (he stands on the stage: the camera tilting up moves him down)
 					pc.py = F * tilt_k_true * std::tan(head.cam_t * RAD);
 				pc.person = pc.px > 130.0f && pc.px < W - 130.0f;
 				pc.look = fn % 4 == 0;
@@ -458,8 +460,8 @@ struct one_person_rig
 				if (pt.follow_wanted(a, b, c, e))
 					pt.follow_started();
 			} else if (pc.person) {
-				pt.follow_update(pc.arrive, pc.px - 120.0f, 240.0f + pc.py, pc.px + 120.0f, 840.0f + pc.py,
-						 0.8f);
+				pt.follow_update(pc.arrive, pc.px - 120.0f, 240.0f + pc.py, pc.px + 120.0f,
+						 840.0f + pc.py, 0.8f);
 			}
 		}
 		if (t >= next_tick) {
@@ -560,7 +562,7 @@ static int picture_scale_test(const std::string &dir)
 		double t0, t1;
 		float v;
 	};
-	static const seg walks[] = {{6.0, 8.5, 1.2f},   {13.0, 15.5, -1.2f}, {20.0, 22.5, 1.2f},
+	static const seg walks[] = {{6.0, 8.5, 1.2f},    {13.0, 15.5, -1.2f}, {20.0, 22.5, 1.2f},
 				    {27.0, 29.5, -1.2f}, {56.0, 58.5, 1.2f},  {63.0, 65.5, -1.2f}};
 	static const seg tilts[] = {{36.0, 38.0, 0.5f}, {40.0, 42.0, -0.5f}, {44.0, 46.0, 0.5f}, {48.0, 50.0, -0.5f}};
 	double pan_at = -1.0, tilt_at = -1.0;
@@ -624,7 +626,8 @@ static int picture_scale_test(const std::string &dir)
 		one_person_rig o(dir + "-tilt-first", HF, 27.2f);
 		o.tilt_k_true = K;
 		static const seg walks2[] = {{13.0, 15.5, 1.2f}, {20.0, 22.5, -1.2f}, {27.0, 29.5, 1.2f}};
-		static const seg tilts2[] = {{3.0, 5.0, 0.5f}, {6.0, 8.0, -0.5f}, {34.0, 36.0, 0.5f}, {38.0, 40.0, -0.5f}};
+		static const seg tilts2[] = {
+			{3.0, 5.0, 0.5f}, {6.0, 8.0, -0.5f}, {34.0, 36.0, 0.5f}, {38.0, 40.0, -0.5f}};
 		float s3 = 0.0f, strongest = 0.0f;
 		double first_at = -1.0;
 		for (double t = 0.0; t < 46.0; t += 0.001) {
@@ -641,7 +644,8 @@ static int picture_scale_test(const std::string &dir)
 			const float k4 = o.v2.tilt_scale(sure4);
 			if (first_at < 0.0 && sure4)
 				first_at = t;
-			if (first_at >= 0.0) { // how strong tilt is against the picture: its scale in use, against the true one
+			if (first_at >=
+			    0.0) { // how strong tilt is against the picture: its scale in use, against the true one
 				const float in_use = sure4 ? k4 : 2.0f * k4;
 				const float truth = K * o.F / (o.v2.set.f_per_width * W);
 				strongest = std::max(strongest, truth / in_use);
@@ -650,11 +654,12 @@ static int picture_scale_test(const std::string &dir)
 		o.finish();
 		bool sure5 = false;
 		const float k5 = o.v2.tilt_scale(sure5);
-		check(first_at > 3.0 && first_at < 9.0, "tilts first: a scale for tilt from its first two moves (s)", first_at,
-		      "3 - 9");
-		check(strongest < 1.05f, "...and from then on tilt is never stronger than the picture's own (x)", strongest,
-		      "< 1.05");
-		check(sure5 && std::fabs(k5 / K - 1.0f) < 0.08f, "...and its own scale after two more tilts", k5, "1.63 - 1.91");
+		check(first_at > 3.0 && first_at < 9.0, "tilts first: a scale for tilt from its first two moves (s)",
+		      first_at, "3 - 9");
+		check(strongest < 1.05f, "...and from then on tilt is never stronger than the picture's own (x)",
+		      strongest, "< 1.05");
+		check(sure5 && std::fabs(k5 / K - 1.0f) < 0.08f, "...and its own scale after two more tilts", k5,
+		      "1.63 - 1.91");
 	}
 	// Tilt's scale is known; then the operator zooms in 1.4 times and only tilts (27 Dec 2026: 1.77 became 2.37). It is
 	// the head's gears, not the zoom: it stays, whether pan moved a moment ago or long before.
@@ -686,8 +691,8 @@ static int picture_scale_test(const std::string &dir)
 				worst = std::max(worst, std::fabs(k6 / K - 1.0f));
 		}
 		z.finish();
-		check(sure6 && std::fabs(k_before / K - 1.0f) < 0.08f, "before the zoom: tilt's scale is known", k_before,
-		      "1.63 - 1.91");
+		check(sure6 && std::fabs(k_before / K - 1.0f) < 0.08f, "before the zoom: tilt's scale is known",
+		      k_before, "1.63 - 1.91");
 		check(worst < (wait > 100.0 ? 0.08f : 0.20f),
 		      wait > 100.0 ? "zoomed in, only tilts, pan moved long ago: it stays (off by)"
 				   : "zoomed in, only tilts, pan moved just before: it hardly moves (off by)",
@@ -714,8 +719,8 @@ static int picture_scale_test(const std::string &dir)
 		g.finish();
 		bool sure3 = false;
 		const float k3 = g.v2.tilt_scale(sure3);
-		check(std::fabs(g.v2.set.f_per_width / f0 - 1.0f) < 0.05f, "a right calibration: the width is kept (ratio)",
-		      g.v2.set.f_per_width / f0, "0.95 - 1.05");
+		check(std::fabs(g.v2.set.f_per_width / f0 - 1.0f) < 0.05f,
+		      "a right calibration: the width is kept (ratio)", g.v2.set.f_per_width / f0, "0.95 - 1.05");
 		check(std::fabs(k3 - 1.0f) < 0.1f, "...and tilt's scale stays about 1", k3, "0.9 - 1.1");
 	}
 	// the operator zooms in while he is followed (27 Dec 2026: 39 to 21 degrees): the new width after two of his walks;
@@ -725,7 +730,7 @@ static int picture_scale_test(const std::string &dir)
 		std::remove((dir + "/x70-learned.txt").c_str());
 		one_person_rig z(dir + (stays ? "-zoom" : "-one-move"), 39.0f);
 		const float f_wide = z.F, f_in = 960.0f / std::tan(0.5f * 21.0f * RAD);
-		static const seg walks3[] = {{6.0, 9.0, 3.0f},   {13.0, 16.0, -3.0f}, {22.0, 25.0, 3.0f},
+		static const seg walks3[] = {{6.0, 9.0, 3.0f},    {13.0, 16.0, -3.0f}, {22.0, 25.0, 3.0f},
 					     {29.0, 32.0, -3.0f}, {36.0, 39.0, 3.0f},  {43.0, 46.0, -3.0f}};
 		double taken = -1.0;
 		float s3 = 0.0f, worst = 0.0f;
@@ -742,13 +747,13 @@ static int picture_scale_test(const std::string &dir)
 		}
 		z.finish();
 		if (stays) {
-			check(taken > 22.0 && taken < 34.0, "zoomed in while followed: the new width after two walks (s)", taken,
-			      "22 - 34");
+			check(taken > 22.0 && taken < 34.0,
+			      "zoomed in while followed: the new width after two walks (s)", taken, "22 - 34");
 			check(std::fabs(s3 - z.head.cam_p) / 21.0f < 0.15f, "...and he is still followed at the end",
 			      std::fabs(s3 - z.head.cam_p) / 21.0f, "< 0.15");
 		} else {
-			check(worst < 0.06f, "one walk measured at another zoom, then back: the width is kept (off by)", worst,
-			      "< 0.06");
+			check(worst < 0.06f, "one walk measured at another zoom, then back: the width is kept (off by)",
+			      worst, "< 0.06");
 		}
 	}
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
@@ -1049,7 +1054,8 @@ static int head_reports_stop_test(const std::string &dir)
 		r.finish();
 		printf("  (turning at %.1f deg/s when the reports stopped, %.1f at most)\n", -v_q0, vmax);
 		if (!cmds_lost) {
-			check(past < 0.08f * hfov, "ran past him (deg; it was 28 % of the picture)", past, "< 8 % of the width");
+			check(past < 0.08f * hfov, "ran past him (deg; it was 28 % of the picture)", past,
+			      "< 8 % of the width");
 			check(out_s < 0.001, "he was out of the picture (s)", out_s, "0");
 		} else {
 			// (what is asked in the spell does not reach the head: it runs on, and comes back to him after)
@@ -1111,6 +1117,134 @@ static int turn_round_test(const std::string &dir)
 	return failures;
 }
 
+// The smooth shot: the stream goes out two seconds late, and for each picture going out the core says where in the camera's
+// picture it should look (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a
+// spell without the head's reports, Release. What a viewer sees must be nearer to him and softer than the camera's own
+// picture, never outside the room the crop has, and never with a jump.
+static int smooth_shot_test(const std::string &dir)
+{
+	printf("== the smooth shot: the picture that goes out two seconds later, against the camera's own\n");
+	const double late = 2.0;
+	const float hfov = 13.0f, room = 0.08f, out_w = hfov / (1.0f + 2.0f * room);
+	one_person_rig r(dir, hfov);
+	r.tilt_k_true = 1.0f;
+	{
+		x70v2_settings set = r.v2.set;
+		set.feel = "lively";
+		r.v2.apply(set, (uint32_t)W, (uint32_t)H);
+	}
+	const auto ease = [](double t, double a, double b) {
+		const double x = std::min(1.0, std::max(0.0, (t - a) / (b - a)));
+		return (float)(x * x * x * (10 - 15 * x + 6 * x * x));
+	};
+	const auto him = [&](double t) {
+		float s = 0.5f + 0.04f * std::sin(3.0f * (float)t);
+		s += 0.9f * (ease(t, 12.0, 12.6) - ease(t, 13.0, 13.7)); // leans out 7 % of the width and comes back
+		s += 1.3f * ease(t, 18.0, 18.9);                         // a step: 10 %
+		s += 7.0f * ease(t, 24.0, 28.0);                         // a walk of half a picture
+		s -= 6.0f * ease(t, 36.0, 40.0); // and back, the head's reports missing for 1.2 s of it
+		s += 2.0f * ease(t, 52.0, 53.5); // released before this: nobody follows
+		return s;
+	};
+	r.head.quiet_from = 37.0;
+	r.head.quiet_to = 38.2;
+	std::vector<float> lens, sub, tl; // by the millisecond
+	struct shown_s
+	{
+		double t;
+		float mid, x, y, off, off_cam;
+	};
+	std::vector<shown_s> shown;
+	double next_out = 6.0, reset_at = 50.0;
+	float most = 0.0f;
+	int unanswered = 0;
+	for (double t = 0.0; t < 60.0; t += 0.001) {
+		const float s = him(t), phys = r.head.cam_p;
+		lens.push_back(phys);
+		tl.push_back(r.head.cam_t);
+		sub.push_back(s);
+		r.step(t, phys, s, true);
+		if (t >= reset_at) {
+			reset_at = 1e9;
+			r.pt.reset(); // Release
+			r.pt.manual = true;
+		}
+		if (t < next_out)
+			continue;
+		next_out += 1.0 / 60.0;
+		float x = 0.0f, y = 0.0f;
+		unanswered += !r.v2.shot_ask(t - late, room, 1.0f, x, y);
+		const size_t i = (size_t)((t - late - DELAY) * 1000.0 + 0.5); // when the lens saw that picture
+		most = std::max(most, std::max(std::fabs(x), std::fabs(y)));
+		const float mid = lens[i] + x * out_w;
+		shown.push_back({t - late - DELAY, mid, x, y, (sub[i] - mid) / out_w, (sub[i] - lens[i]) / hfov});
+	}
+	r.finish();
+	// between two moments of the stage's time: mean distance off the middle, travel of the picture, hardest push
+	struct part_s
+	{
+		float off, off_cam, far, far_cam, way, way_cam, push, push_cam;
+	};
+	const auto part = [&](double a, double b) {
+		part_s p = {};
+		int n = 0;
+		for (size_t i = 6; i + 6 < shown.size(); i++) {
+			const shown_s &q = shown[i];
+			if (q.t < a || q.t >= b)
+				continue;
+			n++;
+			p.off += std::fabs(q.off);
+			p.off_cam += std::fabs(q.off_cam);
+			p.far = std::max(p.far, std::fabs(q.off));
+			p.far_cam = std::max(p.far_cam, std::fabs(q.off_cam));
+			const auto cam = [&](size_t k) { return lens[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov; };
+			const auto pic = [&](size_t k) { return shown[k].mid / out_w; };
+			p.way += std::fabs(pic(i + 1) - pic(i));
+			p.way_cam += std::fabs(cam(i + 1) - cam(i));
+			// (over a tenth of a second each side: what is felt)
+			p.push = std::max(p.push, std::fabs(pic(i + 6) - 2 * pic(i) + pic(i - 6)) * 100.0f);
+			p.push_cam = std::max(p.push_cam, std::fabs(cam(i + 6) - 2 * cam(i) + cam(i - 6)) * 100.0f);
+		}
+		p.off /= std::max(1, n);
+		p.off_cam /= std::max(1, n);
+		return p;
+	};
+	const auto show = [&](const char *what, const part_s &p) {
+		printf("    %-24s off the middle %4.1f %% (camera %4.1f), most %4.1f (%4.1f), travel %5.1f (%5.1f), "
+		       "hardest push %.2f (%.2f)\n",
+		       what, 100 * p.off, 100 * p.off_cam, 100 * p.far, 100 * p.far_cam, 100 * p.way, 100 * p.way_cam,
+		       p.push, p.push_cam);
+	};
+	const part_s lean = part(11.0, 17.0), step = part(17.0, 22.0), walk = part(23.0, 32.0),
+		     spell = part(35.0, 44.0), free = part(52.0, 58.0), all = part(8.0, 49.0);
+	show("a lean and back:", lean);
+	show("a step:", step);
+	show("a walk:", walk);
+	show("a walk, reports missing:", spell);
+	show("all of it:", all);
+	check(unanswered == 0, "pictures it had no answer for", (double)unanswered, "0");
+	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.08");
+	check(all.off < 0.85f * all.off_cam, "off the middle on average (share of the camera's own)",
+	      all.off / all.off_cam, "< 0.85");
+	check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
+	check(walk.far < 0.9f * walk.far_cam, "a walk: nearer to him than the camera at the worst (share of it)",
+	      walk.far / walk.far_cam, "< 0.9");
+	check(lean.way < 0.5f * lean.way_cam, "a lean of 7 % and back: the picture's travel (share of the camera's)",
+	      lean.way / lean.way_cam, "< 0.5");
+	check(std::max(lean.push, std::max(step.push, walk.push)) < 0.35f, "never a jolt: the hardest push (widths/s2)",
+	      std::max(lean.push, std::max(step.push, walk.push)), "< 0.35");
+	check(spell.push < 1.2f * spell.push_cam, "reports missing in mid-walk: hardly harder than the camera itself",
+	      spell.push / spell.push_cam, "< 1.2");
+	float last = 1.0f;
+	for (const shown_s &q : shown)
+		if (q.t > 56.0)
+			last = std::max(last == 1.0f ? 0.0f : last, std::fabs(q.x));
+	check(last < 0.01f, "7 s after Release the crop is back in the middle (share)", last, "< 0.01");
+	(void)free;
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}
+
 // The head answers without protocol 2 for the first 10 s (an older head, or its protocol answer lost on a Wi-Fi
 // blip, 6 Dec 2026): the tracking cannot drive in degrees then, but the session log must not go blank (it did for
 // 225 s on 6 Dec, exactly when something had gone wrong). Rows go on at 30 a second, saying protocol 1.
@@ -1162,7 +1296,7 @@ static int older_protocol_test(const std::string &dir)
 		}
 		closedir(d);
 	}
-	check(cols == 66, "columns", cols, "66");
+	check(cols == 70, "columns", cols, "70");
 	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
 	check(rows_p1 > 270, "rows while on protocol 1 (30 a second for 10 s)", rows_p1, "> 270");
 	check(gap < 0.2, "no hole in the log (longest gap, s)", gap, "< 0.2");
@@ -1194,6 +1328,8 @@ int main(int argc, char **argv)
 		return head_reports_stop_test(dir);
 	if (argc > 2 && strcmp(argv[2], "turn-round") == 0)
 		return turn_round_test(dir);
+	if (argc > 2 && strcmp(argv[2], "smooth-shot") == 0)
+		return smooth_shot_test(dir);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program
@@ -1223,6 +1359,8 @@ int main(int argc, char **argv)
 	int build_before = 0, build_after = 0;
 	float f_before = 0.0f, f_after = 0.0f;
 	double relocked_at = -1.0;
+	int shot_asked = 0, shot_told = 0;
+	float shot_most = 0.0f;
 #else
 	presenter_tracker pt;
 	x70v2_state v2;
@@ -1405,6 +1543,12 @@ int main(int argc, char **argv)
 				relocked_at = t;
 			if (swapped && f_after == 0.0f && build_after > 0 && t >= SWAP_AT + 2.0)
 				f_after = v2.set.f_per_width;
+			if (swap_lib && t >= 70.0 && t < 80.0) { // the smooth shot asks on, through the switch
+				float x = 9.0f, y = 9.0f;
+				shot_asked++;
+				shot_told += v2.shot(t - 1.0, 0.06f, 1.0f, x, y);
+				shot_most = std::max(shot_most, std::max(std::fabs(x), std::fabs(y)));
+			}
 #endif
 			if (t >= 100.0 && t < 100.0 + 0.5 * frame_dt)
 				v2.want_calibration = true; // the Calibrate button
@@ -1692,7 +1836,7 @@ int main(int argc, char **argv)
 		check(id_of(a) == x70::st_no_head, "no answer from the camera: no camera connection", id_of(a), "1");
 		a = in;
 		a.tracking = false;
-		check(id_of(a) == x70::st_blocked, "CW/CCW button out: tracking is blocked", id_of(a), "40");
+		check(id_of(a) == x70::st_blocked, "CW/CCW button out: tracking is off", id_of(a), "40");
 		a = in;
 		a.motors = false;
 		check(id_of(a) == x70::st_motors_off, "motors off", id_of(a), "41");
@@ -1727,6 +1871,13 @@ int main(int argc, char **argv)
 		      relocked_at > 0.0 ? relocked_at - SWAP_AT : 99.0, "< 1");
 		check(f_after > 0.0f && std::fabs(f_after / f_before - 1.0f) < 0.001f, "the calibration was kept",
 		      f_before > 0.0f ? f_after / f_before : 0.0f, "1");
+		check(shot_told > shot_asked * 0.95, "the smooth shot got its answers on through it (share)",
+		      (float)shot_told / std::max(1, shot_asked), "> 0.95");
+		float bx = 0.0f, by = 0.0f;
+		const bool told = v2.belongs(bx, by);
+		check(told && std::fabs(bx - v2.set.frame_x) < 0.03f && by > 0.1f && by < 0.5f,
+		      "the preview is told where his face belongs (share down the picture)", by, "0.1-0.5");
+		check(shot_most <= 0.0601f, "...within the crop's room (share)", shot_most, "<= 0.06");
 		std::string msg;
 		check(!x70brain::load_library(swap_lib, msg), "the same build again is refused", 0, "0");
 		check(!x70brain::load_library("/does/not/exist.so", msg), "a missing file is refused", 0, "0");
@@ -1780,7 +1931,7 @@ int main(int argc, char **argv)
 			printf("    %s/%s\n", dir.c_str(), nm.c_str());
 		}
 		check(!name.empty(), "session log written", !name.empty(), "1");
-		check(cols == 66, "columns", cols, "66");
+		check(cols == 70, "columns", cols, "70");
 		check(bad_rows == 0, "every row has every column", bad_rows, "0");
 		check(rows > 3400 && rows < 3600, "rows (30 a second for 118 s)", rows, "3400 - 3600");
 		// the event log: who did what

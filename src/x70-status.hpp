@@ -40,7 +40,7 @@ enum status_id : uint8_t {
 	st_preset = 31,     // amber: going to a preset
 	st_offair = 32,     // amber: another camera is on air (countdown)
 	st_paused = 33,     // amber: paused in OBS
-	st_blocked = 40,    // red: tracking blocked on the joystick box or head page
+	st_blocked = 40,    // amber: tracking switched off on the joystick box or head page
 	st_motors_off = 41, // red: the head's motors are off
 	st_off = 50,        // grey: the filter is switched off
 };

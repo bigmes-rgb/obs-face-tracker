@@ -7,9 +7,8 @@
 #include <dlib/pixel.h>
 #include <dlib/matrix.h>
 #include "pt-det.hpp"
+#include "person-detect-fit.hpp"
 
-#define PD_INPUT_SIZE 416 // the longer side of the network's input, pixels
-#define PD_GREY 16        // at least this much grey under or beside the picture (when there is room)
 #define PD_CONF_MIN 0.15f // boxes below this confidence are dropped here; the presenter lock applies its own limits
 #define PD_NMS_IOU 0.45f
 
@@ -259,9 +258,9 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 				      float *ego_dy = nullptr)
 {
 	const int cw = cx1 - cx0, ch = cy1 - cy0;
-	// Fit the search area into the network's square input, keeping its shape (grey bars fill the rest).
-	const float r = std::min((float)PD_INPUT_SIZE / (float)cw, (float)PD_INPUT_SIZE / (float)ch);
-	const int tw = std::max(1, (int)(cw * r)), th = std::max(1, (int)(ch * r));
+	const pd_fit fit = pd_fit_area(cw, ch);
+	const float r = fit.r;
+	const int tw = fit.tw, th = fit.th, iw = fit.iw, ih = fit.ih;
 	const unsigned char *pixels = (const unsigned char *)&img(cy0, cx0);
 	ncnn::Mat resized =
 		ncnn::Mat::from_pixels_resize(pixels, ncnn::Mat::PIXEL_RGB2BGR, cw, ch, (int)img.nc() * 3, tw, th);
@@ -271,12 +270,6 @@ static inline bool person_detect_core(ncnn::Net &net, const dlib::matrix<dlib::r
 		*ego_dx = dx / r * scale;
 		*ego_dy = dy / r * scale;
 	}
-	// The network takes any size that is a multiple of 32: only as much grey as that needs is added. (A 16:9 picture
-	// in a square input was 44 % grey, and the network works as hard on grey as on the picture.) But some grey always:
-	// it was trained with it, and without any it found 45 people of under 90 px where it finds 59 with 32 rows of it
-	// (pictures of 640 x 296; for 16:9 it is 22 rows).
-	const int iw = std::min(PD_INPUT_SIZE, (tw + PD_GREY + 31) / 32 * 32);
-	const int ih = std::min(PD_INPUT_SIZE, (th + PD_GREY + 31) / 32 * 32);
 	ncnn::Mat padded;
 	ncnn::copy_make_border(resized, padded, 0, ih - th, 0, iw - tw, ncnn::BORDER_CONSTANT, 114.0f);
 

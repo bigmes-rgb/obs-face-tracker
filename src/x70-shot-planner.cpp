@@ -5,72 +5,28 @@
 
 namespace x70 {
 
-shot_settings shot_settings::pan(int closeness)
-{
-	shot_settings s; // 1
-	if (closeness <= 0) {
-		s.slack = 0.059f;
-		s.centre = 0.43f;
-		s.still_price = 0.28f;
-		s.ride_price = 0.013f;
-		s.stand = 0.067f;
-		s.ride = 0.59f;
-		s.creep = 0.0045f;
-		s.push = 0.0154f;
-		s.push_l1 = 0.0029f;
-		s.hard_price = 0.25f;
-		s.jerk = 0.00016f;
-		s.jerk_l1 = 0.0003f;
-		s.speed_span = 0.285f;
-		s.tail_fade = 0.02f;
-		s.tail_weight = 1.87f;
-	} else if (closeness == 2) {
-		s.slack = 0.044f;
-		s.centre = 0.58f;
-		s.still_price = 0.276f;
-		s.ride_price = 0.0063f;
-		s.stand = 0.076f;
-		s.ride = 0.89f;
-		s.creep = 0.0049f;
-		s.push = 0.058f;
-		s.push_l1 = 0.0069f;
-		s.hard_price = 0.31f;
-		s.jerk = 0.0006f;
-		s.jerk_l1 = 0.0006f;
-		s.speed_span = 0.25f;
-		s.tail_fade = 0.045f;
-		s.tail_weight = 2.26f;
-	} else if (closeness >= 3) {
-		s.slack = 0.040f;
-		s.centre = 0.67f;
-		s.still_price = 0.226f;
-		s.ride_price = 0.0083f;
-		s.stand = 0.050f;
-		s.ride = 0.99f;
-		s.creep = 0.0048f;
-		s.push = 0.0435f;
-		s.push_l1 = 0.0045f;
-		s.hard_price = 0.25f;
-		s.jerk = 0.0012f;
-		s.jerk_l1 = 0.0011f;
-		s.speed_span = 0.46f;
-		s.tail_fade = 0.115f;
-		s.tail_weight = 1.73f;
-	}
-	return s;
-}
-
-// Not searched on recordings (there are none of the height of his face): the stillest pan balance, with a wider still
-// zone, nothing freed by a quick movement of the head, and a slower drift. Checked on made-up nods, bows and sitting
-// down (tests/test-x70-shot.cpp).
+// Not searched on recordings (there are none of the height of his face): what stood most in the search for pan, with a
+// wider still zone, nothing freed by a quick movement of the head, a slower drift and gentler pushes (a tilt is seen
+// more readily than a pan). Checked on made-up nods, bows and sitting down (tests/test-x70-shot.cpp).
 shot_settings shot_settings::tilt()
 {
-	shot_settings s = pan(0);
+	shot_settings s;
 	s.slack = 0.07f;
+	s.centre = 0.43f;
+	s.still_price = 0.28f;
+	s.ride_price = 0.013f;
 	s.stand = 0.10f;
+	s.ride = 0.59f;
 	s.creep = 0.003f;
-	s.push = 0.06f; // gentler: a tilt is seen more readily than a pan
+	s.push = 0.06f;
+	s.push_l1 = 0.0029f;
+	s.hard_price = 0.25f;
 	s.jerk = 0.0008f;
+	s.jerk_l1 = 0.0003f;
+	s.smooth = 0.20f;
+	s.speed_span = 0.285f;
+	s.tail_fade = 0.02f;
+	s.tail_weight = 1.87f;
 	return s;
 }
 
@@ -309,8 +265,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	const double t_h = hn ? hb[hn - 1].t : -1e18; // his newest reading
 	const double t_c = cn ? cb[cn - 1].t : -1e18; // the camera's newest report
 	const double t0 = (double)first * h;
-	int known = (int)std::floor((t_h - t0) / h + 1e-9) + 1; // steps with his place known
-	known = std::max(0, std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h))));
+	// steps with his place known (none before his first reading: the count is limited before it becomes an int)
+	int known = (int)std::max(0.0, std::min((double)NMAX, std::floor((t_h - t0) / h + 1e-9) + 1.0));
+	known = std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h)));
 	// the plan is the same length whatever is known ahead, so that it weighs staying against going the same way
 	const int n = std::max(
 		8, std::min(NMAX, std::max(known + (int)std::lround(set.tail / h), (int)std::lround(set.span / h))));
@@ -548,7 +505,8 @@ float shot_planner::at(double t, float width_deg)
 	const double m = set.margin * w, lin = m * std::max(0.0f, std::min(0.98f, set.margin_plan));
 	auto inside = [&](double raw) {
 		const double a = std::fabs(raw), room = m - lin;
-		return a <= lin ? raw : (raw > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((a - lin) / room));
+		return a <= lin || room <= 0.0 ? std::max(-m, std::min(m, raw))
+					       : (raw > 0 ? 1.0 : -1.0) * (lin + room * std::tanh((a - lin) / room));
 	};
 	double cam = 0.0, vcam = 0.0;
 	if (!camera_at(t, cam, &vcam)) {

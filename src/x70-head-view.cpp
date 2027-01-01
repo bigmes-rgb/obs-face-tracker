@@ -53,7 +53,7 @@ headline headline_of(const status &s)
 		h.text = s.trk && s.obs ? "Following the presenter" : "Moving to a preset";
 		h.lvl = s.trk && s.obs ? lv_good : lv_neutral;
 	} else if (mv == 3) {
-		h.text = "Tracking is blocked";
+		h.text = "Tracking off (joystick or head)";
 	} else {
 		h.text = "Holding still";
 	}

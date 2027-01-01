@@ -34,6 +34,7 @@
 #include "x70-shake-test.hpp"
 #include "x70-head-link.hpp"
 #include "x70-uplink-host.hpp"
+#include "x70-smooth-shot.hpp"
 #include <ctime>
 #ifdef WITH_NCNN
 #include "face-detector-person.h"
@@ -820,8 +821,7 @@ static std::string x70_cannot_calibrate(struct face_tracker_ptz *s)
 	for (int a = 0; a < 2; a++) {
 		switch (dev->head_state(a)) {
 		case 1:
-			return "Calibrate did not start: tracking is blocked on the head's page or the joystick box. Allow "
-			       "tracking, then press again.";
+			return "Calibrate did not start: tracking is off at the joystick or head. Switch it on, press again.";
 		case 2:
 			return "Calibrate did not start: the joystick is in hand. Let go, wait 2 seconds, press again.";
 		case 4:
@@ -963,6 +963,10 @@ static void *ftptz_create(obs_data_t *settings, obs_source_t *context)
 	signal_handler_add_array(sh, ftptz_signals);
 	signal_handler_connect(sh, "enable", x70_enable_changed, s);
 	obs_frontend_add_event_callback(x70_frontend_event, s);
+	x70shot::tracker(s, [](void *who, double t, float margin, float weight, float &x, float &y) {
+		auto *f = (struct face_tracker_ptz *)who;
+		return f->v2 && f->v2->shot(t, margin, weight, x, y);
+	});
 
 	return s;
 }
@@ -971,6 +975,7 @@ static void ftptz_destroy(void *data)
 {
 	auto *s = (struct face_tracker_ptz *)data;
 
+	x70shot::gone(s); // (nothing asks it any more)
 	if (s->hotkey_pause != OBS_INVALID_HOTKEY_PAIR_ID)
 		obs_hotkey_pair_unregister(s->hotkey_pause);
 	if (s->hotkey_reset != OBS_INVALID_HOTKEY_ID)
@@ -1721,8 +1726,7 @@ static obs_properties_t *ftptz_properties(void *data)
 		obs_property_set_visible(p, show_release);
 		obs_properties_add_group(
 			props, "g_who",
-			person ? obs_module_text(
-					 "1. Who to follow    (green corners = the person followed, grey = everyone else)")
+			person ? obs_module_text("1. Who to follow    (green = followed, grey = everyone else)")
 			       : obs_module_text("1. Who to follow    (blue = faces found, green = the one followed)"),
 			OBS_GROUP_NORMAL, pp);
 	}
@@ -2023,9 +2027,7 @@ static obs_properties_t *ftptz_properties(void *data)
 					      "tools/score_recording.py gives the tracking numbers for a whole service "
 					      "from it."));
 		obs_property_t *pda = obs_properties_add_bool(
-			pp, "debug_always_show",
-			obs_module_text("Also draw them while this camera is on air (they WILL show in the stream and "
-					"recordings)"));
+			pp, "debug_always_show", obs_module_text("Also draw them on air (viewers WILL see them)"));
 		set_help(pda,
 			 obs_module_text("The boxes are drawn into this camera's picture. While it is on air that "
 					 "picture is what goes out, so leave this off for services. The Face Tracker "
@@ -3307,6 +3309,7 @@ static struct obs_source_frame *ftptz_filter_video(void *data, struct obs_source
 	s->known_height = frame->height;
 	s->rendered = true;
 	s->last_frame_ns = os_gettime_ns();
+	x70shot::own_frame(s, frame); // (every frame: the smooth shot compares it with what is on air)
 
 	// Analyzing every video frame is the main CPU cost of this filter and a pan/tilt head cannot use
 	// position updates that fast. Skip all per-frame work (scaling, copying, tracking) until the next
@@ -3450,8 +3453,14 @@ static void draw_x70_overlay(struct face_tracker_ptz *s, gs_effect_t *effect)
 		ov_rect(W - cr, ct, W, H - cb);
 
 	// the tolerance box: where his face may be without the camera moving
-	const float fx = set.frame_x * W, cw = set.comfort * W;
-	const float hy = set.head_y * H, ch = std::max(0.06f * H, 0.04f * H);
+	// (as the tracking has it: raised for the room above the crown, and nearer the middle with the smooth shot on)
+	float bx = set.frame_x, by = set.head_y;
+	if (!s->v2->belongs(bx, by)) {
+		bx = set.frame_x;
+		by = set.head_y;
+	}
+	const float fx = bx * W, cw = set.comfort * W;
+	const float hy = by * H, ch = std::max(0.06f * H, 0.04f * H);
 	ov_color(effect, OV_BOX);
 	ov_frame(fx - cw, hy - ch, fx + cw, hy + ch, 0.5f * t);
 	ov_rect(fx - 2.0f * t, hy - 0.25f * t, fx + 2.0f * t, hy + 0.25f * t); // framing point: a small cross

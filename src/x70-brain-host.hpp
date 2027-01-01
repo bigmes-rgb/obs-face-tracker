@@ -134,6 +134,11 @@ public:
 	void get_status(x70::status &st, std::string &headline, std::string &detail, std::string &calibration) const;
 	std::string status_text() const;
 	std::string calibration_text() const;
+	// the smooth shot: where the picture that came in at t should look (x70-shot-desk.hpp); false: not known, or a
+	// tracking core from before it
+	bool shot(double t, float margin, float weight, float &x, float &y);
+	// where the middle of the presenter's face belongs in the camera's picture, shares from the top left
+	bool belongs(float &x, float &y);
 	// The answer to the last Calibrate press: n counts the answers (to tell a new one), ok whether it measured, why in
 	// plain words. False from a tracking core that does not give it (an older build).
 	bool calibration_answer(int &n, bool &ok, std::string &why) const;

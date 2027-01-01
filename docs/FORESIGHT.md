@@ -171,7 +171,7 @@ So the threshold does not rest on 5 or 6 cuts any more. But all of this is one c
 **The plugin decides by itself whether the PC can take it** (`src/x70-places-gate.hpp`). After the smooth shot is switched on, 60 pictures are made, timed and thrown away. The tracker gets them only if
 
 - one takes under 0.5 ms on average, and 95 of 100 under 1.5 ms,
-- OBS needs less than 75 % of the time it has for a picture, and
+- OBS needs less than 75 % of the time it has for a picture, or less than 90 % while it shows none late (under 0.1 % in the last 20 s), and
 - OBS does not show pictures late (from 2 %, as in the dock).
 
 This is checked with every picture. As soon as one of them fails, it stops at once, for five minutes, and is then tried again. The places then come from the X70's own feed. Every change is one line in OBS's log, with the numbers and the reason, and the line every minute ends like this:
@@ -187,7 +187,7 @@ This is checked with every picture. As soon as one of them fails, it stops at on
 - Proven in tests that run on every push: the part against the whole, somebody who walks out of the part, the gate with made-up costs.
 - Proven in a real OBS core (`tests/test-x70-smooth-shot.cpp`, not among the tests of every push): five ways of timing, 658 to 876 pictures handed on in 22 s, none of the other camera, the presenter where they belong in every one. Forbidden by the setting: none.
 - Shown on recordings only: how good the places are. Both feeds come from the same recording of the stream (640 by 360), so the difference between a USB camera picture and a capture card's is only imitated.
-- **Not proven:** anything at the church. The costs there are estimates. On 27 Dec OBS showed 9 % of its pictures late there while the camera followed, and 1.3 % at rest. If it is still like that, both the gate and the carrying itself stay off for most of a service, because both stop from 2 %.
+- **Not proven:** anything at the church. The costs there are estimates. On 27 Dec OBS showed 9 % of its pictures late there while the camera followed, and 1.3 % at rest. If it were like that again, both the gate and the carrying itself stay off for most of a service, because both stop from 2 %. On 31 Dec, with the unused NDI outputs off, it was 7 of 554,038 pictures in all.
 
 ## Sources
 

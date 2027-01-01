@@ -19,7 +19,8 @@ struct pc
 	std::function<float(int)> cost = [](int) { return 0.15f; }; // ms, of the i-th picture of the program
 	std::function<float(double)> busy = [](double) { return 0.4f; };
 	std::function<bool(double)> late = [](double) { return false; };
-	std::function<bool(double)> wanted = [](double) { return true; }; // the X70 on air and somebody followed
+	std::function<float(double)> share = [](double) { return 0.031f; }; // of the pictures shown late
+	std::function<bool(double)> wanted = [](double) { return true; };   // the X70 on air and somebody followed
 };
 struct result
 {
@@ -33,7 +34,7 @@ static result run(const pc &c, double seconds)
 	result r;
 	for (int i = 0; i < (int)(60 * seconds); i++) {
 		const double t = 100.0 + i / 60.0;
-		if (r.gate.step(t, c.busy(t - 100.0), c.late(t - 100.0), 0.031f)) {
+		if (r.gate.step(t, c.busy(t - 100.0), c.late(t - 100.0), c.share(t - 100.0))) {
 			r.changes++;
 			r.said += std::string(r.said.empty() ? "" : " | ") + r.gate.why();
 			if (!r.gate.hand_on() && r.off_at < 0.0)
@@ -132,6 +133,27 @@ int main()
 		      "pictures shown late: off at (s), and said why", q.off_at, "20, at once");
 		const result z = run(c, 900.0);
 		check(z.again_at < 0.0, "...and not on again while that lasts", z.changes, "never");
+	}
+	printf("== OBS needs 85 %% of its time\n");
+	{
+		pc c;
+		c.busy = [](double) { return 0.85f; };
+		c.share = [](double t) { return t < 8.0 ? -1.0f : 0.0f; }; // (known after eight seconds)
+		const result r = run(c, 600.0);
+		check(r.on_at >= 8.0 && r.on_at < 8.05 && r.changes == 1,
+		      "...and shows none late: handed on from (s), and stays so", r.on_at, "8, when that is known");
+		c.share = [](double t) { return t < 8.0 ? -1.0f : t < 50.0 ? 0.0f : 0.0017f; };
+		const result q = run(c, 200.0);
+		check(q.off_at >= 50.0 && q.off_at < 50.05 && q.said.find("85 %") != std::string::npos &&
+			      q.said.find("0.2 %") != std::string::npos,
+		      "2 of 1,200 late: off at (s), and said why", q.off_at, "50, at once");
+		c.share = [](double) { return 0.01f; };
+		const result u = run(c, 100.0);
+		check(u.handed == 0 && u.changes == 1, "...and shows 1 % late: never handed on", u.handed, "0");
+		c.share = [](double) { return 0.0f; };
+		c.busy = [](double) { return 0.95f; };
+		const result z = run(c, 100.0);
+		check(z.handed == 0, "it needs 95 %, none late: never handed on", z.handed, "0");
 	}
 	printf("== switched off and on again\n");
 	{

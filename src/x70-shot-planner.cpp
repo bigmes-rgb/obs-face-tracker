@@ -75,6 +75,13 @@ shot_settings shot_settings::live_led()
 	s.margin_plan = 0.95f;
 	s.cam_guess = 0.87f;
 	s.not_behind = 5.5f;
+	// A walk that begins as a slow drift is not taken for swaying until he is far off: off the middle and still
+	// going away, the picture goes with him (on the 30 held-back movements the worst moment of a walk 9.8 % off
+	// instead of 12.7). And after a spell without the head's reports the plan takes the picture up where it is.
+	s.away = 0.71f;
+	s.away_from = 0.049f;
+	s.away_over = 0.035f;
+	s.resume = 1.0f;
 	return s;
 }
 
@@ -672,7 +679,9 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				}
 				// Off the middle and still going away: his whole speed is free then, however slow he is.
 				away[k] = 0.0;
-				if (set.away > 0.0f && s >= 1) {
+				// (Only where the camera's place is known or guessed: the picture does not run ahead of a
+				// camera it cannot see.)
+				if (set.away > 0.0f && s >= 1 && (qk[k] || qg[k])) {
 					const double e = x[k + NBACK] - c[k], vh = s == 2 ? vw[k] : vs[k];
 					if (e * vh > 0.0) {
 						away[k] = set.away * vh *
@@ -906,7 +915,18 @@ float shot_planner::at(double t, float width_deg)
 		return (float)inside(last_raw);
 	}
 	double raw = mid - cam;
-	if (blind) { // known again: from the held crop to where it belongs, eased in place and in speed
+	if (blind && set.resume > 0.0f) {
+		// Known again, and the plan takes the picture up where it is and at the speed it has: the steps behind it
+		// are moved onto the picture as it went (a straight line added to them moves the curve and its speed
+		// exactly), and what it does from there costs what every move costs. Nothing is blended.
+		blind = false;
+		const double a = last_raw - raw, b = (last_rate - (vmid - vcam)) * STEP;
+		for (int i = 0; i < 4; i++)
+			pts[i] += a + b * ((double)(k - 1 + i) - t / STEP);
+		for (int i = 0; i < plan_n; i++)
+			plan[i] += a;
+		raw = last_raw;
+	} else if (blind) { // known again: from the held crop to where it belongs, eased in place and in speed
 		blind = false;
 		ease = last_raw - raw;
 		ease_v = last_rate - (vmid - vcam);

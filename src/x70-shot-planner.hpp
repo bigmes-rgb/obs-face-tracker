@@ -130,6 +130,10 @@ struct shot_settings
 	// slow drift is then not taken for swaying until he is far off. 0: not used.
 	float away = 0.0f;
 	float away_from = 0.04f, away_over = 0.03f;
+	// After a spell without the head's reports (for no hold): 1: the plan takes the picture up where it is and at the
+	// speed it has, and goes on from there; 0: the crop is eased from where it was held to where the plan has gone
+	// meanwhile (the difference in speed is then a push at the moment the reports return).
+	float resume = 0.0f;
 	// Never behind the camera (for no hold): the price, per width squared and second, of the picture looking to the
 	// far side of the camera's middle from him, where the crop shows him further off than no crop would. 0: not used.
 	float not_behind = 0.0f;

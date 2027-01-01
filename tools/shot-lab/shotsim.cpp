@@ -7,7 +7,8 @@
 // A recording is a csv: rec,t,pan,body (which stretch, s, his place in degrees, his height in degrees), 15 rows a second.
 // Keys: L (s his news runs ahead of the frame asked for; below zero: that old), camlead (s the head's angle is known
 // ahead; default as his news), liveset / tiltset (the planner's presets), p.<name> (one planner setting), clock, drop,
-// gap_every / gap_len / lostcall, sure / sure_acc / sure_dir / sure_lead (word on whether he goes, from the truth),
+// gap_every / gap_len / lostcall, sure / sure_acc / sure_dir / sure_lead (word on whether he goes, from the truth;
+// sure=2 with sure_hit / sure_false / sure_p / sure_min: as a detector would tell it),
 // camgap_every / camgap_len, stale / stale_len, cut_every, wide, and the simulator's and
 // the law's own (fps, noise, wifi, delay_error, seed, hand_k, comfort, ...).
 #include "x70-sim.hpp"
@@ -116,6 +117,10 @@ int main(int argc, char **argv)
 	int lostcall = 0, pseed = 7;
 	int sure_mode = 0, sure_dir = 0;
 	double sure_acc = 1.0, sure_lead = 0.0;
+	// sure=2, as a detector would: "he goes" told for sure_hit of the goes and sure_false of the leans (those that
+	// take him sure_min of the width or more), with sure_p as how sure; nothing said otherwise
+	double sure_min = 0.03, sure_hit = 0.7, sure_false = 0.1, sure_p = 0.875;
+	long told_right = 0, told_wrong = 0, goes_n = 0, leans_n = 0;
 	bool use_tilt = false, use_live = false;
 	double camlead = 1e9, stale_every = 0.0, stale_len = 0.1, camgap_every = 0.0, camgap_len = 0.5;
 	for (int a = 5; a < argc; a++) {
@@ -170,7 +175,11 @@ int main(int argc, char **argv)
 		if (k == "sure") { sure_mode = (int)val; continue; }      // 1: the planner is told, during each of his moves, whether he goes for good (from the truth)
 		if (k == "sure_acc") { sure_acc = val; continue; }        // ... right this often (each move's word is wrong with 1 - this)
 		if (k == "sure_dir") { sure_dir = (int)val; continue; }    // ... and the way he goes comes with the word
-		if (k == "sure_lead") { sure_lead = val; continue; }      // ... and known this long before the place shows it
+		if (k == "sure_lead") { sure_lead = val; continue; }
+		if (k == "sure_hit") { sure_hit = val; continue; }
+		if (k == "sure_false") { sure_false = val; continue; }
+		if (k == "sure_p") { sure_p = val; continue; }
+		if (k == "sure_min") { sure_min = val; continue; }      // ... and known this long before the place shows it
 		if (k == "camlead") { camlead = val; continue; } // s the head's angle is known ahead of the frame's moment (default: as his news)
 		if (k == "stale") { stale_every = val; continue; } // every so many s his news is stale_len older than usual
 		if (k == "stale_len") { stale_len = val; continue; }
@@ -261,6 +270,16 @@ int main(int argc, char **argv)
 				if (b <= a) break;
 				const double d = (tr.subj[std::min(n - 1, b)] - tr.subj[a]) / W_out, later = (tr.subj[std::min(n - 1, b + after)] - tr.subj[a]) / W_out;
 				bool goes = std::fabs(d) >= 0.06 && later * d > 0 && std::fabs(later) >= 0.5 * std::fabs(d);
+				if (sure_mode == 2) {
+					double peak = 0.0;
+					for (size_t j = a; j < b; j++) peak = std::max(peak, (double)(std::fabs(tr.subj[j] - tr.subj[a]) / W_out));
+					if (!goes && peak < sure_min) continue;
+					(goes ? goes_n : leans_n)++;
+					const bool says = ud(prng) < (goes ? sure_hit : sure_false);
+					(goes ? told_right : told_wrong) += says;
+					for (size_t j = a; j < b; j++) { go[j] = says ? 2 : -1; gd[j] = d > 0 ? 1 : -1; }
+					continue;
+				}
 				if (ud(prng) > sure_acc) goes = !goes;
 				for (size_t j = a; j < b; j++) { go[j] = goes ? 1 : 0; gd[j] = d > 0 ? 1 : -1; }
 			}
@@ -304,7 +323,7 @@ int main(int argc, char **argv)
 					if (sure_mode) { // the word on his move comes with the same news, and knows sure_lead ahead
 						const long j = std::min((long)n - 1, std::max(0L, std::lround((hs[ih].t + c.delay_error + sure_lead) / dt)));
 						if (go[(size_t)j] >= 0)
-							pl.sure(hs[ih].t, (float)(go[(size_t)j] ? sure_acc : 1.0 - sure_acc), sure_dir ? gd[(size_t)j] : 0);
+							pl.sure(hs[ih].t, go[(size_t)j] == 2 ? (float)sure_p : (float)(go[(size_t)j] ? sure_acc : 1.0 - sure_acc), sure_dir ? gd[(size_t)j] : 0);
 					}
 					else if (lostcall)
 						pl.lost(hs[ih].t);
@@ -333,7 +352,7 @@ int main(int argc, char **argv)
 		shot++;
 	}
 	fclose(fo);
-	printf("frames %ld ns_per_frame %.0f worst_ns %.0f over_margin %.5f max_accel60 %.3f\n", frames,
-	       ns / (double)std::max(1L, frames), worst_ns, max_over, max_d2);
+	printf("frames %ld ns_per_frame %.0f worst_ns %.0f over_margin %.5f max_accel60 %.3f goes %ld leans %ld told_right %ld told_wrong %ld\n", frames,
+	       ns / (double)std::max(1L, frames), worst_ns, max_over, max_d2, goes_n, leans_n, told_right, told_wrong);
 	return 0;
 }

@@ -125,6 +125,50 @@ Not proven, and what the plugin has to do:
   net, and the law no longer reset when the lead ends, no run has lost them; the loop test checks that they are
   followed all the way, also when the crop stops being asked for in mid-walk (`smooth-shot-handover`).
 
+## Quicker only while it is likely a step (the aim of a 0.10 s delay): does not hold with the checks as they are
+
+Asked: settings that are quicker only while another part of the tracker says that the person is setting off and not
+leaning (`sure()`), the released ones otherwise, with every check unchanged and passing.
+
+**With the checks as they are there is no room for it.** The planner already takes such word (it lets go of `stand`,
+takes all of the person's speed and expects it to last), and that is exactly as far as the existing check on a
+wrongly told lean allows: its hardest push is 0.298 against a limit of 0.30. Letting the word also take away the dead
+zone at the start of a move (`told_dead`, new, off) is what makes it quicker, and fails that check at once:
+
+| `told_dead` | wrongly told lean: hardest push (limit 0.30) |
+|---|---|
+| 0 (as it is) | 0.298 |
+| 0.25 | 0.307 |
+| 0.5 | 0.325 |
+| 1 | 0.400 |
+
+It is the same softness limit that stopped the quicker settings for everybody (`stand` 0.045, `guess_dead` 0.028): a
+picture that starts sooner is going faster when a lean turns back, and brakes harder.
+
+What the word would bring if that one limit were given up, on the five held-out services in the simulator, news
+0.05 s old, with a stand-in for the detector at the quality measured in `docs/FORESIGHT.md` (7 of 10 goes told 0.06 s
+after they show, with the way; 1 lean in 10 told wrongly; nothing said otherwise; leans counted from 3 % of the
+width: that is 5.6 right and 0.3 wrong calls a minute):
+
+| | lag all / small | begun after | off | hard / min | push | out-and-back / min | moving while they stand |
+|---|---|---|---|---|---|---|---|
+| no word | 0.58 / 0.54 | 0.57 | 3.8 | 1.2 | 8.4 | 3.4 | 17 % |
+| word, as the planner takes it today (passes every check) | 0.57 / 0.53 | 0.51 | 3.3 | 1.6 | 8.6 | 4.4 | 20 % |
+| ... and the dead zone goes too (`told_dead` 1; fails the check above) | 0.53 / 0.49 | 0.48 | 3.2 | 1.9 | 9.1 | 4.4 | 19 % |
+| the same with 9 of 10 goes told and 1 lean in 20 | 0.52 / 0.47 | 0.42 | 3.1 | 2.5 | 9.5 | 4.6 | 19 % |
+| every go told, no lean ever (the most such word can bring) | 0.50 / 0.45 | 0.37 | 2.9 | 3.0 | 10.0 | 4.7 | 19 % |
+
+- Within the checks: the word as it is taken today brings 0.01 s on the lag measure, 0.06 s on when the picture has
+  begun, and half a percent of centring, and costs one more out-and-back move a minute and more motion while they
+  stand. The 0.02 s that are wanted are not in it.
+- Outside them: with `told_dead` 1 the lag for small moves is 0.05 s less, at 0.7 more hard pushes a minute and the
+  same extra out-and-back moves. A better detector helps less than one would hope: even one that is never wrong
+  ends at 0.09 s less, because it speaks 0.06 s after the move shows.
+- These lags are this simulator's (its readings are rougher than the real ones); the 0.12 s on the real picture is
+  another measure. The differences between the rows are what to read.
+
+`tools/shot-lab/shotsim.cpp` has the stand-in (`sure=2 sure_hit=0.7 sure_false=0.1 sure_lead=-0.06 sure_dir=1`).
+
 ## The live settings as set for Sunday (2 January)
 
 **Changed after this was written:** `margin_plan` 0.78 (here 0.93), `hard_price` 0.5 (0.6), `land_fade` 0.45 s (0.4).

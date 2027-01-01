@@ -431,7 +431,10 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		last--;
 	const bool end_seen = last >= -NBACK && last == kend - 1;
 	double v_end = 0.0, v_raw = 0.0; // his speed at the end of what is known: as the guess uses it, and as it is
-	double kept = 0.0, going = 0.0;  // 0 .. 1: he has kept going one way, it is a walk; and 'walk' of that
+	// Word on whether he is setting off, while it is fresh: -1 a lean for sure .. 0 no idea .. 1 he goes for sure
+	const bool told = set.with_him > 0.0f && kend <= 0 && t_h - sure_t < 0.4 && sure_t - t_h < 0.4;
+	const double lean_go = told ? 2.0 * sure_p - 1.0 : 0.0;
+	double kept = 0.0, going = 0.0; // 0 .. 1: he has kept going one way, it is a walk; and 'walk' of that
 	if (end_seen) {
 		const int span = std::max(1, (int)std::lround(std::max((double)set.speed_span, reach_s) / h));
 		int a = last;
@@ -477,13 +480,14 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	if (end_seen) {
 		// (a speed this small at the end of what is known is the jitter of his readings as likely as a move: it
 		// is not carried on into the guess)
-		if (set.guess_dead > 0.0f)
-			v_end -= std::max(-(double)set.guess_dead, std::min((double)set.guess_dead, v_end));
+		if (set.guess_dead > 0.0f) {
+			// (told that he goes: less of it, the start of the move is believed sooner)
+			const double dead = set.guess_dead * (lean_go > 0.0 ? 1.0 - set.told_dead * lean_go : 1.0);
+			v_end -= std::max(-dead, std::min(dead, v_end));
+		}
 	}
 	// Word on whether he is setting off, while it is fresh: his speed is then expected to last longer (he goes) or
 	// to end sooner (a lean) than by the speed alone.
-	const bool told = set.with_him > 0.0f && kend <= 0 && t_h - sure_t < 0.4 && sure_t - t_h < 0.4;
-	const double lean_go = told ? 2.0 * sure_p - 1.0 : 0.0; // -1 a lean for sure .. 0 no idea .. 1 he goes for sure
 	const double fade_told = told ? set.tail_fade * (1.0 + 0.6 * lean_go) : set.tail_fade;
 	// (word that he goes, and which way, before his place shows it: he is taken to be setting off, slowly at first)
 	const bool go_told = told && lean_go > 0.0 && sure_dir != 0 && end_seen && sure_dir * v_end > -0.02;

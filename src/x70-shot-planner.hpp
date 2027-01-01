@@ -100,6 +100,8 @@ struct shot_settings
 	float with_him = 0.0f;
 	float with_share = 1.0f;
 	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
+	float told_dead =
+		0.0f; // how much of guess_dead word that he goes takes away (1: all of it at p = 1; see sure())
 	// A walk (for no hold; optional, see docs/SHOT-PLANNER.md for what each buys and costs). Once he has kept going
 	// one way (from walk_from s on, fully walk_over s later), the picture is asked for at least the motor's own
 	// speed his way, up to his own ('walk' of it; what 'stand', 'ride', with_share and guess_dead take off his

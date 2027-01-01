@@ -130,7 +130,7 @@ The places that differ come right after a gap in the part, and until the next po
 
 - **It became four times cheaper first.** Rows are compared eight pixels at a time (`src/grey-compare.hpp`), and a position that is already worse than the best one is not counted to the end. On 22 clips with 48,357 pictures a search takes 0.050 ms instead of 0.216 (95 of 100 under 0.14 instead of 0.50). The places are the very same in 21 clips. In the other one three more pictures have a place, 0.1 small pixels from that of the whole picture. There the old search counted a position to the end although it was already worse than the best one, ran into what had been left out of the picture, and gave up the whole place for it.
 - **What the tracker refuses stays refused.** The place is told as a distance from the last one the tracker itself has taken, at most 0.15 s ago. If the tracker refused that one, nothing is told.
-- **Who is sure of a place:** 90 of 100 pictures get one (22 clips replayed; 83 to 88 with the real threads in real time, one clip). In the others the piece is lost until the next pose, as with the small thread, and the crop goes by the last places.
+- **Who is sure of a place:** 93 of 100 pictures get one (22 clips replayed, 50,724 pictures; the real threads in real time: 92 and 95 on two clips). It was 87. In the others the piece is lost until the next pose, and the crop goes by the last places. Why, and what was done about it, is below.
 - If another thread is just at work on the same pieces, the picture goes to the small thread, as before. Nothing waits.
 - **A second gate of the same kind** decides whether the PC can take it: 60 pictures tried first, then the same limits for the part and the search together. If it does not hold, the small thread does the search, as before. The hidden setting `program_places_at_once` forbids it when it is false.
 
@@ -145,6 +145,42 @@ What it gains, as far as it can be told without the recording of 31 December:
 | ... hardest push: a lean, a step, a walk (limit 0.35) | 0.321, 0.301, 0.274 | 0.329, 0.307, 0.280 |
 
 (In the log's rows the places are made from their smoothed path, with noise and with gaps like the real ones.) So it is 0.04 s. Taken off the 0.16 to 0.20 s measured on the recording, that makes 0.12 to 0.16 s: **the 0.12 s aimed at is the good end of it, and not proven.** In the loop test the pushes are 2 to 3 % harder.
+
+**Why a picture has no place.** Of 100 pictures, on the 22 clips:
+
+| | before | now |
+|---|---|---|
+| the piece fits only so-so, and its two halves are not where the whole is | 10.0 | 4.1 |
+| it fits badly (covered, blurred, turned fast), or the new pose is somebody else's | 1.7 | 1.5 |
+| a new pose, but no picture kept of its moment | 0.9 | 0.9 |
+| the follower has just started | 0.2 | 0.2 |
+| the end of the part that is made | 0.1 | 0.1 |
+| **together** | **13.0** | **6.8** |
+| the other thread is just at work on the pieces (real threads, one clip; comes on top) | 1.2 | 1.2 |
+
+Usually it is lost in one picture and the 4 to 7 after it go without as well, until the next pose. So it was neither the part's edge nor the other thread. In the largest group it is not the brightness either (2 % of the difference): one half sits about 2 small pixels aside, often each half another way. That is how a jacket opens, or a chest turns a little.
+
+- **So the picture before is asked too:** what they looked like 16 ms ago, looked for in this picture, each half by itself. If both halves are where the whole piece is, the place counts, up to a difference of 4000 instead of 2800. After a new pose the way the piece before has gone does the same.
+- **Each half by itself, because of people who walk across.** With the whole of the last picture as the witness even more places were found (95 of 100), and the place went along with somebody who walked past in front, by 11.6 small pixels. The test for that caught it; on the recordings it did not show. 288 more crossings were drawn, slow to fast, from both sides, stopping in front, in like clothes and others, 30 and 60 pictures a second: where the old version was right the new one is, and it is never further off than 0.3 small pixels more. Of its 877 additional places 134 are more than 3 small pixels off, next to places of the old version that are too (there the pose itself is wrong).
+- **On the 11 unseen clips** 88 became 93 of 100. The places are as exact as before (0.70 %), the steps from picture to picture smaller (rms 0.105 instead of 0.114 %, 99.9 of 100 under 1.09 instead of 1.24 %). With somebody drawn in who walks across (28 and 29 Nov): as long without their place, and as long on somebody else, as before.
+- **What got a little worse,** with the X70's own feed alone: the place against its own picture while walking (95 %) by 0 to 0.08 % of the width, and in one of the five unseen sets one face height jump more.
+- It costs 0.041 instead of 0.035 ms a search (four clips).
+- Tried and left out: looking for a lost piece again in the next pictures. It brings 0.2 of 100.
+
+**Can a place be younger than its picture?** No, not without paying for it.
+
+- In OBS there is nothing newer. Without buffering it throws away all but the newest picture before it draws ([`ready_async_frame`](https://github.com/obsproject/obs-studio/blob/master/libobs/obs-source.c)). The half picture between arrival and drawing is time in which nothing new has come. With "Buffering" on, newer pictures do wait, but in a list of OBS's own that no plugin can read.
+- The X70's own feed comes 50 to 70 ms later.
+- The place can be carried ahead by its own speed (a line through the last 0.1 s). On the log of 31 December, with the released settings:
+
+| ahead | follows after | rms push | hard pushes a minute | out and back |
+|---|---|---|---|---|
+| nothing | 0.316 s | 6.2 | 0.31 | 3.7 |
+| 15 ms | 0.296 s | 6.4 | 0.43 | 3.9 |
+| 30 ms | 0.279 s | 6.7 | 0.55 | 4.2 |
+| 50 ms | 0.252 s | 7.0 | 0.92 | 5.2 |
+
+That is the planner's own bargain once more, quicker against softer, so it is not built. What is left of the lag is the softness that was asked for.
 
 **What the tracking core has to do:** put the place on the stage when the filter asks where to look, before it answers, and leave out the same place when it comes a second time through the tracker. The filter hands it over with that question, so the interface number stays as it is and an older core simply does not read it.
 

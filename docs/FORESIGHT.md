@@ -171,7 +171,7 @@ So the threshold does not rest on 5 or 6 cuts any more. But all of this is one c
 **The plugin decides by itself whether the PC can take it** (`src/x70-places-gate.hpp`). After the smooth shot is switched on, 60 pictures are made, timed and thrown away. The tracker gets them only if
 
 - one takes under 0.5 ms on average, and 95 of 100 under 1.5 ms,
-- OBS needs less than 75 % of the time it has for a picture, or less than 90 % while it shows none late (under 0.1 % in the last 20 s), and
+- OBS needs less than 75 % of the time it has for a picture, or less than 90 % while it shows none late (under 0.1 % in the last 20 s; a single picture does not count, which in the first 17 s would be more than that), and
 - OBS does not show pictures late (from 2 %, as in the dock).
 
 This is checked with every picture. As soon as one of them fails, it stops at once, for five minutes, and is then tried again. The places then come from the X70's own feed. Every change is one line in OBS's log, with the numbers and the reason, and the line every minute ends like this:

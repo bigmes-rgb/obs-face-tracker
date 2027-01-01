@@ -2,6 +2,7 @@
 // all the time, off at once and for five minutes when it does not hold. Made-up costs, 60 pictures a second.
 //
 //   g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-places-gate.cpp -o tpg && ./tpg
+#include "../src/x70-late-pictures.hpp"
 #include "../src/x70-places-gate.hpp"
 #include <cstring>
 #include <string>
@@ -155,6 +156,26 @@ int main()
 		const result z = run(c, 100.0);
 		check(z.handed == 0, "it needs 95 %, none late: never handed on", z.handed, "0");
 	}
+	printf("== OBS needs 80 %% of its time; its own count of late pictures, from when it is switched on\n");
+	for (const int fps : {60, 30})
+		for (const int ones : {1, 2}) {
+			x70::places_gate g;
+			x70::late_pictures l;
+			uint32_t all = 5000, late = 7;
+			for (int i = 0; i < 40 * fps; i++) {
+				const double t = 100.0 + (double)i / fps;
+				all++;
+				late += i == 3 * fps || (ones == 2 && i == 4 * fps);
+				l.add(t, late, all);
+				g.step(t, 0.8f, l.show(), l.share_of_many());
+				if (g.make(t))
+					g.made(0.1f);
+			}
+			// (one picture of the first 480 is more than one in a thousand)
+			char what[100];
+			snprintf(what, sizeof what, "%d late after 3 s, at %d pictures a second: handed on", ones, fps);
+			check(g.hand_on() == (ones == 1), what, g.hand_on(), ones == 1 ? "1" : "0");
+		}
 	printf("== switched off and on again\n");
 	{
 		x70::places_gate g;

@@ -337,7 +337,7 @@ static void swing()
 	const auto at = [](double t) { // stands, and every 3 s it is swung round for a third of a second
 		const double p = std::fmod(t, 6.0), k = std::min(1.0, std::max(0.0, (p - 2.0) / 0.33)),
 			     b = std::min(1.0, std::max(0.0, (p - 5.0) / 0.33));
-		return 0.19f * (float)(k - b);
+		return 0.26f * (float)(k - b);
 	};
 	const auto see = [&](double t, double shown) {
 		x70::feed_thumb f;
@@ -354,7 +354,7 @@ static void swing()
 	for (int i = 0; i < 30 * 30; i++) {
 		const double t = i / 30.0;
 		m.own(see(t, t - 0.18));
-		x70::feed_thumb f = see(t, t - 0.12);
+		x70::feed_thumb f = see(t, t - 0.18 + 2.0 / 30);
 		x70::feed_cut(f, now);
 		if (i)
 			least = std::min(least, x70::feed_alike(last, now));

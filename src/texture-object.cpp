@@ -4,6 +4,7 @@
 #include <util/bmem.h>
 #include <dlib/array2d/array2d_kernel.h>
 #include "plugin-macros.generated.h"
+#include "x70-global-motion.hpp"
 #include "texture-object.h"
 
 static uint32_t formats_found = 0;
@@ -111,4 +112,17 @@ bool texture_object::get_dlib_rgb_image(dlib::matrix<dlib::rgb_pixel> &img) cons
 	SET_FORMAT(frame->format);
 
 	return true;
+}
+
+bool texture_object::get_grey(std::vector<uint8_t> &grey, int &w, int &h, int &factor, int target_w) const
+{
+	const struct obs_source_frame *frame = data->obs_frame;
+	if (!frame || (frame->format != VIDEO_FORMAT_BGRX && frame->format != VIDEO_FORMAT_BGRA))
+		return false;
+	factor = (int)frame->width / (target_w > 0 ? target_w : 240);
+	if (factor < 1)
+		factor = 1;
+	x70::gm_shrink_bgrx(frame->data[0], (int)frame->width, (int)frame->height, (int)frame->linesize[0], factor,
+			    grey, w, h);
+	return w > 16 && h > 16;
 }

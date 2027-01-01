@@ -1,0 +1,17 @@
+# A site block of its own in /etc/caddy/Caddyfile, so no other site's block is touched. Give it a host name that
+# points at this machine (a DNS record, e.g. logs.<your domain>); Caddy gets its certificate by itself.
+# Check before reloading:  caddy validate --config /etc/caddy/Caddyfile
+logs.example.org {
+	request_body {
+		max_size 2MB
+	}
+	reverse_proxy 127.0.0.1:8091
+}
+
+# Or, inside an existing site's block (only /x70/* goes to the receiver):
+#	handle /x70/* {
+#		request_body {
+#			max_size 2MB
+#		}
+#		reverse_proxy 127.0.0.1:8091
+#	}

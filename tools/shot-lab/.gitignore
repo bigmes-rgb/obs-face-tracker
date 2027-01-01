@@ -1,0 +1,11 @@
+# built here, and private data
+shotsim
+replay
+testlab
+testlab.cpp
+shotsim-params.inc
+sets.json
+sw/
+recordings/
+*.bin
+__pycache__/

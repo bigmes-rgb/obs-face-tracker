@@ -100,6 +100,34 @@ struct shot_settings
 	float with_him = 0.0f;
 	float with_share = 1.0f;
 	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
+	// A walk (for no hold; optional, see docs/SHOT-PLANNER.md for what each buys and costs). Once he has kept going
+	// one way (from walk_from s on, fully walk_over s later), the picture is asked for at least the motor's own
+	// speed his way, up to his own ('walk' of it; what 'stand', 'ride', with_share and guess_dead take off his
+	// speed is for the first moment of a move, when it may still be a lean). And it closes what it is behind him: by
+	// the distance over close_s seconds, never faster than close_share of the speed it is asked for anyway, so not
+	// while he stands. walk 0 / close_s 0: not used.
+	float walk = 0.0f;
+	float close_s = 0.0f;
+	float close_share = 0.33f;
+	float walk_from = 0.2f; // s he has to have kept going before any of that, and over how long it comes in
+	float walk_over = 0.3f;
+	float walk_after = 0.0f; // ... and how far he has to have gone that way (widths) before 'walk'
+	// In a walk the motor is taken to keep following him (0 .. 1: its speed goes towards this much of his own, slowly
+	// from standing) where the plan looks beyond the head's newest report (cam_guess), and not to stop there.
+	float cam_follows = 0.0f;
+	// Going on to him (for no hold): when he stops and the picture is still behind him, it keeps what it has of its own
+	// speed, fading over land_fade seconds, and comes to him over land_s seconds: it arrives on him instead of
+	// stopping short. It never speeds up for this, so a picture that stands stays. land_s 0: not used.
+	float land_s = 0.0f;
+	float land_fade = 0.5f;
+	float land_after = 0.10f; // ... only after he has gone this far one way (widths) for walk_from + walk_over s
+	float land_to = 0.0f;     // ... and it comes to within this of him (widths), not all the way
+	// Letting him come (for no hold): while he moves back TOWARDS the middle of the picture it does not go with him
+	// (1: not at all, until he is within a hundredth of the width of the middle). 0: not used.
+	float come = 0.0f;
+	// Never behind the camera (for no hold): the price, per width squared and second, of the picture looking to the
+	// far side of the camera's middle from him, where the crop shows him further off than no crop would. 0: not used.
+	float not_behind = 0.0f;
 	static shot_settings pan() { return shot_settings(); }
 	// The stream NOT held back: the picture goes out as it comes in, and the news of him is older than the frame asked
 	// for (about 0.12 s today). The plan is then made on a guess of where he goes from his newest reading, and the
@@ -195,6 +223,9 @@ private:
 	double jit_deg = 0.0; // the jitter of his readings lately: how far one lies off the line through the two before
 	int jit_n = 0;
 	double reach_s = 0.0; // s his readings are smoothed over at least (from their jitter; see speed_noise)
+	int walk_dir = 0;     // he keeps going this way (0: he stands) ...
+	double walk_time = 0.0, walk_dist = 0.0, still_time = 0.0, walk_here = 0.0; // ... for so long, so far (widths)
+	double land_allow = 0.0;                // widths / s the picture may keep to go on to him
 	double last_raw = 0.0, last_rate = 0.0; // the crop at the last frame before the margin bends it, and its speed
 	bool blind = false;
 	double ease = 0.0, ease_v = 0.0, ease_t0 = -1e18;

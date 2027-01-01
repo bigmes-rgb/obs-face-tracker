@@ -2,6 +2,94 @@
 
 `src/x70-shot-planner.hpp/.cpp`, tests in `tests/test-x70-shot.cpp`.
 
+## The live settings as set for Sunday (2 January)
+
+**The live settings now pass the plugin's loop test** (`tests/test-x70-v2.cpp`, "smooth-shot", on the plugin's
+branch: the real law, a simulated head, a lean, a step, a walk of half a picture, a walk with the head's reports
+missing, Release), **all eleven conditions, and all of this branch's own checks. They centre better than the
+"with-them" settings of 1 January and pay for it with more out-and-back moves, more motion while the person stands
+and a little more push. Several conditions are met by a hair.**
+
+That test showed what the logs had not: in a long walk "with-them" left the person further off than the camera alone
+(9.4 % against 6.4 %), and after the head's reports had dropped out the picture sat on the far side of the camera
+from them for seconds. What changed in `shot_settings::live()`:
+
+- **Never behind the camera** (`not_behind`): a picture that looks to the far side of the camera's middle from the
+  person is drawn back to the camera's middle. The crop can then not show them further off than no crop would, apart
+  from a moment.
+- **In a real walk the picture is not slower than the motor** (`walk`, after they have gone 15 % of the width one
+  way), and the plan takes the motor to keep following them instead of stopping (`cam_follows`).
+- **It closes what it is behind while it moves** (`close_s`) **and goes on to them when they stop** (`land_s`,
+  `land_fade` 0.4 s), only after a real walk or step (half a second and a tenth of the width one way), not after a
+  lean.
+- More of the room in the plan (`margin_plan` 0.93) and a higher price on hard pushes (`hard_price` 0.6).
+- When nobody is followed any more the crop now comes all the way back to the middle (it used to stall within a
+  few hundredths of it).
+- The soft start on word that they are going (`sure`, not used by the plugin yet) is gentler (`go_speed` 0.09), so
+  that a wrong word costs less.
+
+The loop test (off the middle in % of the width; the camera alone in brackets):
+
+| | "with-them" | as set | wanted |
+|---|---|---|---|
+| a walk of half a picture, then standing | 9.4 (6.4) | 5.4 (6.4) | under 0.85 of the camera's: 0.83 |
+| ... at the worst | 19.3 (18.1) | 15.5 (18.1) | under 0.9: 0.85 |
+| a step | 4.3 (4.3) | 2.7 (4.3) | under 0.9: 0.64 |
+| a lean and back | 1.4 (2.6) | 1.3 (2.6) | |
+| all of it | 6.1 (4.7) | 3.9 (4.7) | under 0.85: 0.83 |
+| sets off after them | 0.33 s (0.60) | 0.35 s | under 0.36 |
+| hardest push: lean, step, walk | 0.37 | 0.32 | under 0.35 |
+| a walk with the head's reports missing | 9.7 (6.5) | 7.8 (6.5) | (only its push is checked) |
+
+The real logs and the simulator (columns as in "Centring" below):
+
+| | off | >12 % | after a stop | lag all / small | begun after | hard | standing | moves | push | back |
+|---|---|---|---|---|---|---|---|---|---|---|
+| late 31 Dec (tuning), news 0.06: camera alone | 4.65 | 6.1 | 5.2 | 0.95 / 0.95 | 1.38 | 3.8 | 10 %, 0.66 / 1.94 | 7 | 5.7 | 1.1 |
+| ... "with-them" | 3.26 | 3.6 | 5.7 | 0.34 / 0.38 | 0.43 | 0.9 | 9 %, 0.50 / 1.14 | 12 | 6.0 | 1.7 |
+| ... **as set** | 2.75 | 2.5 | 4.2 | 0.38 / 0.42 | 0.40 | 1.5 | 10 %, 0.60 / 1.49 | 12 | 7.0 | 2.2 |
+| 31 Dec (the judge), news as logged: camera alone | 5.11 | 6.1 | 7.5 | 0.96 / 0.93 | 1.52 | 3.2 | 20 %, 1.05 / 3.42 | 12 | 6.9 | 2.2 |
+| ... "with-them" | 3.75 | 2.5 | 7.8 | 0.44 / 0.43 | 0.50 | 0.7 | 17 %, 0.79 / 2.06 | 21 | 6.5 | 3.1 |
+| ... **as set** | 3.34 | 1.3 | 4.6 | 0.51 / 0.48 | 0.50 | 1.0 | 21 %, 1.06 / 3.10 | 21 | 7.3 | 4.4 |
+| ... as set, news 0.06 | 3.26 | 1.1 | 5.0 | 0.41 / 0.41 | 0.43 | 1.4 | 20 %, 0.94 / 2.69 | 21 | 7.4 | 4.5 |
+| 27 Dec: "with-them" | 5.71 | 13.1 | 4.2 | 0.47 / 0.44 | 0.47 | 5.9 | 21 %, 1.41 / 3.39 | 27 | 11.7 | 2.9 |
+| ... **as set** | 4.79 | 9.6 | 2.7 | 0.50 / 0.47 | 0.47 | 4.8 | 26 %, 1.59 / 4.23 | 28 | 11.8 | 3.9 |
+| the simulator, held out, news 0.12: motor alone | 5.2 | 9.2 | | 0.88 / 0.88 | | 3.8 | 21 %, 1.14 / 3.27 | 13 | 9.1 | 2.6 |
+| ... "with-them" | 4.7 | 7.2 | | 0.59 / 0.56 | | 1.5 | 15 %, 0.85 / 1.98 | 17 | 8.3 | 2.9 |
+| ... **as set** | 3.8 | 3.9 | | 0.63 / 0.60 | | 1.3 | 18 %, 1.06 / 2.83 | 17 | 9.0 | 3.4 |
+
+What it costs against "with-them", plainly:
+
+- **Out-and-back moves:** 4.4 a minute against 3.1 on the judge (the camera alone 2.2), 2.2 against 1.7 on the
+  tuning log. Going on to the person only after a real walk, and riding the motor's speed only after 15 % of the
+  width, brought this down from 6.9 and 7.2 for the first versions; it did not bring it to where it was.
+- **Motion while they stand:** as much as the camera alone has (21 % of the time on the judge, drift 1.06 / 3.10 %
+  of the width a second), where "with-them" had less (17 %, 0.79 / 2.06).
+- **Push:** rms 7.3 against 6.5 on the judge, a little above the camera alone (6.9); hard pushes 1.0 a minute against
+  0.7 (the camera alone 3.2), still none while they stand.
+- **The lag measure** is 0.04 to 0.07 s higher. The start of a move is not later (begun after 0.50 s on the judge in
+  both, 0.40 against 0.43 on the tuning log); what the measure counts is the picture's travel after they stop.
+- Late travel on the judge 23 against 12 (the camera alone 31).
+
+What is met only just, and what is not:
+
+- The loop test's lag is 0.350 s and the limit 0.36: one frame. A higher price on hard pushes (0.7) makes it 0.367.
+- This branch's check "wrong word on a lean: softly" is at 0.296 of 0.30, and needed the gentler `go_speed`.
+- The loop's "all of it" 0.833 and walk 0.832 against 0.85. With `land_fade` 0.35 instead of 0.4 both fail.
+- So softness (hardest push under 0.35), lag (under 0.36) and centring in a walk (under 0.85 of the camera's) can
+  just be had together here, with nothing to spare. If one has to give, I would give the lag: it is one frame of a
+  measure that counts following through as lateness.
+- **Not met, and not asked by a condition:** in the walk with the head's reports missing the picture is still further
+  off than the camera alone (7.8 % against 6.5 %, at the worst 26.0 against 23.8). While the reports are missing
+  the crop is held, on purpose; it is not set against a guess of where the head points.
+- The aims of the message before (over 12 % off under 1 %, walking error down by a third) are not met on the logs:
+  over 12 % off is 2.5 % on the tuning log (1.3 on the judge); walking error 5.7 from 6.3.
+
+`tools/shot-lab/candidates.json` has "as-set" (nothing changed), "with-them" (1 January), "waits", "lands",
+"lands-fully" and "looks-ahead" for clips: `tools/shot-lab/real.py <log> set=<name> path=crop.csv`.
+
+The sections below are the account of 1 January and of the "with-them" settings; their tables are of those settings.
+
 ## Verdict, 1 January: the live crop, nothing held back
 
 **With no delay at all, the crop takes the lateness down by half and keeps the softness: on the real logs the picture
@@ -17,6 +105,109 @@ still zone. While they stand or sway the same price holds the picture back. Thei
 as their own measured jitter asks for (`speed_noise`), so steady news is used as fresh as it comes and rough news
 does not make the picture restless.
 
+### Centring: why the crop's room is not used up (added 1 January, late)
+
+The plugin session found that on longer walks the picture rides behind the person and leaves the crop's room unused.
+That is so, and I looked for a fault. There is one small one; the rest is two things the room is needed for. **With
+nothing else allowed to get worse, centring cannot be improved by more than about 0.15 % of the width. Beyond that
+every tenth is paid in out-and-back moves and motion while they stand, and the far end of that road is the spring.
+At that point the settings were left unchanged and the new behaviours were options; the plugin's loop test then
+decided for some of them, see the section above.**
+
+Where the mean of 3.26 % comes from (the late part of 31 December, 61 minutes followed, news 0.06 s old; this is the
+tuning log, `service-2026-12-31-late`): while they move (26 % of the time) they are 5.7 % off and that makes 1.50 of
+the 3.26; in the first 0.7 s after they stop 0.69; 0.7 to 2 s after 0.48; 2 to 5 s after 0.35; standing longer than
+that (35 % of the time) they are 0.7 % off, 0.24. So as much is lost after a walk as in it.
+
+1. **In a walk the room goes to the motor's late, hard start.** One of the long walks named (evening clock 9611),
+   traced with the picture asked for their whole speed: they set off at 28 % of the width a second; the picture
+   starts 0.2 s later; the motor stands for a full second and then goes from nothing to 27 % a second in 0.4 s. By
+   then the picture has used its room and is nearly standing at the margin (1.4 % a second); it takes the motor's
+   start softly, and while it does the motor runs under it and the room is given back (7.4 % to 3.1 % in half a
+   second; with the settings as they are 6.4 % to nothing in a second). From there the motor catches up at 25 % a second while they
+   walk at 18: to win the room back the picture would have to go faster than the motor, half again as fast as they
+   do. A picture that kept its room through this would copy the motor's start, which is the hard push the crop is
+   there to take out. (With 8 % of room used at once and with no regard for smoothness, walking error could be 2.5 %
+   instead of 6.3 %, and the time beyond 12 % off 1.4 % instead of 3.6 %: "under 1 %" is out of reach on this log for
+   any crop.)
+   *The fault:* beyond the head's newest report the plan took the camera to slow down and stop within a third of a
+   second, also in a steady walk, and braked the picture for a wall that was not coming. `cam_follows` 1 takes the
+   motor to keep following them; `walk` 1 asks the picture, once they have kept going, for at least the motor's own
+   speed their way (candidate "rides"). Going at their whole speed as soon as they have kept going was tried first
+   and is wrong: the motor has not started yet, the picture runs into the margin and stops (1.5 to 3.8 hard pushes a
+   minute instead of 0.9).
+2. **After a stop the picture waits, on purpose.** The motor arrives a second later and leaves them about 4 % off (its
+   own comfort zone); the picture stands meanwhile, and they stay 4 to 6 % off until the slow drift has closed it.
+   Going on to them instead (`land_s`, `land_fade`: the picture keeps what it has of its own speed, fading, and
+   arrives on them; candidate "lands") centres them, and is a move after they have stopped. When they step back, as
+   people do, it has to come back too.
+
+The curve, on the tuning log (news 0.06 s). "After a stop" = off-centre 1.5 s after they have stopped, if they still
+stand. "Begun after" = from the start of a move from standing until the picture moves (52 such moves, median):
+
+| | off | >12 % | walking | after a stop | lag all / small | begun after | hard | standing | moves | push | back |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| the camera alone | 4.65 | 6.1 | 7.6 | 5.2 | 0.95 / 0.95 | 1.38 | 3.8 | 10 %, 0.66 / 1.94 | 7 | 5.7 | 1.1 |
+| **as it is ("with-them")** | 3.26 | 3.6 | 6.3 | 5.7 | 0.34 / 0.38 | 0.43 | 0.9 | 9 %, 0.50 / 1.14 | 12 | 6.0 | 1.7 |
+| rides | 3.12 | 3.3 | 6.1 | 5.5 | 0.35 / 0.38 | 0.42 | 0.9 | 9 %, 0.53 / 1.16 | 12 | 6.2 | 2.0 |
+| rides and closes (`close_s` 2) | 3.07 | 3.1 | 6.0 | 5.3 | 0.35 / 0.38 | 0.42 | 1.1 | 9 %, 0.52 / 1.12 | 13 | 6.4 | 2.1 |
+| ... and lands, fading over 0.25 s | 2.88 | 3.0 | 5.9 | 4.7 | 0.37 / 0.41 | 0.40 | 1.1 | 11 %, 0.60 / 1.50 | 12 | 6.6 | 2.5 |
+| ... over 0.5 s ("lands") | 2.72 | 2.9 | 5.8 | 3.8 | 0.39 / 0.43 | 0.40 | 1.2 | 14 %, 0.69 / 1.89 | 12 | 6.6 | 3.0 |
+| ... over 1 s | 2.57 | 2.9 | 5.9 | 2.4 | 0.41 / 0.45 | 0.40 | 1.4 | 16 %, 0.80 / 2.33 | 12 | 6.6 | 3.5 |
+| ... over 2 s ("lands-fully") | 2.50 | 2.9 | 5.9 | 1.7 | 0.43 / 0.46 | 0.38 | 1.6 | 18 %, 0.88 / 2.65 | 11 | 6.7 | 3.7 |
+
+The judge (31 December, the first part; not tuned on, only reported; news as logged, 0.13 s):
+
+| | off | >12 % | walking | after a stop | lag all / small | begun after | hard | standing | moves | push | back |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| the camera alone | 5.11 | 6.1 | 5.8 | 7.5 | 0.96 / 0.93 | 1.52 | 3.2 | 20 %, 1.05 / 3.42 | 12 | 6.9 | 2.2 |
+| **as it is ("with-them")** | 3.75 | 2.5 | 4.8 | 7.8 | 0.44 / 0.43 | 0.50 | 0.7 | 17 %, 0.79 / 2.06 | 21 | 6.5 | 3.1 |
+| rides | 3.53 | 2.3 | 4.7 | 7.3 | 0.44 / 0.44 | 0.50 | 0.7 | 18 %, 0.87 / 2.33 | 22 | 6.9 | 4.6 |
+| lands | 3.18 | 2.0 | 4.6 | 5.1 | 0.51 / 0.51 | 0.47 | 1.6 | 29 %, 1.29 / 3.51 | 20 | 7.6 | 6.9 |
+| lands-fully | 3.01 | 2.0 | 4.8 | 1.9 | 0.54 / 0.54 | 0.47 | 2.1 | 37 %, 1.72 / 4.60 | 19 | 8.0 | 9.0 |
+
+(With news 0.06 s old the same rows read 3.71 / 3.49 / 3.11 / 2.92 % off and 0.37 / 0.38 / 0.44 / 0.48 s for small
+moves.) The simulator, held out, news 0.12 s: off 4.7 / 4.2 / 3.5 / 3.3, out-and-back 2.9 / 3.8 / 5.2 / 6.1 a minute,
+moving while they stand 15 / 16 / 26 / 32 % of the time, late travel 26 / 30 / 43 / 54.
+
+- The start of a move does not change in any of them (0.40 to 0.43 s on the tuning log). What the lag measure loses
+  with landing (0.38 to 0.43 s) is the picture's travel after they have stopped, which it counts as late.
+- The walks themselves gain little in every variant (6.3 to 5.8): see 1. above.
+- On the judge, where they move about more, landing is expensive: 6.9 out-and-back moves a minute against 3.1, moving
+  29 % of the time they stand against 17 %. Landing fully is the spring again (the spring there: 2.6 % off, 42 %,
+  10.5 a minute).
+- Also tried on the tuning log, and no better: closing faster while they walk (up to their whole speed on top:
+  3.0 % off, hard pushes 1.5); more of the room in the plan (`margin_plan` 0.85: 2.6 % with landing, hard pushes
+  1.7); a slow drift towards them whenever they stand (0.8 to 1 % of the width a second: 3.05 to 3.09 % off, and
+  nothing after a stop); the plan looking a whole second beyond the head's reports (fewer hard pushes, 0.4 a minute,
+  and no use of the room at all); a motor that starts sooner or pulls harder under the crop (the simulator: no change).
+- A search of all of these with "nothing worse than now" as conditions was stopped after 64 candidates: none met the
+  conditions with less than 3.68 % off on its first half hour, where the settings as they are give 3.68.
+
+**What I would do:** leave it as it is, and let the eye decide between "with-them" and "lands" on a clip
+(`tools/shot-lab/real.py <log> set=lands path=crop.csv`). If a picture that arrives on the person is liked in spite of
+the extra moves, "lands" with a fade of a quarter to half a second is the place on the curve to take. Not "rides" by
+itself: it buys 0.2 % for 1.5 more out-and-back moves a minute on the judge.
+
+**The hard pushes of 27 December** (5.9 a minute with the crop, 14.9 for the camera alone; `tools/shot-lab/hard.py`):
+1.5 a minute go the way the person is going at more than 8 % of the width a second (they move fast that day, up to
+40 % a second); 1.5 are at moments when their recorded place moves more than 1.2 % of the width between two frames;
+1.5 have the crop at its margin; 0.5 are the camera jolting with the crop already out; 0.4 fall while they stand by
+the looser count used here (the picture still moving with the motor's catch-up after a walk); 0.5 other. Ours are the
+ones at the margin, and they belong to that day's lazier motor, which left the person more than 12 % off a seventh
+of the time. Less of the room in the plan (`margin_plan` 0.6) takes few of them out (1.2 a minute at the margin, 5.6
+in all). The plan looking a whole second beyond the head's reports instead of half (`cam_guess` 1, candidate
+"looks-ahead") takes most hard pushes out: 2.0 a minute in all on 27 December, 0.1 on the judge (from 0.7), push 5.6
+(from 6.5). Its price is the room it then keeps free: on the judge 3.9 % off instead of 3.7 and 3.3 % of the time
+beyond 12 % instead of 2.5, with the same lag for small moves; on 27 December 0.07 s more lag. Centring was asked
+for first, so the settings stay; it is the softer choice if that is wanted.
+
+**News that is now fresher, now older.** The age of the news switching between 0.05 and 0.14 s for two seconds at a
+time shows no bump: on made-up movement the picture stands through it while the person stands (push 0.002
+widths/s2), a walk is as soft as with steady news (hardest push 0.18 against 0.17), nothing turns back (a check in
+`./test-x70-shot live`); on the held-out recordings a switch every 10 s leaves every measure where it is with
+steady news 0.05 s old.
+
 ### The numbers
 
 Columns: **lag** = how long after the person's speed the picture's speed comes (where the two go together best), all
@@ -28,7 +219,7 @@ and how fast it drifts (mean / 90th percentile, % of the width a second). **move
 **push** = rms acceleration, % of the width/s2. **back** = out-and-back moves a minute. Smaller is better everywhere.
 
 The real service of 31 December (16 minutes followed, today's Lively motor as it really moved; never used in any
-search; `tools/shot-lab/real.py`):
+search, but looked at while designs were compared, see "Not proven"; `tools/shot-lab/real.py`):
 
 | | lag | off | >12 % | late | hard | standing | moves | push | back |
 |---|---|---|---|---|---|---|---|---|---|
@@ -208,8 +399,10 @@ The simulator, held out, the motor alone / with the live crop:
 `tools/shot-lab/real.py <service.csv> set=with-them path=crop.csv` writes the crop's path for a service log: for every
 outgoing frame (60 a second, the stretches the person was followed) the moment it shows on the log's clock and the
 crop's offset from the middle of the camera's picture, in degrees and as a share of the outgoing width.
-`set=waits` gives the second candidate: the earlier live settings, which wait until the person has left the still
-zone (later, fewest moves, softest). The two with the camera alone are the three pictures to compare.
+`set=as-set` is what `live()` gives now, `set=with-them` the settings of 1 January; `set=waits` the earlier live
+settings, which wait until the person has left the still zone (later, fewest moves, softest); `set=lands` and
+`set=lands-fully` the first pictures that went on to the person when they stop (see "Centring" above);
+`set=looks-ahead` the softer one. With the camera alone these are the pictures to compare.
 
 ### Other live designs tried
 
@@ -229,8 +422,8 @@ zone (later, fewest moves, softest). The two with the camera alone are the three
 `tests/test-x70-shot.cpp` has a set of checks for the stream not held back, on made-up movement: the picture sets
 off soon after the person on a quick step and on a walk, sooner with news that is not old and almost with them when
 told ahead; softly; hardly goes after a lean; drifts so slowly in a sway that nobody sees it; never turns back;
-found again without a jump; the head's reports lost; a cut; the frames' clock 30 ms off; old and rough news; the
-margin; tilt; smoothness; no memory; cost.
+found again without a jump; the head's reports lost; a cut; the frames' clock 30 ms off; news now 0.05 s old, now
+0.14 s; old and rough news; the margin; tilt; smoothness; no memory; cost.
 
 ```
 ./test-x70-shot               # the released checks, held back 2 s: all pass, unchanged
@@ -252,7 +445,15 @@ that is not old 0.28 s).
 - The `sure` input was tried with word made from the truth only. Nothing produces such word yet.
 - Tilt live is as before (its own settings, not "with them"), checked on made-up nods, bows and sitting down only.
 - The settings were searched on one service (and the same movement in a wider shot) and judged on five others and on
-  two real logs; the 31 December log was never searched on.
+  two real logs.
+- **The 31 December log is not a clean judge.** It was never in a search, and no number was tuned on it. But I looked
+  at it while choosing: the "with them" settings were picked as the direction after I had seen their result on it
+  beside the earlier ones, and it was this log that showed a fixed smoothing to cost a tenth of a second, which is
+  why the smoothing now follows the measured jitter (its one number, `speed_noise`, was then set by the made-up
+  checks). What came after that, the centring work above, used the late part of that evening for choosing and this
+  log only for the table.
+- The spring's rows were made with the first version of `tools/live_spring.cpp` on my traces of 60 rows a second, of
+  which it read every second one: 30 readings a second, as in the corrected tool, but without its later filter.
 
 `tools/shot-lab/` has the tools all this was made with (no recordings).
 

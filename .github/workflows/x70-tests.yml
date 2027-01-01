@@ -187,6 +187,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-late-pictures.cpp -o test-x70-late-pictures
           ./test-x70-late-pictures
+      - name: May the tracker have the program's pictures on this computer (tried first, measured all the time)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-x70-places-gate.cpp -o test-x70-places-gate
+          ./test-x70-places-gate
       - name: The picture goes into the person detector whole, with some grey beside it
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-person-detect-fit.cpp -o test-person-detect-fit

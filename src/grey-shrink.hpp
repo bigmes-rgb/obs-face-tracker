@@ -11,6 +11,13 @@
 
 namespace x70 {
 
+// The part of a small picture that was made: w x h small pixels from x0, y0 on, of a whole one of full_w x full_h.
+struct small_part
+{
+	int x0 = 0, y0 = 0, w = 0, h = 0, full_w = 0, full_h = 0;
+	static small_part whole(int w, int h) { return {0, 0, w, h, w, h}; }
+};
+
 // luma: the first brightness value, 'step' bytes apart in a row (1: NV12 and the like, 2: YUY2, UYVY, P010; 4: one
 // colour of BGRA), rows 'stride' bytes apart (negative: bottom row first). out: w x h values.
 inline void grey_shrink4(const uint8_t *luma, int step, ptrdiff_t stride, int width, int height,
@@ -62,6 +69,19 @@ inline void grey_shrink4(const uint8_t *luma, int step, ptrdiff_t stride, int wi
 			o[x] = (uint8_t)((s + 8) >> 4);
 		}
 	}
+}
+
+// Only a part of it: the same values as the whole one has there. Nothing when it is not inside the picture.
+inline bool grey_part4(const uint8_t *luma, int step, ptrdiff_t stride, int width, int height, const small_part &at,
+		       std::vector<uint8_t> &out)
+{
+	if (at.full_w != width / 4 || at.full_h != height / 4 || at.x0 < 0 || at.y0 < 0 || at.w <= 0 || at.h <= 0 ||
+	    at.x0 + at.w > at.full_w || at.y0 + at.h > at.full_h)
+		return false;
+	int w, h;
+	grey_shrink4(luma + (ptrdiff_t)(4 * at.y0) * stride + (ptrdiff_t)(4 * at.x0) * step, step, stride, 4 * at.w,
+		     4 * at.h, out, w, h);
+	return true;
 }
 
 } // namespace x70

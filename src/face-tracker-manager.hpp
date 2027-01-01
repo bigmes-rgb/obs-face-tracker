@@ -131,9 +131,10 @@ public:
 	void post_render();
 	void update(obs_data_t *settings);
 	// A picture of the programme while it shows this camera's own shot (follower_thread::see_programme), which comes
-	// sooner than the camera's own feed; is one of use now? (OBS's video thread.)
-	bool wants_programme();
-	void see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since);
+	// sooner than the camera's own feed. Is the one that shows moment t of use, and which part of it
+	// (follower_thread::programme_part)? Then see_programme() with that part. (OBS's video thread.)
+	bool wants_programme(double t, x70::small_part &at);
+	void see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since);
 
 	static void get_properties(obs_properties_t *);
 	static void get_defaults(obs_data_t *settings);

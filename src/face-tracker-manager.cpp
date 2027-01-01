@@ -645,27 +645,31 @@ void face_tracker_manager::stage_to_follower()
 }
 
 // The programme shows the camera's own shot, and sooner than its own feed does.
-bool face_tracker_manager::wants_programme()
+bool face_tracker_manager::wants_programme(double t, x70::small_part &at)
 {
 #ifdef WITH_NCNN
 	// (the places are in the pixels of the picture analysed: it has to be the whole one)
-	return follow && follow_on && (double)os_gettime_ns() * 1e-9 >= carry_again &&
-	       detector_engine == engine_person && presenter.following() && crop_cur.x0 == 0 && crop_cur.y0 == 0 &&
-	       crop_cur.x1 > 0 && crop_cur.y1 > 0 && pace.alone((double)os_gettime_ns() * 1e-9);
+	// (and the same shape as the camera's own, or it is not the same picture)
+	const double now = (double)os_gettime_ns() * 1e-9;
+	return follow && follow_on && now >= carry_again && detector_engine == engine_person && presenter.following() &&
+	       crop_cur.x0 == 0 && crop_cur.y0 == 0 && crop_cur.x1 > 0 && crop_cur.y1 > 0 && at.full_w > 0 &&
+	       at.full_h > 0 &&
+	       fabsf((float)at.full_w * (float)crop_cur.y1 / ((float)at.full_h * (float)crop_cur.x1) - 1.0f) < 0.02f &&
+	       pace.alone(now) && follow->programme_part(t, (int)crop_cur.x1, at);
 #else
+	(void)t, (void)at;
 	return false;
 #endif
 }
 
-void face_tracker_manager::see_programme(std::vector<uint8_t> &&grey, int w, int h, double t, double since)
+// (right after wants_programme() said yes, for the part it named)
+void face_tracker_manager::see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since)
 {
 #ifdef WITH_NCNN
-	// the same shape as the camera's own picture, or it is not the same picture
-	if (w > 0 && h > 0 && wants_programme() &&
-	    fabsf((float)w * (float)crop_cur.y1 / ((float)h * (float)crop_cur.x1) - 1.0f) < 0.02f)
-		follow->see_programme(std::move(grey), w, h, t, since, (int)crop_cur.x1);
+	if (follow && grey.size() == (size_t)at.w * (size_t)at.h)
+		follow->see_programme(std::move(grey), at, t, since, (int)crop_cur.x1);
 #else
-	(void)grey, (void)w, (void)h, (void)t, (void)since;
+	(void)grey, (void)at, (void)t, (void)since;
 #endif
 }
 

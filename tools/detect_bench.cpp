@@ -193,13 +193,14 @@ int main(int argc, char **argv)
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {
-		{"model", "tiny"},  {"look_ms", "50"},   {"pipe_ms", "33"},   {"follow", "1"},   {"carry", "0"},
-		{"carry_ms", "33"}, {"carry_k", "2"},    {"prog_ms", "0"},    {"prog_hz", "60"}, {"prog_phase", "0"},
-		{"prog_cmd", ""},   {"prog_err", "0"},   {"prog_look", ""},   {"manual", "1"},   {"cam", "1"},
-		{"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},   {"pace", "1"},
-		{"look_share", ""}, {"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},   {"cache", ""},
-		{"key", ""},        {"fps", "30"},       {"win", ""},         {"win_w", "400"},  {"fol_pose", "1"},
-		{"loop", "0"},      {"truth", ""},       {"session", ""}};
+		{"model", "tiny"},   {"look_ms", "50"}, {"pipe_ms", "33"}, {"follow", "1"},    {"carry", "0"},
+		{"carry_ms", "33"},  {"carry_k", "2"},  {"prog_ms", "0"},  {"prog_hz", "60"},  {"prog_phase", "0"},
+		{"prog_cmd", ""},    {"prog_err", "0"}, {"prog_look", ""}, {"prog_part", "1"}, {"prog_turns", ""},
+		{"prog_k", "1"},     {"manual", "1"},   {"cam", "1"},      {"crop_h", "0"},    {"interval", "0.1"},
+		{"pose_ms", "0"},    {"fol_ms", "0"},   {"pace", "1"},     {"look_share", ""}, {"fol_share", ""},
+		{"quick_share", ""}, {"alert_s", ""},   {"cache", ""},     {"key", ""},        {"fps", "30"},
+		{"win", ""},         {"win_w", "400"},  {"fol_pose", "1"}, {"loop", "0"},      {"truth", ""},
+		{"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -365,10 +366,12 @@ int main(int argc, char **argv)
 	const bool carry_on = opt["carry"] == "1" && fol_pose;
 	const double carry_s = atof(opt["carry_ms"].c_str()) * 1e-3;
 	const int carry_k = atoi(opt["carry_k"].c_str());
-	body_carry carry;
+	body_carry carry, carry_prog; // to the own pictures, and to the programme's
 	// The programme picture: the same scene from another cable, prog_ms earlier, prog_hz a second. prog_cmd prints its
 	// pictures, grey, W x H, 60 a second from the clip's start; prog_look: "gain,offset,blur,shift,scale" makes it look
-	// different from the X70's own; prog_err: how wrong the offset between the feeds is taken, ms
+	// different from the X70's own; prog_err: how wrong the offset between the feeds is taken, ms; prog_k: how many times
+	// as wide and high they are; prog_part: only the part around the body is made, as in the plugin, or (0) all of it;
+	// prog_turns: "a,b": the tracker gets them for a seconds and then for b seconds not
 	const double prog_s = atof(opt["prog_ms"].c_str()) * 1e-3, prog_err = atof(opt["prog_err"].c_str()) * 1e-3;
 	const int prog_step = atoi(opt["prog_hz"].c_str()) > 30 ? 1 : 2;
 	const int prog_phase = prog_step > 1 ? atoi(opt["prog_phase"].c_str()) : 0;
@@ -376,8 +379,14 @@ int main(int argc, char **argv)
 	sscanf(opt["prog_look"].c_str(), "%f,%f,%f,%f,%f", prog_look, prog_look + 1, prog_look + 2, prog_look + 3,
 	       prog_look + 4);
 	FILE *prog = carry_on && prog_s > 0 && !opt["prog_cmd"].empty() ? popen(opt["prog_cmd"].c_str(), "r") : nullptr;
-	long prog_i = 0;
-	std::vector<uint8_t> prog_raw((size_t)W * H);
+	long prog_i = 0, n_part = 0;
+	double part_sum = 0;
+	const float prog_k = (float)atof(opt["prog_k"].c_str());
+	const int PW = (int)std::lround((float)W * prog_k), PH = (int)std::lround((float)H * prog_k);
+	const bool prog_part = opt["prog_part"] == "1";
+	double turn_on = 0, turn_off = 0;
+	sscanf(opt["prog_turns"].c_str(), "%lf,%lf", &turn_on, &turn_off);
+	std::vector<uint8_t> prog_raw((size_t)PW * PH);
 	float carry_box[3] = {0, 0, 0}; // half as wide, as high as the follower's box; its score
 	struct carried_s
 	{
@@ -474,21 +483,38 @@ int main(int argc, char **argv)
 		while (prog && prog_i / 60.0 <= t + prog_s + 1e-6 &&
 		       fread(prog_raw.data(), 1, prog_raw.size(), prog) == prog_raw.size()) {
 			const double pt_s = prog_i / 60.0 + prog_err;
-			if (prog_i++ % prog_step != prog_phase || !carry_now)
+			const bool turn = turn_on <= 0 || std::fmod(prog_i / 60.0, turn_on + turn_off) < turn_on;
+			if (prog_i++ % prog_step != prog_phase || !carry_now || !turn)
 				continue;
 			std::vector<uint8_t> grey;
 			int gw = 0, gh = 0;
-			prog_shrink(prog_raw.data(), W, H, carry_k, prog_look, grey, gw, gh);
+			prog_shrink(prog_raw.data(), PW, PH, carry_k, prog_look, grey, gw, gh);
+			x70::small_part at = x70::small_part::whole(gw, gh);
+			const float pk = (float)carry_k / prog_k;
+			if (prog_part) {
+				body_carry::area_s own, pro;
+				const bool a = carry.area(own), b = carry_prog.area(pro);
+				if (!(a || b) || !body_carry::part_for(b && (!a || pro.t >= own.t) ? pro : own, pt_s,
+								       gw, gh, pk, at))
+					continue;
+				std::vector<uint8_t> v((size_t)at.w * at.h);
+				for (int y = 0; y < at.h; y++)
+					memcpy(&v[(size_t)y * at.w], &grey[(size_t)(y + at.y0) * gw + at.x0], at.w);
+				grey.swap(v);
+			}
+			part_sum += (double)(at.w * at.h) / (gw * gh);
+			n_part++;
 			const double a = ms_now();
 			double ct;
 			float cx, cy;
-			if (carry.picture(pt_s, std::move(grey), gw, gh, (float)carry_k) && carry.place(ct, cx, cy))
+			if (carry_prog.picture(pt_s, std::move(grey), at, pk) && carry_prog.place(ct, cx, cy))
 				carried.push_back({prog_i / 60.0 - 1 / 60.0 - prog_s + carry_s, ct, cx, cy});
 			ms_carry += ms_now() - a;
 			n_carry++;
 		}
 		if (!carry_now) {
 			carry.start();
+			carry_prog.start();
 			carried.clear();
 		} else {
 			const double a = ms_now();
@@ -496,14 +522,10 @@ int main(int argc, char **argv)
 			int gw = 0, gh = 0;
 			double ct;
 			float cx, cy;
-			if (!prog) {
-				x70::gm_shrink_rgb((const unsigned char *)&(*im)(0, 0), W, H, W * 3, carry_k, grey, gw,
-						   gh);
-				if (carry.picture(t, std::move(grey), gw, gh, (float)carry_k) &&
-				    carry.place(ct, cx, cy))
-					carried.push_back({t + carry_s, ct, cx, cy});
-				n_carry++;
-			}
+			x70::gm_shrink_rgb((const unsigned char *)&(*im)(0, 0), W, H, W * 3, carry_k, grey, gw, gh);
+			if (carry.picture(t, std::move(grey), gw, gh, (float)carry_k) && carry.place(ct, cx, cy))
+				carried.push_back({t + carry_s, ct, cx, cy});
+			n_carry++;
 			ms_carry += ms_now() - a;
 			while (!carried.empty() && carried.front().ready <= t + 1e-6) {
 				const carried_s &c = carried.front();
@@ -593,6 +615,7 @@ int main(int argc, char **argv)
 					pt.follow_started();
 					body.start();
 					carry.start();
+					carry_prog.start();
 					carried.clear();
 					fol_pic = -1;
 				}
@@ -645,20 +668,28 @@ int main(int argc, char **argv)
 					const bool seen = follow_body(pose, *fp, body, r, kp);
 					if (seen && carry_now) {
 						const double a = ms_now();
-						on = carry.pose(fol_pic / fps, kp, 0.5f * (r[0] + r[2]), r[1]);
+						const float mx = 0.5f * (r[0] + r[2]);
+						const bool known = carry.pose(fol_pic / fps, kp, mx, r[1]);
+						double ct = -1, pt1;
+						float cx, cy, x1, y1;
+						on = known && carry.place(ct, cx, cy);
+						if (prog && carry_prog.pose(fol_pic / fps, kp, mx, r[1], known) &&
+						    carry_prog.place(pt1, x1, y1) && (!on || pt1 > ct)) {
+							on = true;
+							ct = pt1, cx = x1, cy = y1;
+						}
 						ms_carry += ms_now() - a;
 						carry_box[0] = 0.5f * (r[2] - r[0]);
 						carry_box[1] = r[3] - r[1];
 						carry_box[2] = fol_box[4];
-						double ct;
-						float cx, cy;
-						if (on && carry.place(ct, cx, cy)) {
+						if (on) {
 							if (!carried.empty() && carried.back().t >= ct - 1e-6)
 								carried.pop_back();
 							carried.push_back({(prog ? t : ct) + carry_s, ct, cx, cy});
 						}
 					} else {
 						carry.stop();
+						carry_prog.stop();
 					}
 					if (seen && body.left(fol_box)) {
 						body.fresh(fol_box, r);
@@ -728,6 +759,8 @@ int main(int argc, char **argv)
 	if (carry_on)
 		fprintf(stderr, "carried to %ld of %ld pictures, %.3f ms each\n", n_carried, n_carry,
 			ms_carry / std::max(1L, n_carry));
+	if (n_part)
+		fprintf(stderr, "%ld programme pictures, %.1f %% of each made\n", n_part, 100 * part_sum / n_part);
 	printf("B %.3f %ld %ld %ld\n", pose_s > 0 && fol_s > 0 ? busy : 0.0, n_looks, n_fols, n_fol_poses);
 	return 0;
 }

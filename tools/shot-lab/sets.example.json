@@ -1,0 +1,12 @@
+{
+  "sets": {
+    "tune-a": ["recordings/service-1-first-half.csv", 18.7],
+    "tune-b": ["recordings/drills.csv", 18.7],
+    "tune-a-wide": ["recordings/service-1-first-half.csv", 30.0],
+    "held-a": ["recordings/service-1-second-half.csv", 18.7],
+    "held-b": ["recordings/service-2.csv", 9.3]
+  },
+  "tune": ["tune-a", "tune-b", "tune-a-wide"],
+  "held": ["held-a", "held-b"],
+  "weight": {"tune-a": 1.0, "tune-b": 0.5, "tune-a-wide": 0.6, "held-a": 1.0, "held-b": 0.6}
+}

@@ -31,6 +31,8 @@
 //     the picture whenever the motor turns under a picture that should stand: 30 ms is harmless, 70 ms shows.
 //   - the head's reports for a frame must be in before that frame is asked for. A frame whose reports are missing
 //     keeps the last crop; when they are back the crop is eased to where it belongs.
+//   - (the stream need not be held back: see shot_settings::live() and for_hold(). Then the news of him is older
+//     than the frame asked for, and known_ahead() is below zero.)
 //   - what makes the planner good is what it knows ahead: his readings should run about two seconds ahead of the
 //     frames asked for (one still works, less close or less still: whether a step out stays or comes back is mostly
 //     known after one and a half). known_ahead() says what it has.
@@ -79,7 +81,38 @@ struct shot_settings
 	float lost_speed = 0.03f; // ... at about this many widths / s
 	float horizon = 2.5f;     // s: what is known further ahead than this is not used
 	int iterations = 3;       // rounds of the solver per plan step
+	// ms between plan steps. Two steps ahead of each frame have to be settled for the curve through them: 0.1 s at
+	// 50, which costs nothing with the stream held back, and is too much without (25 there).
+	int step_ms = 50;
+	// s beyond the head's newest report over which the head is taken to go on as it went, so that the plan sees
+	// the margin coming. For little or no hold (the reports then end a tenth of a second ahead); 0: not used.
+	float cam_guess = 0.0f;
+	// widths / s taken off his speed at the end of what is known before the guess goes on from it (the jitter of
+	// his readings looks like a slow move). For little or no hold, where every plan rests on that speed; 0: not used.
+	float guess_dead = 0.0f;
+	// Live: the jitter of his speed that is put up with, widths / s. His readings are smoothed over as long as their
+	// own jitter (measured as they come) asks for to stay under it, never less than 'smooth' and 'speed_span': rough
+	// news is smoothed longer, steady news is used as fresh as it comes. 0: not used.
+	float speed_noise = 0.0f;
+	float beyond = 1.0f; // weight of being off-centre beyond the still zone (against 'centre' inside it)
+	// With him (for no hold): the price of the picture's speed differing from his own, per (width / s)^2, where "his
+	// own" is what 'stand' leaves of his speed, times 'ride', times with_share. 0: not used.
+	float with_him = 0.0f;
+	float with_share = 1.0f;
+	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
 	static shot_settings pan() { return shot_settings(); }
+	// The stream NOT held back: the picture goes out as it comes in, and the news of him is older than the frame asked
+	// for (about 0.12 s today). The plan is then made on a guess of where he goes from his newest reading, and the
+	// picture goes with him from the start of a move ('with_him') instead of waiting until he has left the still
+	// zone: it sets off half as late as the motor alone, as softly, and stands while he stands. Searched on one
+	// service with the checks of tests/test-x70-shot.cpp ("live") as conditions, judged on five others and on two
+	// real logs: docs/SHOT-PLANNER.md.
+	static shot_settings live();
+	static shot_settings live_tilt();
+	// The settings for a programme picture held back this long, s: 0 gives live() and live_tilt(), 2 the released
+	// pan() and tilt(). (Anything under 0.65 gives the live ones; short holds are no longer measured or checked.)
+	static shot_settings for_hold(float seconds);
+	static shot_settings tilt_for_hold(float seconds);
 	// The height of his face: calmer (a nod or a bow is no reason to move), slower.
 	static shot_settings tilt();
 };
@@ -96,6 +129,12 @@ public:
 	void lost(double t);
 	// Where the motor pointed at time t, degrees.
 	void camera(double t, float deg);
+	// Optional, for no hold: word from another part of the tracker, at time t, on whether he is setting off for good:
+	// p = 1 sure that he goes, 0 sure that it is only a lean, 0.5 no idea (the same as no word). dir: +1 / -1 when the
+	// way he goes is known too (the angle rising or falling), 0 when not. A word that comes before his place shows
+	// the move starts the picture very softly at once; the full move follows his place as always. Word older than
+	// 0.4 s is not used: give it with every reading while it holds.
+	void sure(double t, float p, int dir = 0);
 	// For the outgoing frame of time t (rising): the crop's offset from the middle of the camera's picture, degrees.
 	// width_deg: the outgoing picture's width, degrees (for tilt: its height). Always within margin * width_deg.
 	float at(double t, float width_deg);
@@ -113,8 +152,10 @@ private:
 	static constexpr int NH = 256; // his readings kept
 	static constexpr int NC = 512; // camera reports kept
 	static constexpr int NMAX = SHOT_PLAN_MAX;
-	static constexpr int NBACK = 8;       // his places kept behind the plan, for his speed
-	static constexpr double STEP = 0.05;  // s between plan steps
+	static constexpr int NBACK =
+		32; // his places kept behind the plan: for his speed, and for news of him that is old
+	double step_s() const { return (set.step_ms > 0 ? set.step_ms : 50) / 1000.0; }
+	int step_used = 50;
 	static constexpr double EASE_S = 1.5; // s to ease the crop back after the head's reports were missing
 	static constexpr double HOLE_S =
 		0.3; // s between two reports from which the head's place between them is unknown
@@ -147,6 +188,13 @@ private:
 	bool plan_seen = false; // he was seen at that step
 	double last_t = 0.0, last_mid = 0.0, last_w = 0.0;
 	// the head's reports were missing for the last frames: the crop is held, then eased back
+	double sure_t = -1e18; // the last word on whether he is setting off
+	float sure_p = 0.0f;
+	int sure_dir = 0;
+	double sure_since = -1e18; // since when the word has been "he goes", that way
+	double jit_deg = 0.0; // the jitter of his readings lately: how far one lies off the line through the two before
+	int jit_n = 0;
+	double reach_s = 0.0; // s his readings are smoothed over at least (from their jitter; see speed_noise)
 	double last_raw = 0.0, last_rate = 0.0; // the crop at the last frame before the margin bends it, and its speed
 	bool blind = false;
 	double ease = 0.0, ease_v = 0.0, ease_t0 = -1e18;

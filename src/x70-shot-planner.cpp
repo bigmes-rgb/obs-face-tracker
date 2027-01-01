@@ -5,6 +5,64 @@
 
 namespace x70 {
 
+shot_settings shot_settings::live()
+{
+	shot_settings s;
+	s.step_ms = 25;
+	s.slack = 0.040f;
+	s.centre = 0.63f;
+	s.still_price = 0.54f;
+	s.ride_price = 0.036f;
+	s.stand = 0.068f;
+	s.ride = 1.3f;
+	s.creep = 0.0037f;
+	s.push = 0.019f;
+	s.push_l1 = 0.0108f;
+	s.hard_price = 0.305f;
+	s.jerk = 0.0001f;
+	s.jerk_l1 = 0.0005f;
+	s.smooth = 0.064f;
+	s.speed_span = 0.06f;
+	s.span = 2.26f;
+	s.tail_fade = 1.81f;
+	s.tail_weight = 1.78f;
+	s.with_him = 3.33f;
+	s.with_share = 0.69f;
+	s.guess_dead = 0.036f;
+	s.speed_noise = 0.042f;
+	s.lost_pull = 0.5f; // (moving costs more here than with the stream held back: the pull back has to be firmer)
+	s.cam_guess = 0.5f;
+	s.margin_plan = 0.70f; // a wider soft edge: without a hold the margin is met with less warning
+	return s;
+}
+
+// Not held back: the live settings. Held back 2 s: the released ones. (In between, the live ones under 0.65 s; short
+// holds are no longer measured or checked.)
+shot_settings shot_settings::for_hold(float seconds)
+{
+	return seconds < 0.65f ? live() : pan();
+}
+
+shot_settings shot_settings::tilt_for_hold(float seconds)
+{
+	return seconds < 0.65f ? live_tilt() : tilt();
+}
+
+// The height of his face with the stream not held back: the tilt settings, planned in the shorter steps.
+shot_settings shot_settings::live_tilt()
+{
+	shot_settings s = tilt();
+	s.step_ms = 25;
+	s.span = 1.6f;
+	s.tail_fade = 0.26f;
+	s.push = 0.2f; // softer still: sitting down is followed late anyway, and a late quick tilt is what shows
+	s.lost_pull = 0.5f;
+	s.cam_guess = 0.5f;
+	s.margin_plan = 0.70f;
+	s.guess_dead = 0.02f;
+	return s;
+}
+
 // Not searched on recordings (there are none of the height of his face): what stood most in the search for pan, with a
 // wider still zone, nothing freed by a quick movement of the head, a slower drift and gentler pushes (a tilt is seen
 // more readily than a pan). Checked on made-up nods, bows and sitting down (tests/test-x70-shot.cpp).
@@ -45,6 +103,20 @@ void shot_planner::him(double t, float deg, float conf)
 	add_reading({t, (double)deg, std::min(conf, 1.0f), false});
 }
 
+void shot_planner::sure(double t, float p, int dir)
+{
+	if (!std::isfinite(p))
+		return;
+	p = std::max(0.0f, std::min(1.0f, p));
+	dir = dir > 0 ? 1 : dir < 0 ? -1 : 0;
+	const bool goes = p > 0.5f && dir != 0;
+	if (goes && !(sure_p > 0.5f && sure_dir == dir && t - sure_t < 0.4))
+		sure_since = t;
+	sure_t = t;
+	sure_p = p;
+	sure_dir = dir;
+}
+
 void shot_planner::lost(double t)
 {
 	add_reading({t, 0.0, 0.0f, true});
@@ -61,6 +133,21 @@ void shot_planner::add_reading(const reading &r)
 	while (i > 0 && hb[i - 1].t > r.t) { // rarely: one that comes out of order
 		hb[i] = hb[i - 1];
 		i--;
+	}
+	if (i == hn && i >= 2 && !r.lost && !hb[i - 1].lost && !hb[i - 2].lost) {
+		// how far this reading lies off the line through the two before it (as if the three were evenly spaced):
+		// their jitter, and only a little of his own moves. A running mean that single large ones do not carry off.
+		const double d1 = r.t - hb[i - 1].t, d0 = hb[i - 1].t - hb[i - 2].t;
+		if (d1 > 0.01 && d0 > 0.01 && d1 < 0.3 && d0 < 0.3) {
+			const double rho = d1 / d0;
+			const double d = std::fabs(r.v - hb[i - 1].v - (hb[i - 1].v - hb[i - 2].v) * rho) *
+					 std::sqrt(6.0 / (1.0 + (1.0 + rho) * (1.0 + rho) + rho * rho));
+			if (jit_n < 20)
+				jit_deg += (d - jit_deg) / ++jit_n;
+			else
+				jit_deg +=
+					0.02 * (std::min(d, 4.0 * jit_deg + 0.005) - jit_deg); // (never stuck at none)
+		}
 	}
 	hb[i] = r;
 	hn++;
@@ -139,7 +226,7 @@ int shot_planner::his_place(double t, int &lo, double &deg) const
 {
 	if (hn == 0)
 		return -1;
-	const double r = std::max(0.03, (double)set.smooth);
+	const double r = std::max(std::max(0.03, (double)set.smooth), reach_s);
 	lo = std::max(0, std::min(lo, hn - 1));
 	while (lo < hn && hb[lo].t < t - r)
 		lo++;
@@ -182,10 +269,10 @@ int shot_planner::his_place(double t, int &lo, double &deg) const
 		return 0;
 	if (b >= hn) {
 		deg = hb[a].v;
-		return t - hb[a].t <= STEP ? 1 : -1;
+		return t - hb[a].t <= step_s() ? 1 : -1;
 	}
 	if (hb[b].lost)
-		return t - hb[a].t <= STEP ? (deg = hb[a].v, 1) : 0;
+		return t - hb[a].t <= step_s() ? (deg = hb[a].v, 1) : 0;
 	if (hb[b].t - hb[a].t > set.gap_bridge)
 		return 0;
 	deg = hb[a].v + (hb[b].v - hb[a].v) * (t - hb[a].t) / (hb[b].t - hb[a].t);
@@ -261,13 +348,20 @@ struct band
 // free: there are none, the path may start anywhere). Leaves the path in plan[] (degrees).
 void shot_planner::solve(int64_t first, const double *past_deg, bool free, double w)
 {
-	const double h = STEP;
+	const double h = step_s();
 	const double t_h = hn ? hb[hn - 1].t : -1e18; // his newest reading
 	const double t_c = cn ? cb[cn - 1].t : -1e18; // the camera's newest report
 	const double t0 = (double)first * h;
-	// steps with his place known (none before his first reading: the count is limited before it becomes an int)
-	int known = (int)std::max(0.0, std::min((double)NMAX, std::floor((t_h - t0) / h + 1e-9) + 1.0));
-	known = std::min(known, std::min(NMAX - 8, (int)std::lround(set.horizon / h)));
+	// (jitter of his place of s, two readings T apart: a speed off by 1.41 s / T; the mean distance above is 1.95 s)
+	reach_s = set.speed_noise > 0.0f && jit_n >= 5 ? std::min(0.4, 1.41 * jit_deg / 1.95 / w / set.speed_noise)
+						       : 0.0;
+	// Steps with his place known (the count is limited before it becomes an int). Live, with no delay, his newest
+	// reading is older than the plan's first step: the count is then below zero, down to the readings kept behind
+	// the plan, and the whole plan is made on a guess of where he goes from there.
+	const int kend =
+		std::min((int)std::max((double)-NBACK, std::min((double)NMAX, std::floor((t_h - t0) / h + 1e-9) + 1.0)),
+			 std::min(NMAX - 8, (int)std::lround(set.horizon / h)));
+	const int known = std::max(0, kend);
 	// the plan is the same length whatever is known ahead, so that it weighs staying against going the same way
 	const int n = std::max(
 		8, std::min(NMAX, std::max(known + (int)std::lround(set.tail / h), (int)std::lround(set.span / h))));
@@ -277,33 +371,55 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	double x[NBACK + NMAX];
 	signed char st[NBACK + NMAX]; // 1 seen, 0 not seen, -1 not known
 	int lo = 0;
-	for (int k = -NBACK; k < known; k++) {
+	for (int k = -NBACK; k < kend; k++) {
 		double d = 0.0;
 		st[k + NBACK] = (signed char)his_place(t0 + k * h, lo, d);
 		x[k + NBACK] = (d - org) / w;
 	}
 	// beyond what is known: he slows down and stands
-	int last = known - 1; // the last step with his place
+	int last = kend - 1; // the last step with his place
 	while (last >= -NBACK && st[last + NBACK] != 1)
 		last--;
-	const bool end_seen = last >= -NBACK && last == known - 1;
+	const bool end_seen = last >= -NBACK && last == kend - 1;
 	double v_end = 0.0;
 	if (end_seen) {
-		const int span = std::max(1, (int)std::lround(set.speed_span / h));
+		const int span = std::max(1, (int)std::lround(std::max((double)set.speed_span, reach_s) / h));
 		int a = last;
 		while (a > -NBACK && last - a < span && st[a - 1 + NBACK] == 1)
 			a--;
 		if (a < last)
 			v_end = (x[last + NBACK] - x[a + NBACK]) / ((last - a) * h);
 		v_end = std::max(-0.6, std::min(0.6, v_end));
+		// (a speed this small at the end of what is known is the jitter of his readings as likely as a move: it
+		// is not carried on into the guess)
+		if (set.guess_dead > 0.0f)
+			v_end -= std::max(-(double)set.guess_dead, std::min((double)set.guess_dead, v_end));
 	}
+	// Word on whether he is setting off, while it is fresh: his speed is then expected to last longer (he goes) or
+	// to end sooner (a lean) than by the speed alone.
+	const bool told = set.with_him > 0.0f && kend <= 0 && t_h - sure_t < 0.4 && sure_t - t_h < 0.4;
+	const double lean_go = told ? 2.0 * sure_p - 1.0 : 0.0; // -1 a lean for sure .. 0 no idea .. 1 he goes for sure
+	const double fade_told = told ? set.tail_fade * (1.0 + 0.6 * lean_go) : set.tail_fade;
+	// (word that he goes, and which way, before his place shows it: he is taken to be setting off, slowly at first)
+	const bool go_told = told && lean_go > 0.0 && sure_dir != 0 && end_seen && sure_dir * v_end > -0.02;
+	double vg[NBACK + NMAX];                        // (then) his speed at the guessed steps
 	const bool silent = t_c - t_h > set.lost_after; // his readings have stopped while the camera's go on
-	for (int k = known; k < n; k++) {
+	for (int k = kend; k < n; k++) {
 		const double dt = (k - last) * h;
 		if (end_seen && !(silent && t0 + k * h - t_h > set.lost_after)) {
-			const double f = set.tail_fade > 1e-3 ? set.tail_fade : 1e-3;
+			const double f = fade_told > 1e-3 ? fade_told : 1e-3;
 			x[k + NBACK] = x[last + NBACK] + v_end * f * (1.0 - std::exp(-dt / f));
 			st[k + NBACK] = 2; // guessed
+			if (go_told) {
+				const double since = std::max(0.0, t0 + k * h - sure_since);
+				const double go =
+					lean_go * set.go_speed * (1.0 - std::exp(-since / 0.4)) * std::exp(-dt / f);
+				double v = v_end * std::exp(-dt / f);
+				if (go > sure_dir * v)
+					v = sure_dir * go;
+				vg[k + NBACK] = v;
+				x[k + NBACK] = x[k - 1 + NBACK] + v * h;
+			}
 		} else {
 			x[k + NBACK] = 0.0;
 			st[k + NBACK] = 0;
@@ -312,7 +428,7 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	// his speed, the camera, and how far the picture may be from it
 	double vs[NMAX], q[NMAX];
 	bool qk[NMAX];
-	const int span = std::max(1, (int)std::lround(set.speed_span / h));
+	const int span = std::max(1, (int)std::lround(std::max((double)set.speed_span, reach_s) / h));
 	double q_last = 0.0;
 	bool q_any = false;
 	for (int k = 0; k < n; k++) {
@@ -321,13 +437,13 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 			int a = k, b = k;
 			while (a > -NBACK && k - a < span && st[a - 1 + NBACK] == 1)
 				a--;
-			while (b < known - 1 && b - k < span && st[b + 1 + NBACK] == 1)
+			while (b < kend - 1 && b - k < span && st[b + 1 + NBACK] == 1)
 				b++;
 			if (b > a)
 				vs[k] = (x[b + NBACK] - x[a + NBACK]) / ((b - a) * h);
 		} else if (st[k + NBACK] == 2) {
-			const double f = set.tail_fade > 1e-3 ? set.tail_fade : 1e-3;
-			vs[k] = v_end * std::exp(-(k - last) * h / f);
+			const double f = fade_told > 1e-3 ? fade_told : 1e-3;
+			vs[k] = go_told ? vg[k + NBACK] : v_end * std::exp(-(k - last) * h / f);
 		}
 		double d = 0.0;
 		qk[k] = t0 + k * h <= t_c + 1e-9 && camera_at(t0 + k * h, d);
@@ -344,6 +460,25 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		for (int k = 0; k < n; k++)
 			q[k] = q_last;
 		q_any = true;
+	}
+	// With little or no hold the head's reports end a tenth of a second ahead, and the plan would run into a
+	// margin it cannot see. For cam_guess s beyond the newest report the head is taken to go on as it went, more
+	// and more slowly: the margin is then in the plan (as a softer wall), and the picture comes to it eased.
+	bool qg[NMAX];
+	for (int k = 0; k < n; k++)
+		qg[k] = false;
+	if (set.cam_guess > 0.0f && cn >= 2) {
+		double at_end = 0.0, v_c = 0.0;
+		if (camera_at(t_c, at_end, &v_c)) {
+			const double tau = 0.3;
+			for (int k = 0; k < n; k++) {
+				const double dt = t0 + k * h - t_c;
+				if (qk[k] || dt <= 0.0 || dt > set.cam_guess)
+					continue;
+				q[k] = (at_end + v_c * tau * (1.0 - std::exp(-dt / tau)) - org) / w;
+				qg[k] = true;
+			}
+		}
 	}
 
 	// where to start the search: the last plan moved on one step, or (free) on him
@@ -381,19 +516,20 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 			const int s = st[k + NBACK];
 			if (s >= 1) { // off-centre
 				const double e = std::fabs(x[k + NBACK] - c[k]);
-				const double wt = (s == 2 ? set.tail_weight : 1.0) * h *
-						  (set.centre + std::max(0.0, e - set.slack) / std::max(e, 1e-6));
+				const double wt =
+					(s == 2 ? set.tail_weight : 1.0) * h *
+					(set.centre + set.beyond * std::max(0.0, e - set.slack) / std::max(e, 1e-6));
 				B.a[k][0] += wt;
 				B.b[k] += wt * x[k + NBACK];
 			} else if (q_any) { // not seen: back to the middle of the camera's picture
 				B.a[k][0] += set.lost_pull * h;
 				B.b[k] += set.lost_pull * h * q[k];
 			}
-			if (qk[k]) { // inside the margin
-				const double f = c[k] - q[k];
+			if (qk[k] || qg[k]) { // inside the margin
+				const double f = c[k] - q[k], wall = qk[k] ? 300.0 : 100.0;
 				if (std::fabs(f) > mp) {
-					B.a[k][0] += 300.0 * h;
-					B.b[k] += 300.0 * h * (q[k] + (f > 0 ? mp : -mp));
+					B.a[k][0] += wall * h;
+					B.b[k] += wall * h * (q[k] + (f > 0 ? mp : -mp));
 				}
 			}
 			// (a free plan has no steps before it)
@@ -407,6 +543,19 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				B.add(k, 2, c1, -dn,
 				      h * set.still_price / (4.0 * std::sqrt((v + dn) * (v + dn) + ev * ev)), past);
 				B.add(k, 2, c1, 0.0, h * set.ride_price / (2.0 * std::sqrt(v * v + ev * ev)), past);
+			}
+			// With him: the picture's speed is drawn to his own (what 'stand' leaves of it, times 'ride', times
+			// with_share), so that it sets off when he does and not only once he has left the still zone. While he
+			// stands or sways the same term holds the picture back.
+			if (set.with_him > 0.0f && (k >= 1 || !free)) {
+				// (told that he goes: all of his speed, from the first of it; that it is a lean: less of it, later)
+				const double stand_k =
+					set.stand * (lean_go > 0.0 ? 1.0 - lean_go : 1.0 - 0.5 * lean_go);
+				const double share_k = lean_go > 0.0 ? set.with_share + (1.0 - set.with_share) * lean_go
+								     : set.with_share * (1.0 + lean_go);
+				const double a = std::fabs(vs[k]) * set.ride - stand_k;
+				const double vt = a > 0.0 ? (vs[k] > 0 ? a : -a) * share_k : 0.0;
+				B.add(k, 2, c1, vt, h * set.with_him, past);
 			}
 			if (k >= 2 || !free) { // push
 				const double a = (pos(k) - 2 * pos(k - 1) + pos(k - 2)) / (h * h);
@@ -435,14 +584,14 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	}
 	plan_n = n;
 	plan_first = first;
-	plan_seen = st[NBACK] == 1;
+	plan_seen = st[NBACK] >= 1;
 	n_plans++;
 }
 
 // A new start at time t (the first frame, a cut, a jump in time): the path may begin anywhere.
 void shot_planner::begin(double t, double w)
 {
-	const int64_t k = (int64_t)std::floor(t / STEP);
+	const int64_t k = (int64_t)std::floor(t / step_s());
 	solve(k - 2, nullptr, true, w);
 	// steps k-2, k-1, k are fixed (pts holds the last four: the first is not used until three more are there)
 	pts[0] = pts[1] = plan[0];
@@ -479,6 +628,11 @@ float shot_planner::at(double t, float width_deg)
 	if (!(w > 1e-6))
 		w = last_w > 0.0 ? last_w : 1.0;
 	last_w = w;
+	if (set.step_ms != step_used) { // the plan's steps changed: the steps made so far mean nothing now
+		step_used = set.step_ms;
+		started = false;
+	}
+	const double STEP = step_s();
 	int64_t k = (int64_t)std::floor(t / STEP);
 	// the curve between steps k and k+1 needs steps k-1 .. k+2
 	if (!started || (cut && t >= cut_t) || k + 3 - next > 60 || next - (k + 3) > 2)

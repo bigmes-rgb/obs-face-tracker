@@ -948,8 +948,9 @@ void FTDock::shotButtonClicked()
 		name = QString::fromUtf8(s.source); // (where it was before)
 	} else if (c.empty()) {
 		QMessageBox::information(this, obs_module_text("Smooth shot"),
-					 obs_module_text("There is no camera or capture card to be seen in this scene. Go "
-							 "to the scene you stream, then switch it on."));
+					 obs_module_text(
+						 "There is no camera or capture card to be seen in this scene. Go "
+						 "to the scene you stream, then switch it on."));
 		return;
 	} else if (c.size() == 1) {
 		name = QString::fromStdString(c[0]);

@@ -428,7 +428,7 @@ void shake_test::analyse()
 	// Slow and brisk moves shake by different amounts, so each move is set against the normal moves of its own
 	// kind: 1 is "as normal". The numbers given are those shares of the normal median.
 	auto value = [](const move_result &r, int what) { return what == 0 ? r.jolt : what == 1 ? r.swing : r.ripple; };
-	float (*const out[3])[3] = {res.jolt, res.swing, res.ripple};
+	float(*const out[3])[3] = {res.jolt, res.swing, res.ripple};
 	std::vector<float> share[3][BLOCKS];
 	for (int what = 0; what < 3; what++) {
 		std::vector<float> normal[2], all;

@@ -304,8 +304,9 @@ obs_properties_t *shot_properties(void *)
 	obs_properties_t *pp = obs_properties_create();
 	obs_properties_add_text(
 		pp, "about",
-		obs_module_text("While the X70 is on air, a small live crop goes with the presenter at once and softly, and the "
-				"motor follows underneath. Nothing is delayed. Put it on the picture you stream."),
+		obs_module_text(
+			"While the X70 is on air, a small live crop goes with the presenter at once and softly, and the "
+			"motor follows underneath. Nothing is delayed. Put it on the picture you stream."),
 		OBS_TEXT_INFO);
 	obs_property_t *p =
 		obs_properties_add_float_slider(pp, "room", obs_module_text("Room to move, each side"), 2.0, 12.0, 0.5);

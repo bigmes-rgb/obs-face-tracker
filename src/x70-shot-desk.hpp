@@ -40,7 +40,7 @@ private:
 		double t;
 		float x, y;
 	};
-	std::deque<look_s> waiting; // until the head's reports cover them
+	std::deque<look_s> waiting;     // until the head's reports cover them
 	void settings_for(double hold); // the planner's settings for pictures that go out this late
 
 	shot_planner pan, tilt;

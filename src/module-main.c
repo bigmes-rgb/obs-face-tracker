@@ -85,7 +85,7 @@ void obs_module_unload()
 #ifdef WITH_DOCK
 	ft_docks_release();
 	x70_head_links_shutdown();
-#endif // WITH_DOCK
+#endif // WITH_DOCK \
 	// last: OBS closed cleanly, so a downloaded tracking build in use is taken again at the next start
 	x70_brain_clean_exit();
 	// and then the plugin's own update, when one was asked for: its installer waits until OBS is gone

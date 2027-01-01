@@ -105,7 +105,8 @@ void feed_match::program(feed_thumb &&f)
 	}
 	feed_cut(f, live_q);
 	float like = -1.0f;
-	for (size_t i = owns.size(), k = 0; i > 0 && k < 4; i--, k++) { // (the newest: the same moment, or a little before)
+	for (size_t i = owns.size(), k = 0; i > 0 && k < 4;
+	     i--, k++) { // (the newest: the same moment, or a little before)
 		feed_cut(owns[i - 1], own_p);
 		like = std::max(like, feed_alike(live_q, own_p));
 	}

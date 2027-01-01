@@ -17,6 +17,8 @@
 //              follower itself. 0: inside the look, and the follower's answer is there at the next picture
 //   follow     1 | 0: the follower between looks
 //   fol_pose   1: the follower's box is put on the body by the pose model, 15 times a second; 0: bare boxes, 30 a second
+//   carry      1: between two poses the body's place is carried to every new picture (body-carry.hpp); 0: it is not.
+//              carry_ms: how old the newest picture is when its answer is used
 //   manual     1: LOCK on the presenter at the start; 0: automatic
 //   pace       1: each part runs as often as its share of a thread allows (work-pace.hpp); 0: as often as it can. The
 //              shares themselves: look_share, fol_share, quick_share, alert_s
@@ -32,7 +34,9 @@
 #include "presenter-tracker.hpp"
 #include "body-follower.hpp"
 #include "follow-body.hpp"
+#include "body-carry.hpp"
 #include "work-pace.hpp"
+#include "x70-global-motion.hpp"
 #ifdef WITH_LOOP
 #include "closed_loop.hpp"
 #endif
@@ -155,11 +159,12 @@ int main(int argc, char **argv)
 	const int W = atoi(argv[1]), H0 = atoi(argv[2]);
 	const std::string md = argv[3];
 	std::map<std::string, std::string> opt = {
-		{"model", "tiny"}, {"look_ms", "50"},  {"pipe_ms", "33"},   {"follow", "1"},     {"manual", "1"},
-		{"cam", "1"},      {"crop_h", "0"},    {"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},
-		{"pace", "1"},     {"look_share", ""}, {"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},
-		{"cache", ""},     {"key", ""},        {"fps", "30"},       {"win", ""},         {"win_w", "400"},
-		{"fol_pose", "1"}, {"loop", "0"},      {"truth", ""},       {"session", ""}};
+		{"model", "tiny"},   {"look_ms", "50"},   {"pipe_ms", "33"}, {"follow", "1"},   {"carry", "0"},
+		{"carry_ms", "33"},  {"carry_k", "2"},    {"manual", "1"},   {"cam", "1"},      {"crop_h", "0"},
+		{"interval", "0.1"}, {"pose_ms", "0"},    {"fol_ms", "0"},   {"pace", "1"},     {"look_share", ""},
+		{"fol_share", ""},   {"quick_share", ""}, {"alert_s", ""},   {"cache", ""},     {"key", ""},
+		{"fps", "30"},       {"win", ""},         {"win_w", "400"},  {"fol_pose", "1"}, {"loop", "0"},
+		{"truth", ""},       {"session", ""}};
 	for (int i = 5; i < argc; i++) {
 		const std::string a = argv[i];
 		const size_t q = a.find('=');
@@ -321,6 +326,20 @@ int main(int argc, char **argv)
 	double look_t = -9;  // when the last look began
 	float look_took = 0; // ms
 	pose_anchor body;
+	// the body's place carried from the last pose to every new picture, and how old that answer is when it is used
+	const bool carry_on = opt["carry"] == "1" && fol_pose;
+	const double carry_s = atof(opt["carry_ms"].c_str()) * 1e-3;
+	const int carry_k = atoi(opt["carry_k"].c_str());
+	body_carry carry;
+	float carry_box[3] = {0, 0, 0}; // half as wide, as high as the follower's box; its score
+	struct carried_s
+	{
+		double ready, t;
+		float x, y;
+	};
+	std::deque<carried_s> carried;
+	double ms_carry = 0;
+	long n_carry = 0, n_carried = 0;
 	long fol_taken = -9; // the last picture the follower took
 	double ms_det = 0, ms_pose = 0, ms_fol = 0;
 	long n_det = 0, n_pose = 0, n_fol = 0;
@@ -402,6 +421,32 @@ int main(int argc, char **argv)
 				pics.pop_front();
 		}
 
+		// ---- the newest picture, with the place carried to it
+		const bool carry_now = carry_on && !(loop && perfect_eyes) && pt.following();
+		if (!carry_now) {
+			carry.start();
+			carried.clear();
+		} else {
+			const double a = ms_now();
+			std::vector<uint8_t> grey;
+			int gw = 0, gh = 0;
+			x70::gm_shrink_rgb((const unsigned char *)&(*im)(0, 0), W, H, W * 3, carry_k, grey, gw, gh);
+			double ct;
+			float cx, cy;
+			if (carry.picture(t, std::move(grey), gw, gh, (float)carry_k) && carry.place(ct, cx, cy))
+				carried.push_back({t + carry_s, ct, cx, cy});
+			ms_carry += ms_now() - a;
+			n_carry++;
+			while (!carried.empty() && carried.front().ready <= t + 1e-6) {
+				const carried_s &c = carried.front();
+				const bool used = pt.follow_update(c.t, c.x - carry_box[0], c.y, c.x + carry_box[0],
+								   c.y + carry_box[1], carry_box[2]);
+				printf("K %.4f %.2f %.2f %d\n", c.t, c.x, c.y, (int)used);
+				n_carried++;
+				carried.pop_front();
+			}
+		}
+
 		// ---- a look's answer (stage_to_detector)
 		if (look >= 0 && t >= look_done - 1e-6) {
 			std::shared_ptr<image> lp = pic(look);
@@ -479,6 +524,8 @@ int main(int argc, char **argv)
 					fol.start((const unsigned char *)&(*lp)(0, 0), W, H, W * 3, x0, y0, x1, y1);
 					pt.follow_started();
 					body.start();
+					carry.start();
+					carried.clear();
 					fol_pic = -1;
 				}
 			}
@@ -524,8 +571,28 @@ int main(int argc, char **argv)
 				const double m0 = ms_now();
 				float r[4];
 				std::copy(fol_box, fol_box + 4, r);
+				bool on = false; // the carrying goes on from this pose
 				if (fol_with_pose) {
-					if (follow_body(pose, *fp, body, r) && body.left(fol_box)) {
+					float kp[PT_KP][3];
+					const bool seen = follow_body(pose, *fp, body, r, kp);
+					if (seen && carry_now) {
+						const double a = ms_now();
+						on = carry.pose(fol_pic / fps, kp, 0.5f * (r[0] + r[2]), r[1]);
+						ms_carry += ms_now() - a;
+						carry_box[0] = 0.5f * (r[2] - r[0]);
+						carry_box[1] = r[3] - r[1];
+						carry_box[2] = fol_box[4];
+						double ct;
+						float cx, cy;
+						if (on && carry.place(ct, cx, cy)) {
+							if (!carried.empty() && carried.back().t >= ct - 1e-6)
+								carried.pop_back();
+							carried.push_back({ct + carry_s, ct, cx, cy});
+						}
+					} else {
+						carry.start();
+					}
+					if (seen && body.left(fol_box)) {
 						body.fresh(fol_box, r);
 						fol.start((const unsigned char *)&(*fp)(0, 0), W, H, W * 3, r[0], r[1],
 							  r[2], r[3]);
@@ -535,7 +602,8 @@ int main(int argc, char **argv)
 				ms_fol += ms_now() - m0;
 				n_fol++;
 				fol_pace.at(fol_pic / fps, r);
-				const bool used = pt.follow_update(fol_pic / fps, r[0], r[1], r[2], r[3], fol_box[4]);
+				const bool used = !on &&
+						  pt.follow_update(fol_pic / fps, r[0], r[1], r[2], r[3], fol_box[4]);
 				printf("F %ld %.2f %.2f %.2f %.2f %.3f %d\n", fol_pic, r[0], r[1], r[2], r[3],
 				       fol_box[4], (int)used);
 			}
@@ -589,6 +657,9 @@ int main(int argc, char **argv)
 	cache.save();
 	printf("C %.2f %ld %.2f %ld %.2f %ld\n", n_det ? ms_det / n_det : 0.0, n_det, n_pose ? ms_pose / n_pose : 0.0,
 	       n_pose, n_fol ? ms_fol / n_fol : 0.0, n_fol);
+	if (carry_on)
+		fprintf(stderr, "carried to %ld of %ld pictures, %.3f ms each\n", n_carried, n_carry,
+			ms_carry / std::max(1L, n_carry));
 	printf("B %.3f %ld %ld %ld\n", pose_s > 0 && fol_s > 0 ? busy : 0.0, n_looks, n_fols, n_fol_poses);
 	return 0;
 }

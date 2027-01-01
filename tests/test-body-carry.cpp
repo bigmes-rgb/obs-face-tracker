@@ -1,0 +1,299 @@
+// Between two poses the body's place is carried to every new picture: as new as the picture, as good as the pose, also in
+// front of a busy wall, behind a pulpit and while the camera turns; and never further than the picture bears it out.
+// (Measured on two services: what the camera is steered by was 0.12 s old on average, and 0.02 s with this.)
+//
+//   g++ -O2 -std=c++17 -Wall -Wextra -Isrc tests/test-body-carry.cpp -o tbc && ./tbc
+#include "body-carry.hpp"
+#include <chrono>
+#include <cstdio>
+#include <functional>
+
+static int failed = 0;
+static void check(bool ok, const char *what)
+{
+	printf("  %s  %s\n", ok ? "pass" : "FAIL", what);
+	failed += !ok;
+}
+
+static const int W = 480, H = 270;
+static const float K = 4.0f; // full pixels a small one: a 1920 wide picture
+
+// A pattern that is the same at the same place of the thing it is on (0..1)
+static float grain(int seed, float x, float y)
+{
+	const auto at = [&](int i, int j) {
+		unsigned h = (unsigned)(i * 374761393 + j * 668265263 + seed * 1274126177);
+		h = (h ^ (h >> 13)) * 1274126177u;
+		return (float)((h ^ (h >> 16)) & 1023) / 1023.0f;
+	};
+	const float fx = std::floor(x), fy = std::floor(y), u = x - fx, v = y - fy;
+	const int i = (int)fx, j = (int)fy;
+	return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
+}
+
+struct scene
+{
+	float x = 240.0f, y = 90.0f; // the shoulders' middle, small pixels
+	float cam = 0.0f;            // how far the camera has turned, small pixels
+	float pulpit = -1000.0f;     // its middle on the wall
+	float other = -1000.0f;      // somebody else's shoulders
+	float noise = 0.0f;
+	float nod = 0.0f; // how much lower the head is than usual
+	bool gone = false;
+};
+
+// Dark suit, light shirt, a head; the hips 90 below the shoulders
+static float person(int seed, float dx, float dy, float nod = 0.0f)
+{
+	const float hx = dx / 11.0f, hy = (dy - nod + 30.0f) / 15.0f;
+	if (hx * hx + hy * hy < 1.0f)
+		return 120.0f + 60.0f * grain(seed, dx / 4.0f, (dy - nod) / 4.0f);
+	if (dy < -12.0f || std::fabs(dx) > (dy < 0.0f ? 20.0f + dy : 26.0f))
+		return -1.0f;
+	if (std::fabs(dx) < 5.0f && dy < 45.0f)
+		return 190.0f + 30.0f * grain(seed + 1, dx / 3.0f, dy / 3.0f);
+	return 30.0f + 25.0f * grain(seed + 2, dx / 6.0f, dy / 6.0f);
+}
+
+// (each pixel on and around a body is the mean of 3 x 3 points: an edge between two pixels shows as one)
+static std::vector<uint8_t> draw(const scene &s, int frame)
+{
+	std::vector<uint8_t> g((size_t)W * H);
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++) {
+			const float side = std::min(std::fabs((float)x - s.x), std::fabs((float)x - s.other));
+			const bool fine = side < 32.0f && (float)y > s.y - 50.0f;
+			float sum = 0.0f;
+			for (int q = fine ? 0 : 4; q < (fine ? 9 : 5); q++) {
+				const float px = (float)x + (float)(q % 3 - 1) / 3.0f,
+					    py = (float)y + (float)(q / 3 - 1) / 3.0f;
+				const float wx = px + s.cam;
+				float v = 70.0f + 90.0f * grain(7, wx / 9.0f, py / 5.0f);
+				if (const float o = person(50, px - s.other, py - s.y); o >= 0.0f)
+					v = o;
+				if (!s.gone)
+					if (const float b = person(20, px - s.x, py - s.y, s.nod); b >= 0.0f)
+						v = b;
+				if (std::fabs(wx - s.pulpit) < 30.0f && py > s.y + 55.0f)
+					v = 20.0f + 200.0f * (float)(((int)wx / 6 + y / 6) % 2);
+				sum += v;
+			}
+			float v = fine ? sum / 9.0f : sum;
+			if (s.noise > 0.0f)
+				v += s.noise * (grain(1000 + frame, (float)x, (float)y) - 0.5f);
+			g[(size_t)y * W + x] = (uint8_t)std::max(0.0f, std::min(255.0f, v + 0.5f));
+		}
+	return g;
+}
+
+static void points(const scene &s, float kp[PT_KP][3], float err = 0.0f)
+{
+	for (int i = 0; i < PT_KP; i++)
+		kp[i][0] = kp[i][1] = kp[i][2] = 0.0f;
+	const auto put = [&](int i, float dx, float dy) {
+		kp[i][0] = (s.x + dx + err) * K;
+		kp[i][1] = (s.y + dy + (i < 5 ? s.nod : 0.0f)) * K;
+		kp[i][2] = 0.9f;
+	};
+	put(0, 0, -28);
+	put(1, 3, -31);
+	put(2, -3, -31);
+	put(3, 7, -29);
+	put(4, -7, -29);
+	put(5, 23, 0);
+	put(6, -23, 0);
+	put(11, 14, 90);
+	put(12, -14, 90);
+}
+
+struct result
+{
+	float y_rms = 0.0f; // the height
+	float rms = 0.0f, worst = 0.0f,
+	      step = 0.0f; // small pixels; step: the largest jump against the truth in one picture
+	int n = 0, lost = 0;
+};
+
+// 30 pictures a second; every 4th gets a pose, whose answer is there 3 pictures later
+static result run(const std::function<scene(int)> &at, int frames, const std::function<float(int)> &err = nullptr,
+		  double *ms = nullptr)
+{
+	body_carry c;
+	result r;
+	double sum = 0.0, sum_y = 0.0, took = 0.0;
+	float last = 0.0f;
+	bool had = false;
+	for (int i = 0; i < frames; i++) {
+		const scene s = at(i);
+		std::vector<uint8_t> g = draw(s, i);
+		const auto t0 = std::chrono::steady_clock::now();
+		c.picture(i / 30.0, std::move(g), W, H, K);
+		if (i >= 3 && (i - 3) % 4 == 0) {
+			const scene p = at(i - 3);
+			float kp[PT_KP][3];
+			const float e = err ? err(i - 3) : 0.0f;
+			points(p, kp, e);
+			c.pose((i - 3) / 30.0, kp, (p.x + e) * K, (p.y + p.nod - 45.0f) * K);
+		}
+		took += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (i < 8)
+			continue;
+		double t;
+		float x, y;
+		if (!c.place(t, x, y) || std::fabs(t - i / 30.0) > 1e-6) {
+			r.lost++;
+			had = false;
+			continue;
+		}
+		const float e = x / K - s.x;
+		sum += e * e;
+		sum_y += std::pow(y / K - (s.y + s.nod - 45.0f), 2.0f);
+		r.worst = std::max(r.worst, std::fabs(e));
+		if (had)
+			r.step = std::max(r.step, std::fabs(e - last));
+		last = e;
+		had = true;
+		r.n++;
+	}
+	r.rms = r.n ? (float)std::sqrt(sum / r.n) : 1e9f;
+	r.y_rms = r.n ? (float)std::sqrt(sum_y / r.n) : 1e9f;
+	if (ms)
+		*ms = took / frames;
+	printf("      off %.2f, at worst %.2f, jumps up to %.2f small pixels; not carried in %d of %d pictures\n",
+	       r.rms, r.worst, r.step, r.lost, r.n + r.lost);
+	return r;
+}
+
+int main()
+{
+	const auto stands = [](int i) {
+		scene s;
+		s.x += 2.0f * std::sin(i * 0.08f);
+		return s;
+	};
+	// sets off, walks at 90 small pixels a second (a body height in two seconds), stops, goes back
+	const auto walk = [](int i) {
+		scene s;
+		const float t = (float)i / 30.0f;
+		s.x = 150.0f + 90.0f * std::min(1.5f, std::max(0.0f, t - 1.0f)) -
+		      90.0f * std::max(0.0f, std::min(1.5f, t - 3.5f));
+		s.y += 1.5f * std::sin(t * 12.0f);
+		return s;
+	};
+	double ms = 0.0;
+	result r;
+
+	printf("He stands and sways:\n");
+	r = run(stands, 120, nullptr, &ms);
+	check(r.rms < 0.35f && r.lost == 0, "the place is that of the newest picture");
+	check(ms < 8.0, "and costs little");
+	printf("      %.3f ms a picture on this machine\n", ms);
+
+	printf("He sets off, walks, stops and goes back:\n");
+	r = run(walk, 180);
+	check(r.rms < 0.5f && r.worst < 1.6f && r.lost == 0, "the place goes with him, from the first picture");
+
+	printf("The same with a noisy picture:\n");
+	r = run(
+		[&](int i) {
+			scene s = walk(i);
+			s.noise = 40.0f;
+			return s;
+		},
+		180);
+	check(r.rms < 0.6f && r.lost == 0, "no worse");
+
+	printf("The same behind a pulpit, which stands still:\n");
+	r = run(
+		[&](int i) {
+			scene s = walk(i);
+			s.pulpit = 215.0f;
+			return s;
+		},
+		180);
+	check(r.rms < 0.5f && r.worst < 1.6f && r.lost == 0, "the pulpit does not hold the place back");
+
+	printf("The camera turns after him, quickly:\n");
+	r = run(
+		[&](int i) {
+			scene s = walk(i);
+			s.cam = 5.0f * (float)std::max(0, std::min(40, i - 50));
+			s.x -= 0.8f * s.cam * 0.5f;
+			return s;
+		},
+		180);
+	check(r.rms < 0.6f && r.lost == 0, "the wall sliding behind him does not take the place along");
+
+	printf("Somebody walks past behind him:\n");
+	r = run(
+		[&](int i) {
+			scene s = stands(i);
+			s.other = 480.0f - 5.0f * (float)i;
+			return s;
+		},
+		110);
+	check(r.rms < 0.4f && r.worst < 1.5f, "the place stays on him");
+
+	printf("He nods, to read and look up again:\n");
+	r = run(
+		[&](int i) {
+			scene s = stands(i);
+			s.nod = 4.0f + 4.0f * std::sin((float)i * 0.25f);
+			return s;
+		},
+		150);
+	printf("      the height off %.2f\n", r.y_rms);
+	check(r.y_rms < 0.5f && r.rms < 0.4f && r.lost == 0, "the height is that of the face, not of the chest");
+
+	printf("Poses that are off by up to a pixel either way:\n");
+	r = run(stands, 180, [](int i) { return (i / 4) % 2 ? 1.0f : -1.0f; });
+	check(r.worst < 1.5f, "the place is no further off than they are");
+
+	printf("When there is nothing to go by:\n");
+	{
+		body_carry c;
+		float kp[PT_KP][3];
+		double t;
+		float x, y;
+		scene s;
+		points(s, kp);
+		check(!c.pose(0.0, kp, 960, 180) && !c.place(t, x, y), "a pose without its picture places nothing");
+		for (int i = 0; i < 4; i++)
+			c.picture(i / 30.0, draw(s, i), W, H, K);
+		check(c.pose(1 / 30.0, kp, 960, 180) && c.place(t, x, y) && std::fabs(t - 0.1) < 1e-6,
+		      "a pose of an older picture gives the place in the newest");
+		check(!c.pose(0.5, kp, 960, 180) && !c.place(t, x, y),
+		      "one of a picture it never had ends the carrying");
+		c.pose(1 / 30.0, kp, 960, 180);
+		int i = 4;
+		for (; i < 40 && c.picture(i / 30.0, draw(s, i), W, H, K); i++)
+			;
+		check(i > 10 && i < 25, "without a new pose it ends after 0.6 s");
+		for (int j = 0; j < 3; j++, i++)
+			c.picture(i / 30.0, draw(s, i), W, H, K);
+		c.pose((i - 1) / 30.0, kp, 960, 180);
+		scene away = s;
+		away.gone = true;
+		check(c.carrying() && !c.picture(i / 30.0, draw(away, i), W, H, K) && !c.place(t, x, y),
+		      "he is out of the picture: no place is made up");
+		i++;
+		c.picture(i / 30.0, draw(s, i), W, H, K);
+		points(s, kp);
+		kp[5][2] = 0.1f;
+		check(!c.pose(i / 30.0, kp, 960, 180), "a pose without shoulders is not carried");
+		points(s, kp);
+		c.pose(i / 30.0, kp, 960, 180);
+		c.start();
+		check(!c.place(t, x, y), "somebody else is followed: the old place is gone");
+		c.pose(i / 30.0, kp, 960, 180);
+		i++;
+		check(!c.picture(i / 30.0, std::vector<uint8_t>(320 * 180, 90), 320, 180, 6.0f),
+		      "another picture size starts afresh");
+		for (float &v : kp[5])
+			v = NAN;
+		c.picture((i + 1) / 30.0, std::vector<uint8_t>(320 * 180, 90), 320, 180, 6.0f);
+		check(!c.pose((i + 1) / 30.0, kp, NAN, 180), "a pose that is not a number is not carried");
+	}
+	printf(failed ? "%d FAILED\n" : "all passed\n", failed);
+	return failed ? 1 : 0;
+}

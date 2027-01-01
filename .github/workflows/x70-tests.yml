@@ -162,6 +162,10 @@ jobs:
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-pose-anchor.cpp -o test-pose-anchor
           ./test-pose-anchor
+      - name: The body's place carried to the newest picture (between two poses)
+        run: |
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror -Isrc tests/test-body-carry.cpp -o test-body-carry
+          ./test-body-carry
       - name: How often the detector, the follower and the pose run
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tests/test-work-pace.cpp -o test-work-pace

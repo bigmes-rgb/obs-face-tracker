@@ -591,8 +591,10 @@ void face_tracker_manager::stage_to_follower()
 	for (const auto &r : res) {
 		if (!presenter.follow_update(r.t, r.x0, r.y0, r.x1, r.y1, r.score))
 			follow_rejects++;
-		follow_results++;
-		follow_ms_sum += r.ms;
+		if (!r.carried || r.ms > 0) { // (a place only carried to a newer picture is not a run of the follower)
+			follow_results++;
+			follow_ms_sum += r.ms;
+		}
 		const float period = follow_last_t > 0.0 ? (float)(r.t - follow_last_t) : 0.0f;
 		const float l = (float)(now - r.t) + 0.5f * std::max(0.0f, std::min(0.5f, period));
 		follow_latency = follow_latency <= 0.0f ? l : follow_latency + 0.1f * (l - follow_latency);
@@ -618,6 +620,8 @@ void face_tracker_manager::stage_to_follower()
 	if (!follow_on || !follow->following())
 		return;
 	auto cvtex = get_cvtex();
+	if (cvtex && cvtex->t > 0.0 && crop_cur.x1 > crop_cur.x0)
+		follow->see(cvtex, cvtex->t, (int)(crop_cur.x1 - crop_cur.x0));
 	if (cvtex && cvtex.get() != follow_offered && follow->offer(cvtex, cvtex->t > 0.0 ? cvtex->t : now))
 		follow_offered = cvtex.get();
 #endif

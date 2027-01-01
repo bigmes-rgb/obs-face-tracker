@@ -11,7 +11,10 @@ run the plugin. The movement recordings the searches ran on are not in the repos
   its keys (how far the news runs ahead of the frame or how old it is, noise, gaps, clock errors, the law's settings).
 - `replay`: the planner on the tracker's own log of a real service (`tests/data/service-*.csv.gz`, unpacked): the motor
   as it really moved that day. `python3 real.py service.csv liveset=1` prints the measures; with `path=crop.csv` it also
-  writes the crop's path (time and offset of every outgoing frame) for a before/after clip.
+  writes the crop's path for a before/after clip: for every outgoing frame (60 a second, the stretches the person was
+  followed) the moment it shows on the log's clock, and the crop's offset from the middle of the camera's picture in
+  degrees and as a share of the outgoing width. `set=with-them` and `set=waits` pick the two candidates in
+  `candidates.json`.
 - `testlab`: `tests/test-x70-shot.cpp` with the planner's settings taken from the environment, so that the made-up
   checks can be conditions of a search (`checks.py`).
 

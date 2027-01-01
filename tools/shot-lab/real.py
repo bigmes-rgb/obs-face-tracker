@@ -2,12 +2,22 @@
 # moved that day and for the picture the planner would have made. Every stretch is measured with its own width.
 #   python3 real.py service.csv [key=value ...]     e.g.  liveset=1   |   liveset=1 news=-0.07   |   hold=2.12
 #   ... path=crop.csv also writes the crop's path (time and offset of every outgoing frame) for a before/after clip
-import sys, subprocess, numpy as np
+#   ... set=<name> takes a candidate's settings from candidates.json on top of the live preset: "with-them" is the
+#   preset itself, "waits" the earlier live settings (the picture waits until they have left the still zone)
+import sys, subprocess, json, os, numpy as np
 from felt import felt
 from lag import score2, line2, HEAD2, pool2
 
 
 def run(csv, args):
+    a2 = []
+    for a in args:  # set=<name>: a candidate's settings
+        if a.startswith('set='):
+            C = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'candidates.json')))
+            a2 += ['liveset=1'] + ['p.%s=%g' % kv for kv in C[a[4:]].items()]
+        else:
+            a2.append(a)
+    args = a2
     r = subprocess.run(['./replay', csv, 'real.bin'] + list(args), stdout=subprocess.PIPE, text=True)
     st = dict(zip(r.stdout.split()[::2], map(float, r.stdout.split()[1::2])))
     return np.fromfile('real.bin', np.float32).reshape(-1, 6).astype(float)[::2], st

@@ -82,7 +82,7 @@ int main(int argc, char **argv)
 	std::vector<double> seg_w;
 	FILE *fo = fopen(argv[2], "wb"); if (!fo) return 3;
 	FILE *fp = path_csv.empty() ? nullptr : fopen(path_csv.c_str(), "w");
-	if (fp) fprintf(fp, "t,offset_deg,offset_share\n");
+	if (fp) fprintf(fp, "t,offset_deg,offset_share\n"); // t: the moment the frame shows, on the log's clock
 	// followed stretches
 	int seg = 0; long frames = 0; double ns = 0, over_m = -1;
 	size_t i = 0;

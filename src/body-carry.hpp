@@ -159,7 +159,8 @@ public:
 		const float part = i + 1 < pics.size() ? (float)((t - pics[i].t) / (pics[i + 1].t - pics[i].t)) : 0.0f;
 		off_x = x - ((float)px + part * vx) * pics[i].k;
 		off_y = y - ((float)py + part * vy) * pics[i].k;
-		return true;
+		// (the pictures end a whole picture before the pose, as when the carrying is switched off: its own place is newer)
+		return pics.back().t > t - 0.5 * NEAR_S;
 	}
 
 	// Where the body is in the newest picture (full pixels).

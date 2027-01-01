@@ -589,6 +589,7 @@ void face_tracker_manager::stage_to_follower()
 	std::vector<follower_thread::result_s> res;
 	follow->take(res);
 	const double now = (double)os_gettime_ns() * 1e-9;
+	late.add(now, obs_get_lagged_frames(), obs_get_total_frames()); // (also while nobody is followed: no gaps)
 	for (const auto &r : res) {
 		if (!presenter.follow_update(r.t, r.x0, r.y0, r.x1, r.y1, r.score))
 			follow_rejects++;
@@ -627,9 +628,8 @@ void face_tracker_manager::stage_to_follower()
 	auto cvtex = get_cvtex();
 	// The place carried to every new picture is for the smooth shot's crop: without it the tracking stays as it was. OBS
 	// comes first: while it shows pictures late, and for five minutes after, nothing is carried.
-	late.add(now, obs_get_lagged_frames(), obs_get_total_frames());
 	if (late.show()) {
-		if (now >= carry_again)
+		if (now >= carry_again && x70shot::in_use())
 			blog(LOG_INFO,
 			     "OBS shows %.1f %% of its pictures late: the place is not carried for five minutes",
 			     100.0f * late.share());

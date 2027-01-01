@@ -323,6 +323,68 @@ int main()
 	check(r.rms < 0.6f && r.worst < 2.0f && r.lost == 0,
 	      "the place is that of their moment, in the own feed's pixels");
 
+	printf("No pictures for a while (the smooth shot switched off and on, somebody near them), then they come again:\n");
+	for (const bool poses : {false, true}) {
+		float worst = 0.0f;
+		int right = 0, none = 0, old = 0;
+		for (const int gap : {1, 3, 8, 17, 90})
+			for (int phase = 0; phase < 4; phase++) {
+				body_carry c;
+				const auto at = [&](int i) { return walk(i + 8 * phase); };
+				for (int i = 0; i < 50 + gap; i++) {
+					if (i < 30 || i >= 30 + gap)
+						c.picture(i / 30.0, draw(at(i), i), W, H, K);
+					// (the poses are made of the same pictures, and go on all the time or end too)
+					if (i >= 3 && (i - 3) % 4 == 0 && (poses || i < 33)) {
+						const scene p = at(i - 3);
+						float kp[PT_KP][3];
+						points(p, kp);
+						const double tp = (i - 3) / 30.0;
+						double t;
+						float x, y;
+						if (c.pose(tp, kp, p.x * K, (p.y - 45.0f) * K) && c.place(t, x, y))
+							old += t < tp - 1e-6;
+					}
+					double t;
+					float x, y;
+					if (i < 30 + gap)
+						continue;
+					if (!c.place(t, x, y) || std::fabs(t - i / 30.0) > 1e-6) {
+						none++;
+						continue;
+					}
+					right++;
+					worst = std::max(worst, std::fabs(x / K - at(i).x));
+				}
+			}
+		printf("      poses %s: a place in %d pictures, at worst %.2f off; none in %d\n",
+		       poses ? "go on" : "end too", right, worst, none);
+		check(worst < 1.6f && old == 0 && (!poses || right > 2 * none),
+		      poses ? "the next pose places them again, and never in an old picture"
+			    : "no place from before is taken for one of now");
+	}
+	{
+		// 60 pictures a second, switched off: a pose comes for the picture after the last one. Its own place is the
+		// newer one, and nothing older may stand in for it.
+		body_carry c;
+		float kp[PT_KP][3];
+		const auto at = [](int i) {
+			scene s;
+			s.x = 150.0f + 1.5f * (float)i;
+			return s;
+		};
+		const auto pose = [&](int i) {
+			const scene p = at(i);
+			points(p, kp);
+			return c.pose(i / 60.0, kp, p.x * K, (p.y - 45.0f) * K);
+		};
+		for (int i = 0; i < 12; i++)
+			c.picture(i / 60.0, draw(at(i), i), W, H, K);
+		const bool before = pose(6);
+		check(before && !pose(12),
+		      "switched off: a pose newer than the last picture is not put back to that one");
+	}
+
 	printf("Small grey pictures of a frame:\n");
 	{
 		bool right = true;

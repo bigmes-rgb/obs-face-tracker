@@ -1,0 +1,115 @@
+#pragma once
+// May the tracker have the program's pictures (x70-smooth-shot.hpp: newer_pictures)? They tell it sooner where the presenter
+// is, but each has to be made small on OBS's video thread, and OBS comes first. So nobody decides that once and for all:
+// it is measured on the computer it runs on. At first the pictures are only made, timed and thrown away. When that was cheap
+// and OBS has time to spare, the tracker gets them, and it is measured on. As soon as it does not hold any more it stops,
+// at once, and is tried again five minutes later.
+// No dependency on OBS: tests/test-x70-places-gate.cpp.
+
+#include <algorithm>
+#include <cstdio>
+
+namespace x70 {
+
+class places_gate {
+public:
+	static constexpr int TRY = 60;        // pictures made and thrown away first
+	static constexpr float MEAN = 0.5f;   // ms a picture may take on average ...
+	static constexpr float SLOW = 1.5f;   // ... and 95 of 100 at most
+	static constexpr float BUSY = 0.75f;  // share of the time between two pictures OBS may need for one
+	static constexpr double REST = 300.0; // s without, after it did not hold
+
+	// The smooth shot was switched on.
+	void start() { *this = places_gate(); }
+
+	// t: seconds. Is a picture to be made now, and does the tracker get it?
+	bool make(double t) const { return !(resting && t < until); }
+	bool hand_on() const { return on; }
+
+	// One was made: what it took on the video thread, ms.
+	void made(float took)
+	{
+		ms[(first + n) % N] = took;
+		if (n < N)
+			n++;
+		else
+			first = (first + 1) % N;
+	}
+
+	// With every picture of the program. busy: what OBS needs for a picture, as a share of the time it has; late: it shows
+	// pictures late (x70-late-pictures.hpp), share: how many. True when it was just switched on or off: say why().
+	bool step(double t, float busy, bool late, float share)
+	{
+		if (resting) {
+			if (t < until)
+				return false;
+			start();
+		}
+		if (n < TRY)
+			return false;
+		const float m = mean(), s = slow();
+		if (m < MEAN && s < SLOW && busy < BUSY && !late) {
+			const bool was = on;
+			on = true;
+			if (!was)
+				snprintf(
+					said, sizeof said,
+					"the tracker gets the program's pictures: one takes %.2f ms here (95 of 100 under "
+					"%.2f), and OBS needs %.0f %% of its time",
+					m, s, 100.0f * busy);
+			return !was;
+		}
+		if (!(m < MEAN) || !(s < SLOW))
+			snprintf(
+				said, sizeof said,
+				"no program pictures for the tracker for five minutes: one takes %.2f ms here (95 of 100 "
+				"under %.2f)",
+				m, s);
+		else if (late)
+			snprintf(
+				said, sizeof said,
+				"no program pictures for the tracker for five minutes: OBS shows %.1f %% of its pictures "
+				"late",
+				100.0f * share);
+		else
+			snprintf(said, sizeof said,
+				 "no program pictures for the tracker for five minutes: OBS needs %.0f %% of its time",
+				 100.0f * busy);
+		on = false;
+		resting = true;
+		until = t + REST;
+		return true;
+	}
+	const char *why() const { return said; }
+	const char *now(double t) const { return on ? "on" : make(t) ? "being tried" : "resting"; }
+
+	float mean() const // of the last TRY
+	{
+		float s = 0.0f;
+		const int k = std::min(n, TRY);
+		for (int i = n - k; i < n; i++)
+			s += ms[(first + i) % N];
+		return k ? s / (float)k : 0.0f;
+	}
+	float slow() const // 95 of 100 take less
+	{
+		if (!n)
+			return 0.0f;
+		float s[N];
+		for (int i = 0; i < n; i++)
+			s[i] = ms[(first + i) % N];
+		float *at = s + std::min(n - 1, (n * 95 + 99) / 100 - 1);
+		std::nth_element(s, at, s + n);
+		return *at;
+	}
+
+private:
+	static constexpr int N = 300; // pictures looked back: 5 s
+	float ms[N] = {};
+	int n = 0, first = 0;
+	bool on = false, resting = false;
+	double until = 0.0;
+	char said[200] = "";
+};
+
+} // namespace x70

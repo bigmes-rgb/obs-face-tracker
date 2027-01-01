@@ -214,6 +214,80 @@ static result other_cable(const std::function<scene(double)> &at, double seconds
 	return r;
 }
 
+// Of each picture only the part is made where they were last (body_carry::part_for), as on OBS's video thread, 60 a second.
+// Next to it the same with whole pictures. frozen: from this picture on the part stays where it is.
+struct parts
+{
+	int same = 0, other = 0, none = 0, alone = 0, not_wanted = 0; // the part's place against the whole's
+	float worst = 0.0f;                                           // off the truth, small pixels
+	double size = 0.0;                                            // of the whole picture
+	int after = 0;                                                // places after 'frozen'
+};
+static parts by_parts(const std::function<scene(double)> &at, double seconds, int frozen = 1 << 30)
+{
+	body_carry whole, part;
+	parts r;
+	x70::small_part was = x70::small_part::whole(W, H);
+	double sizes = 0.0;
+	int n = 0;
+	for (int i = 0; i < (int)(seconds * 60.0); i++) {
+		const double t = i / 60.0;
+		const scene s = at(t);
+		const std::vector<uint8_t> g = draw(s, i);
+		body_carry::area_s a;
+		x70::small_part p = x70::small_part::whole(W, H);
+		// (at first they come from the camera's own feed, whole)
+		const bool wanted = i < 12 || (part.area(a) ? body_carry::part_for(a, t, W, H, K, p)
+							    : whole.area(a) && body_carry::part_for(a, t, W, H, K, p));
+		if (i >= frozen)
+			p = was;
+		was = p;
+		if (wanted) {
+			std::vector<uint8_t> v;
+			for (int y = p.y0; y < p.y0 + p.h; y++)
+				v.insert(v.end(), g.begin() + (ptrdiff_t)y * W + p.x0,
+					 g.begin() + (ptrdiff_t)y * W + p.x0 + p.w);
+			part.picture(t, std::move(v), p, K);
+			if (i >= 12) {
+				sizes += (double)(p.w * p.h) / (W * H);
+				n++;
+			}
+		}
+		r.not_wanted += !wanted;
+		whole.picture(t, std::vector<uint8_t>(g), W, H, K);
+		if (i >= 8 && i % 8 == 0) { // a pose every 8 pictures, of the one 6 before
+			const double tp = (i - 6) / 60.0;
+			const scene q = at(tp);
+			float kp[PT_KP][3];
+			points(q, kp);
+			const bool known = whole.pose(tp, kp, q.x * K, (q.y + q.nod - 45.0f) * K);
+			part.pose(tp, kp, q.x * K, (q.y + q.nod - 45.0f) * K, known);
+		}
+		if (i < 12)
+			continue;
+		double ta, tb;
+		float xa, ya, xb, yb;
+		const bool there = whole.place(ta, xa, ya) && std::fabs(ta - t) < 1e-6,
+			   here = part.place(tb, xb, yb) && std::fabs(tb - t) < 1e-6;
+		if (here) {
+			r.worst = std::max(r.worst, std::fabs(xb / K - s.x));
+			r.after += i >= frozen;
+			if (!there)
+				r.alone++;
+			else if (std::hypot(xa - xb, ya - yb) / K < 0.05f)
+				r.same++;
+			else
+				r.other++;
+		} else {
+			r.none += there;
+		}
+	}
+	r.size = n ? sizes / n : 1.0;
+	printf("      the same place %d, another %d, none %d; at worst %.2f off; %.0f %% of the picture\n", r.same,
+	       r.other, r.none, r.worst, 100.0 * r.size);
+	return r;
+}
+
 int main()
 {
 	const auto stands = [](int i) {
@@ -385,6 +459,87 @@ int main()
 		      "switched off: a pose newer than the last picture is not put back to that one");
 	}
 
+	printf("Only the part of each picture around them is made, and compared with the whole one:\n");
+	{
+		struct
+		{
+			const char *what;
+			std::function<scene(double)> at;
+			double seconds;
+		} const scenes[] = {
+			{"they set off, walk, stop and go back",
+			 [&](double t) { return walk((int)std::lround(t * 30.0)); }, 6.0},
+			{"they run, three times as fast as anybody walks",
+			 [](double t) {
+				 scene s;
+				 s.x = 100.0f + 270.0f * (float)std::min(1.0, std::max(0.0, t - 1.0));
+				 return s;
+			 },
+			 2.6},
+			{"the camera is swung after them",
+			 [](double t) {
+				 scene s;
+				 const float u = (float)std::min(1.0, std::max(0.0, (t - 1.0) / 0.8));
+				 s.cam = 200.0f * u * u * (3 - 2 * u);
+				 s.x = 340.0f - 0.9f * s.cam;
+				 return s;
+			 },
+			 3.0},
+			{"they nod, with a noisy picture",
+			 [](double t) {
+				 scene s;
+				 s.nod = 4.0f + 4.0f * (float)std::sin(5.0 * t);
+				 s.noise = 24.0f;
+				 return s;
+			 },
+			 4.0},
+			{"at the picture's edge",
+			 [](double t) {
+				 scene s;
+				 s.x = 30.0f + 16.0f * (float)std::cos(2.0 * t);
+				 return s;
+			 },
+			 4.0},
+		};
+		for (const auto &q : scenes) {
+			printf("    %s\n", q.what);
+			const parts a = by_parts(q.at, q.seconds);
+			check(a.other == 0 && a.none * 50 <= a.same,
+			      "the same place as in the whole, or (1 in 50 at most) none");
+			check(a.size < 0.25, "...from less than a quarter of it");
+		}
+		printf("    somebody walks past in front\n");
+		const auto crossed = [](double t) {
+			scene s;
+			s.front = 60.0f + 110.0f * (float)t;
+			return s;
+		};
+		const parts x = by_parts(crossed, 4.0);
+		check(x.other == 0 && x.alone == 0 && x.worst < 2.0f, "no place the whole picture does not give");
+		printf("    the part stays where it is, and they walk out of it\n");
+		const auto out = [](double t) {
+			scene s;
+			s.x = 150.0f + 90.0f * (float)std::max(0.0, t - 1.0);
+			return s;
+		};
+		const parts f = by_parts(out, 3.0, 66);
+		check(f.other == 0 && f.worst < 1.6f, "near its edge there is no place, never a wrong one");
+		check(f.after > 3 && f.none > 60, "...and none once they are out of it");
+	}
+	{
+		body_carry c;
+		body_carry::area_s a;
+		x70::small_part p;
+		check(!c.area(a) && !body_carry::part_for(a, 0.0, W, H, K, p), "nobody followed: no part is wanted");
+		a = {1.0, 800, 200, 1000, 500, 0, 0};
+		check(body_carry::part_for(a, 1.05, W, H, K, p) && !body_carry::part_for(a, 1.4, W, H, K, p),
+		      "...nor when it was too long ago");
+		a = {1.0, 2100, 200, 2300, 500, 0, 0};
+		check(!body_carry::part_for(a, 1.01, W, H, K, p), "...nor outside the picture");
+		a = {1.0, NAN, 200, 2300, 500, 0, 0};
+		check(!body_carry::part_for(a, 1.01, W, H, K, p), "...nor of a place that is no number");
+	}
+
 	printf("Small grey pictures of a frame:\n");
 	{
 		bool right = true;
@@ -413,6 +568,37 @@ int main()
 						}
 				}
 		check(right, "every value is the mean of its 4 x 4, whatever the format, the width or the way up");
+		bool same = true;
+		int tried = 0;
+		for (const int step : {1, 2, 4})
+			for (const int up : {1, -1}) {
+				const int w = 72, h = 40, first = step == 1 ? 0 : 1, stride = w * step + 6;
+				std::vector<uint8_t> f((size_t)stride * h), all, o;
+				for (size_t i = 0; i < f.size(); i++)
+					f[i] = (uint8_t)((i * 7919u) >> 3);
+				const uint8_t *from = f.data() + first + (up > 0 ? 0 : stride * (h - 1));
+				int gw = 0, gh = 0;
+				x70::grey_shrink4(from, step, up * stride, w, h, all, gw, gh);
+				for (int x0 = 0; x0 < gw; x0 += 5)
+					for (int y0 = 0; y0 < gh; y0 += 3)
+						for (int pw = 1; x0 + pw <= gw; pw += 4) {
+							const x70::small_part p = {x0, y0, pw, gh - y0, gw, gh};
+							same = same &&
+							       x70::grey_part4(from, step, up * stride, w, h, p, o) &&
+							       o.size() == (size_t)p.w * p.h;
+							for (size_t i = 0; same && i < o.size(); i++)
+								same = o[i] ==
+								       all[((size_t)y0 + i / pw) * gw + x0 + i % pw];
+							tried++;
+						}
+				for (const x70::small_part &p : {x70::small_part{-1, 0, 4, 4, gw, gh},
+								 {0, 0, gw + 1, 4, gw, gh},
+								 {0, gh - 3, 4, 4, gw, gh},
+								 {0, 0, 4, 4, gw + 1, gh},
+								 {0, 0, 0, 4, gw, gh}})
+					same = same && !x70::grey_part4(from, step, up * stride, w, h, p, o);
+			}
+		check(same && tried == 288, "a part has the values of the whole, and none is made outside the picture");
 	}
 
 	printf("When there is nothing to go by:\n");

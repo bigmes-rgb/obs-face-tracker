@@ -173,9 +173,9 @@ int main(int argc, char **argv)
 		if (st.setup_open)
 			tools->set_shot("Smooth shot: off", 0, "Switch on", "");
 		else if (st.recording)
-			tools->set_shot("Smooth shot: on (another camera is on air)", 1, "Switch off", "");
+			tools->set_shot("Smooth shot: X70 not on air", 1, "Switch off", "");
 		else
-			tools->set_shot("Smooth shot: on, placing the X70's picture", 1, "Switch off", "");
+			tools->set_shot("Smooth shot: following", 1, "Switch off", "");
 		if (st.recording)
 			tools->set_late("OBS is late with 9 % of its pictures: moves stutter", "NDI off...", "");
 		tools->set_setup_open(st.setup_open);

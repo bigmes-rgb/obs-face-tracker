@@ -88,6 +88,8 @@ public:
 	float get_zoom() override { return 1.0f; }
 	int proto = 2; // 1: an X70 head without protocol 2 (or its protocol answer was lost)
 	int protocol() override { return proto; }
+	bool up = true; // false: it does not answer (switched off)
+	bool link_up() override { return up; }
 	double told_t = 0;
 	int head_state(int) override { return now - told_t > 1.0 ? -1 : joystick ? 2 : 0; } // (silent: not known)
 	std::vector<std::pair<double, uint8_t>> trk; // what the tracker told the head it is doing: (time, flags)
@@ -1117,14 +1119,18 @@ static int turn_round_test(const std::string &dir)
 	return failures;
 }
 
-// The smooth shot: the stream goes out two seconds late, and for each picture going out the core says where in the camera's
-// picture it should look (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a
-// spell without the head's reports, Release. What a viewer sees must be nearer to him and softer than the camera's own
-// picture, never outside the room the crop has, and never with a jump.
-static int smooth_shot_test(const std::string &dir)
+// The smooth shot: for each picture going out the core says where in the camera's picture it should look
+// (x70-shot-desk.hpp). In the loop with the motor: a lean and back, a small step, a walk, a spell without the head's
+// reports, Release. What a viewer sees must be nearer to him, sooner with him and softer than the camera's own picture,
+// never outside the room the crop has, and never with a jump.
+// late: how long after the X70's own feed the picture goes out. Nothing is held back: the program shows a moment a
+// little BEFORE the own feed does (0.055 s in the church). 2.0: an older plugin whose filter still holds the stream
+// back, with this tracking core ("Update tracking").
+static int smooth_shot_test(const std::string &dir, double late)
 {
-	printf("== the smooth shot: the picture that goes out two seconds later, against the camera's own\n");
-	const double late = 2.0;
+	const bool live = late < 0.6;
+	printf("== the smooth shot, the picture going out %+.3f s after the own feed's, against the camera's own\n",
+	       late);
 	const float hfov = 13.0f, room = 0.08f, out_w = hfov / (1.0f + 2.0f * room);
 	one_person_rig r(dir, hfov);
 	r.tilt_k_true = 1.0f;
@@ -1222,15 +1228,62 @@ static int smooth_shot_test(const std::string &dir)
 	show("a walk:", walk);
 	show("a walk, reports missing:", spell);
 	show("all of it:", all);
+	// how long after him the picture (and the camera alone) sets off: where its speed goes best with his
+	const auto behind = [&](bool cam) {
+		double best = -2.0, at = 0.0;
+		for (int lag = 0; lag <= 90; lag++) { // (pictures, 60 a second)
+			double xy = 0, xx = 0, yy = 0;
+			for (size_t i = 6; i + 97 < shown.size(); i++) {
+				if (shown[i].t < 11.0 || shown[i].t > 32.0)
+					continue;
+				const auto h = [&](size_t k) {
+					return sub[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov;
+				};
+				const auto q = [&](size_t k) {
+					return cam ? lens[(size_t)(shown[k].t * 1000.0 + 0.5)] / hfov
+						   : shown[k].mid / out_w;
+				};
+				const double a = h(i + 3) - h(i - 3),
+					     b = q(i + 3 + (size_t)lag) - q(i - 3 + (size_t)lag);
+				xy += a * b;
+				xx += a * a;
+				yy += b * b;
+			}
+			const double c = xy / std::sqrt(std::max(1e-12, xx * yy));
+			if (c > best) {
+				best = c;
+				at = lag / 60.0;
+			}
+		}
+		return (float)at;
+	};
+	const float lag = behind(false), lag_cam = behind(true);
+	printf("    sets off %.2f s after him (the camera alone %.2f)\n", lag, lag_cam);
 	check(unanswered == 0, "pictures it had no answer for", (double)unanswered, "0");
 	check(most <= room + 1e-5f, "the crop at most off the camera's middle (share)", most, "<= 0.08");
 	check(all.off < 0.85f * all.off_cam, "off the middle on average (share of the camera's own)",
 	      all.off / all.off_cam, "< 0.85");
-	check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
 	check(walk.far < 0.9f * walk.far_cam, "a walk: nearer to him than the camera at the worst (share of it)",
 	      walk.far / walk.far_cam, "< 0.9");
-	check(lean.way < 0.5f * lean.way_cam, "a lean of 7 % and back: the picture's travel (share of the camera's)",
-	      lean.way / lean.way_cam, "< 0.5");
+	if (live) {
+		// (31 Dec 2026: the first live settings went along at 69 % of his speed; in a walk the picture stayed
+		// further behind him, 9.4 % of the width, than the camera did by itself, 6.4 %)
+		check(walk.off < 0.85f * walk.off_cam, "a walk: off the middle on average (share of the camera's own)",
+		      walk.off / walk.off_cam, "< 0.85");
+		check(step.off < 0.9f * step.off_cam, "a step: off the middle on average (share of the camera's own)",
+		      step.off / step.off_cam, "< 0.9");
+		check(lag < 0.36f && lag < 0.62f * lag_cam, "it sets off with him (s after him)", lag,
+		      "< 0.36, and < 0.62 of the camera's");
+		// (what comes in the next second is not known: it goes with a lean, but softly)
+		check(lean.push < 0.6f * lean.push_cam,
+		      "a lean of 7 % and back: the hardest push (share of the camera's)", lean.push / lean.push_cam,
+		      "< 0.6");
+	} else {
+		check(step.off < 0.035f, "a step: off the middle on average (share of the width)", step.off, "< 0.035");
+		check(lean.way < 0.5f * lean.way_cam,
+		      "a lean of 7 % and back: the picture's travel (share of the camera's)", lean.way / lean.way_cam,
+		      "< 0.5");
+	}
 	check(std::max(lean.push, std::max(step.push, walk.push)) < 0.35f, "never a jolt: the hardest push (widths/s2)",
 	      std::max(lean.push, std::max(step.push, walk.push)), "< 0.35");
 	check(spell.push < 1.2f * spell.push_cam, "reports missing in mid-walk: hardly harder than the camera itself",
@@ -1241,6 +1294,72 @@ static int smooth_shot_test(const std::string &dir)
 			last = std::max(last == 1.0f ? 0.0f : last, std::fabs(q.x));
 	check(last < 0.01f, "7 s after Release the crop is back in the middle (share)", last, "< 0.01");
 	(void)free;
+	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
+	return failures ? 1 : 0;
+}
+
+// The rows of the session logs in a folder, as numbers.
+static std::vector<std::vector<double>> session_rows(const std::string &dir)
+{
+	std::vector<std::vector<double>> out;
+	DIR *d = opendir(dir.c_str());
+	while (struct dirent *e = d ? readdir(d) : nullptr) {
+		const std::string nm = e->d_name;
+		if (nm.rfind("session ", 0) != 0 || nm.size() < 12 ||
+		    nm.compare(nm.size() - 11, 11, ".events.csv") == 0 || nm.compare(nm.size() - 4, 4, ".csv") != 0)
+			continue;
+		FILE *f = fopen((dir + "/" + nm).c_str(), "r");
+		char line[4096];
+		while (f && fgets(line, sizeof line, f)) {
+			if (line[0] == '#' || !isdigit((unsigned char)line[0]))
+				continue;
+			std::vector<double> v;
+			for (char *q = line; *q;) {
+				v.push_back(strtod(q, nullptr));
+				q = strchr(q, ',');
+				if (!q)
+					break;
+				q++;
+			}
+			out.push_back(v);
+		}
+		if (f)
+			fclose(f);
+		printf("    %s/%s\n", dir.c_str(), nm.c_str());
+	}
+	if (d)
+		closedir(d);
+	return out;
+}
+
+// The head is switched off after the service and OBS stays open (31 Dec 2026: 37 MB an hour of nothing, until the log
+// server's disk was full): two minutes of every row, then one in ten seconds, and every row again once it answers.
+static int head_off_test(const std::string &dir)
+{
+	printf("== the head is switched off for five minutes: the session log slows down, and is back at once\n");
+	one_person_rig r(dir);
+	for (double t = 0.0; t < 340.0; t += 0.001) {
+		r.head.up = t < 10.0 || t >= 310.0;
+		r.step(t, r.head.cam_p, 0.5f, true);
+	}
+	r.finish();
+	int before = 0, silent = 0, idle = 0, after = 0;
+	double prev = -1.0, gap = 0.0, back = 1e9;
+	for (const auto &v : session_rows(dir)) {
+		const double t = v[0];
+		(t < 10.0 ? before : t < 129.0 ? silent : t < 310.0 ? idle : after)++;
+		if (prev >= 0.0)
+			gap = std::max(gap, t - prev);
+		if (t >= 310.0)
+			back = std::min(back, t - 310.0);
+		prev = t;
+	}
+	check(before > 285, "rows while it answers (10 s)", before, "> 285");
+	check(silent > 3500, "rows in its first two minutes of silence: a lost link is logged in full", silent,
+	      "> 3500");
+	check(idle >= 17 && idle < 80, "rows in the next three minutes", idle, "one in ten seconds");
+	check(gap < 10.2, "but never nothing (longest gap, s)", gap, "< 10.2");
+	check(back < 0.1 && after > 860, "it answers again: every row again (30 s)", after, "> 860, within 0.1 s");
 	printf("\n%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures ? 1 : 0;
 }
@@ -1259,42 +1378,17 @@ static int older_protocol_test(const std::string &dir)
 	r.finish();
 	int rows = 0, rows_p1 = 0, cols = 0;
 	double prev = -1.0, gap = 0.0, first = -1.0;
-	if (DIR *d = opendir(dir.c_str())) {
-		while (struct dirent *e = readdir(d)) {
-			const std::string nm = e->d_name;
-			if (nm.rfind("session ", 0) != 0 || nm.size() < 12 ||
-			    nm.compare(nm.size() - 11, 11, ".events.csv") == 0 ||
-			    nm.compare(nm.size() - 4, 4, ".csv") != 0)
-				continue;
-			FILE *f = fopen((dir + "/" + nm).c_str(), "r");
-			char line[4096];
-			while (f && fgets(line, sizeof line, f)) {
-				if (line[0] == '#' || !isdigit((unsigned char)line[0]))
-					continue;
-				std::vector<double> v;
-				for (char *q = line; *q;) {
-					v.push_back(strtod(q, nullptr));
-					q = strchr(q, ',');
-					if (!q)
-						break;
-					q++;
-				}
-				cols = (int)v.size();
-				if (cols < 33)
-					continue;
-				if (first < 0.0)
-					first = v[0];
-				if (prev >= 0.0)
-					gap = std::max(gap, v[0] - prev);
-				prev = v[0];
-				rows++;
-				rows_p1 += v[0] < 10.0 && (int)v[32] == 1;
-			}
-			if (f)
-				fclose(f);
-			printf("    %s/%s\n", dir.c_str(), nm.c_str());
-		}
-		closedir(d);
+	for (const auto &v : session_rows(dir)) {
+		cols = (int)v.size();
+		if (cols < 33)
+			continue;
+		if (first < 0.0)
+			first = v[0];
+		if (prev >= 0.0)
+			gap = std::max(gap, v[0] - prev);
+		prev = v[0];
+		rows++;
+		rows_p1 += v[0] < 10.0 && (int)v[32] == 1;
 	}
 	check(cols == 70, "columns", cols, "70");
 	check(first >= 0.0 && first < 0.5, "the log starts at once (s)", first, "< 0.5");
@@ -1322,6 +1416,8 @@ int main(int argc, char **argv)
 		return filter_off_test(dir);
 	if (argc > 2 && strcmp(argv[2], "older-protocol") == 0)
 		return older_protocol_test(dir);
+	if (argc > 2 && strcmp(argv[2], "head-off") == 0)
+		return head_off_test(dir);
 	if (argc > 2 && strcmp(argv[2], "release-walking") == 0)
 		return release_walking_test(dir);
 	if (argc > 2 && strcmp(argv[2], "head-reports-stop") == 0)
@@ -1329,7 +1425,7 @@ int main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[2], "turn-round") == 0)
 		return turn_round_test(dir);
 	if (argc > 2 && strcmp(argv[2], "smooth-shot") == 0)
-		return smooth_shot_test(dir);
+		return smooth_shot_test(dir, argc > 3 ? atof(argv[3]) : -0.055);
 #endif
 	const bool follower = !(argc > 2 && strcmp(argv[2], "detector-only") == 0);
 	// own-feed: the filter watches the X70's own (hidden) feed, as at the church; otherwise the switcher's program

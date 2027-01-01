@@ -12,6 +12,7 @@ class late_pictures {
 public:
 	static constexpr double SPAN = 20.0;    // s looked back
 	static constexpr double MIN_SPAN = 8.0; // s before anything is said
+	static constexpr double GAP = 5.0;      // s without a count: start afresh
 	static constexpr float SHOW = 0.02f;    // said from this share on ...
 	static constexpr float QUIET = 0.007f;  // ... until it is below this
 
@@ -20,6 +21,9 @@ public:
 	{
 		// the counters start again when OBS's video settings change
 		if (n && (all < at(n - 1).all || late < at(n - 1).late || t < at(n - 1).t))
+			n = first = 0;
+		// nobody asked for a while: what OBS did in that time says nothing about now
+		if (n && t - at(n - 1).t > GAP)
 			n = first = 0;
 		if (n && t - at(n - 1).t < 0.5)
 			return;

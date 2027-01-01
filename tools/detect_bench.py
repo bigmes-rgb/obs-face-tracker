@@ -156,10 +156,11 @@ def clip_names(which):
 PCS = {'church': {'look_ms': '142', 'pose_ms': '40', 'fol_ms': '16'}}
 
 # ---- build and run --------------------------------------------------------------------------------------------------
-SRC = ['tools/detect_bench.cpp', 'src/presenter-tracker.cpp', 'src/body-follower.cpp']
+SRC = ['tools/detect_bench.cpp', 'src/presenter-tracker.cpp', 'src/body-follower.cpp', 'src/x70-global-motion.cpp']
 # the closed loop also has the plugin's camera control, with the stand-ins for OBS of its own test
 LOOP_SRC = ['src/x70-v2.cpp', 'src/x70-fast-line.cpp', 'src/x70-telemetry.cpp', 'src/x70-stage-estimator.cpp',
             'src/x70-framing-law.cpp', 'src/x70-calibration.cpp', 'src/x70-status.cpp', 'src/ptz-backend.cpp',
+            'src/x70-shot-desk.cpp', 'src/x70-shot-planner.cpp',
             'tests/obs-stubs-v2.cpp']
 
 

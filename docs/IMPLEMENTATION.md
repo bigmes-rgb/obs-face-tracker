@@ -511,10 +511,10 @@ So two things move. The crop goes with him as soon as his place is known, softly
 | | the camera alone | with the crop |
 | --- | --- | --- |
 | **The real picture** (recording of 31 December, three stretches of 25 s with a lot of movement; the wall in the picture is measured and the crop's path added) | | |
-| the picture's speed follows his after | 0.79 s | 0.27 s; 0.39 s without the fresher places (below) |
-| off the middle, mean | 8.3 % | 6.3 %; 6.4 % |
-| more than 12 % off | 22 % of the time | 13 %; 13 % |
-| hard pushes in 75 s | 21 | 10 to 11 |
+| the picture's speed follows his after | 0.79 s | 0.16 to 0.20 s with places from the program's pictures, 0.27 s from the own feed's, 0.39 s without the fresher places (below) |
+| off the middle, mean | 8.3 % | 6.2 to 6.3 %; 6.3 %; 6.4 % |
+| more than 12 % off | 22 % of the time | 13 % |
+| hard pushes in 75 s | 21 | 10 to 12 |
 | **The session log** of the same evening (a part not used for choosing the settings; his places as old as they were that evening) | | |
 | off the middle, mean | 5.1 % | 3.4 % |
 | hard pushes a minute | 3.2 | 0.9 |
@@ -533,7 +533,7 @@ What is not solved, and what it costs:
 - In `tests/test-x70-v2.cpp smooth-shot` the limits for softness, lateness and centring are met together, but only just. They are limits for that one piece of movement; on others single ones are missed while the crop is still better than the camera alone.
 - None of this has run at the church yet.
 
-**Fresher places, only while it is on.** The crop is as quick as what it is told. So while the smooth shot is switched on, his place is carried to every new picture of the X70's own feed (`src/body-carry.hpp`, `docs/FORESIGHT.md`): about 0.1 s newer, 30 times a second instead of 10. The 0.27 s in the table count on 0.07 s of that. Switched off, nothing is carried and the tracking is what it was. OBS comes first: when it shows 2 % of its pictures late, nothing is carried for five minutes, and the log says so. The program's own pictures could give another 0.06 s. That is built but switched off (the filter's setting `program_places`, not shown), because making them small costs OBS's video thread time that has to be measured at the church first.
+**Fresher places, only while it is on.** The crop is as quick as what it is told. So while the smooth shot is switched on, his place is carried to every new picture of the X70's own feed (`src/body-carry.hpp`, `docs/FORESIGHT.md`): about 0.1 s newer, 30 times a second instead of 10. The 0.27 s in the table count on 0.07 s of that. Switched off, nothing is carried and the tracking is what it was. OBS comes first: when it shows 2 % of its pictures late, nothing is carried for five minutes, and the log says so. The program's own pictures give another 0.05 to 0.06 s, which makes the 0.16 to 0.20 s. Making the part around him small costs OBS's video thread time, so the plugin measures that on the computer it runs on and uses them only while it can take it (`src/x70-places-gate.hpp`); otherwise the places come from the own feed. All of these times are calculated on that recording: none has been seen on the real camera yet.
 
 **The log when the camera is off.** On 31 December OBS stayed open after the service with the head switched off, and the session log went on at 30 rows a second: 37 MB an hour, which fills the log server's free space within a day. When the head has not answered for two minutes the log now gets one row in ten seconds, and every row again as soon as it answers (`test-x70-v2 head-off`).
 

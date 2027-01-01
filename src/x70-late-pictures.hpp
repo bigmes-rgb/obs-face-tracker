@@ -42,6 +42,7 @@ public:
 		showing = known && (showing ? now > QUIET : now >= SHOW);
 	}
 	float share() const { return now; }   // of the pictures of the last SPAN seconds
+	bool sure() const { return known; }   // (long enough counted to say so)
 	bool show() const { return showing; } // worth a line in the dock
 
 private:

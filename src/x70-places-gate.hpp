@@ -16,7 +16,9 @@ public:
 	static constexpr int TRY = 60;        // pictures made and thrown away first
 	static constexpr float MEAN = 0.5f;   // ms a picture may take on average ...
 	static constexpr float SLOW = 1.5f;   // ... and 95 of 100 at most
-	static constexpr float BUSY = 0.75f;  // share of the time between two pictures OBS may need for one
+	static constexpr float BUSY = 0.75f;  // share of the time between two pictures OBS may need for one ...
+	static constexpr float CALM = 0.9f;   // ... and while it shows none late
+	static constexpr float NONE = 0.001f; // that is: fewer than this, of the last 20 s
 	static constexpr double REST = 300.0; // s without, after it did not hold
 
 	// The smooth shot was switched on.
@@ -37,7 +39,8 @@ public:
 	}
 
 	// With every picture of the program. busy: what OBS needs for a picture, as a share of the time it has; late: it shows
-	// pictures late (x70-late-pictures.hpp), share: how many. True when it was just switched on or off: say why().
+	// pictures late (x70-late-pictures.hpp), share: how many, under 0 when that is not known yet. True when it was just
+	// switched on or off: say why().
 	bool step(double t, float busy, bool late, float share)
 	{
 		if (resting) {
@@ -48,7 +51,10 @@ public:
 		if (n < TRY)
 			return false;
 		const float m = mean(), s = slow();
-		if (m < MEAN && s < SLOW && busy < BUSY && !late) {
+		const bool cheap = m < MEAN && s < SLOW;
+		if (cheap && !late && share < 0.0f && busy >= BUSY && busy < CALM)
+			return false; // (in a few seconds it is known whether it shows any late)
+		if (cheap && !late && busy < (share >= 0.0f && share < NONE ? CALM : BUSY)) {
 			const bool was = on;
 			on = true;
 			if (!was)
@@ -59,7 +65,7 @@ public:
 					m, s, 100.0f * busy);
 			return !was;
 		}
-		if (!(m < MEAN) || !(s < SLOW))
+		if (!cheap)
 			snprintf(
 				said, sizeof said,
 				"no program pictures for the tracker for five minutes: one takes %.2f ms here (95 of 100 "
@@ -72,9 +78,11 @@ public:
 				"late",
 				100.0f * share);
 		else
-			snprintf(said, sizeof said,
-				 "no program pictures for the tracker for five minutes: OBS needs %.0f %% of its time",
-				 100.0f * busy);
+			snprintf(
+				said, sizeof said,
+				"no program pictures for the tracker for five minutes: OBS needs %.0f %% of its time, and "
+				"shows %.1f %% of its pictures late",
+				100.0f * busy, 100.0f * std::max(0.0f, share));
 		on = false;
 		resting = true;
 		until = t + REST;

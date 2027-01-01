@@ -51,7 +51,7 @@ The plugin's loop test with it (`./test-x70-v2 <dir> smooth-shot-led`; off the m
 | sets off after them | 0.60 s | 0.35 s | 0.35 s |
 | hardest push: lean, step, walk | 0.66 | 0.33 | 0.34 |
 | ... with the reports missing | 0.68 | 0.72 | 0.57 |
-| the crop at most out of the middle | | 6.9 % | 4.4 % |
+| the crop at most out of the middle | | 6.7 % | 4.4 % |
 
 The same loop on recorded movement that the search of its settings has not seen (`tools/shot-lab/looprec.cpp`: the
 real core and law, the loop test's simulated head, the crop asked for every frame; columns as in "Centring" below,

@@ -19,7 +19,13 @@ namespace x70shot {
 // weight: how much of the answer is used (0 while another camera is on air), for the session log. The program shows a
 // moment before the X70's own feed does, so t is usually a little ahead of now.
 // false: not known (not tracking the X70, not calibrated).
-typedef bool (*ask_fn)(void *who, double t, float margin, float weight, float &x, float &y);
+// spot: the presenter found in this very picture (below), or nullptr.
+struct spot_s
+{
+	double from;  // since the newest place the tracker had taken, of the picture that came in at this moment, ...
+	float dx, dy; // ... they have moved by so much (pixels of the X70's own picture, + right, + down)
+};
+typedef bool (*ask_fn)(void *who, double t, float margin, float weight, const spot_s *spot, float &x, float &y);
 
 // The PTZ filter: there is an X70 being tracked (any thread; a second one takes over). gone() before it is freed.
 void tracker(void *who, ask_fn ask);
@@ -39,9 +45,12 @@ bool in_use();
 struct picture_s
 {
 	std::vector<uint8_t> grey; // at.w x at.h small pixels, each the mean of 4 x 4
-	x70::small_part at; // the part wanted, around the presenter (full_w, full_h: a quarter of the picture's size)
-	double t;           // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
-	double since;       // names the shot: the same number until the next cut
+	x70::small_part at;   // the part wanted, around the presenter (full_w, full_h: a quarter of the picture's size)
+	double t;             // the tracker's clock: when the X70's own feed shows this moment (that is still to come)
+	double since;         // names the shot: the same number until the next cut
+	bool at_once = false; // with the grey values: look for the presenter in them now, on this thread ...
+	bool found = false;   // ... and there they are:
+	spot_s spot = {};
 };
 typedef bool (*see_fn)(void *who, picture_s *p);
 void newer_pictures(void *who, see_fn see); // after tracker()

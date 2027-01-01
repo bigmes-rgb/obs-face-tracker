@@ -49,6 +49,11 @@ public:
 	// this moment (most likely it has not yet); since: names the shot, another number after each cut; width: the full
 	// width of the own feed's picture, in whose pixels the places are. Returns at once.
 	void see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since, int width);
+	// The same, but the body is looked for in it at once, on the caller's thread: a tenth of a millisecond or two. True:
+	// there it is. The very place the small thread would have found, only some hundredths of a second sooner; who takes
+	// the results gets it as ever. False: not found, or one of the other threads is at it (then the small thread does it).
+	bool find_in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+			       int width, result_s &r);
 	// Which part of one is wanted, at.full_w x at.full_h small pixels being the whole: around where the body was last. False:
 	// none (nobody followed, or not known where). Returns at once.
 	bool programme_part(double t, int width, x70::small_part &at);
@@ -68,10 +73,15 @@ private:
 	// carried to the newer pictures; 'newest' is where it is in the newest one. False when it cannot be.
 	bool carry_from(const result_s &r, const float kp[PT_KP][3], int at_run, result_s &newest,
 			body_carry::area_s &area);
-	bool carried_place(const body_carry &c, result_s &r) const; // (with 'carry_mutex' held)
-	void carry_for(int at_run);                                 // (the same)
-	void hand_over(const result_s &r, int at_run);              // (with 'mutex' held)
-	void was_at(const body_carry::area_s &a, int at_run);       // (the same)
+	bool in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since, int width,
+			  int at_run, result_s &r, body_carry::area_s &area); // (with 'carry_mutex' held)
+	bool carried_place(const body_carry &c, result_s &r) const;           // (the same)
+	void carry_for(int at_run);                                           // (the same)
+	// (with 'mutex' held: a programme picture for the small thread; the oldest goes when there are too many)
+	void wait_in_line(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since, int width);
+	void not_too_many();
+	void hand_over(const result_s &r, int at_run);        // (with 'mutex' held)
+	void was_at(const body_carry::area_s &a, int at_run); // (the same)
 
 	pthread_t thread, carry_thread;
 	pthread_mutex_t mutex;
@@ -102,6 +112,7 @@ private:
 	};
 	std::deque<seen_s> seen; // pictures the carrying has not done yet
 	double seen_t = 0.0, seen_prog_t = 0.0;
+	int prog_waiting = 0; // programme pictures among them, and the one in hand
 	pthread_cond_t seen_cond;
 	int run = 0;              // counts the starts and stops: a place carried from before one is not handed over
 	int handed_run = -1;      // (the newest place handed over,

@@ -176,6 +176,28 @@ int main()
 			snprintf(what, sizeof what, "%d late after 3 s, at %d pictures a second: handed on", ones, fps);
 			check(g.hand_on() == (ones == 1), what, g.hand_on(), ones == 1 ? "1" : "0");
 		}
+	printf("== the second one, with words of its own\n");
+	{
+		x70::places_gate g("so it is", "not so");
+		for (int i = 0; i < 100; i++) {
+			g.step(i / 60.0, 0.4f, false, 0.0f);
+			g.made(0.1f);
+		}
+		const bool on = g.hand_on() && std::strstr(g.why(), "so it is: one takes 0.10 ms") == g.why();
+		for (int i = 100; i < 200; i++) {
+			g.step(i / 60.0, 0.4f, false, 0.0f);
+			g.made(0.7f);
+		}
+		check(on && !g.hand_on() && std::strstr(g.why(), "not so for five minutes: one takes") == g.why(),
+		      "on, and off when it takes 0.7 ms", g.mean(), "said both times");
+		g.start();
+		for (int i = 0; i < 100; i++) {
+			g.step(1000.0 + i / 60.0, 0.4f, false, 0.0f);
+			g.made(0.1f);
+		}
+		check(std::strstr(g.why(), "so it is: ") == g.why(), "...the same after it is switched on again", 1,
+		      "yes");
+	}
 	printf("== switched off and on again\n");
 	{
 		x70::places_gate g;

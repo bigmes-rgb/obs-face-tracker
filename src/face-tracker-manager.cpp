@@ -27,6 +27,8 @@
 #define DIR_POSE "pose_model"
 #define DIR_FOLLOW "follow_model"
 
+static const double SPOT_FROM = 0.15; // s: a place found on the spot counts from one the tracker took this lately
+
 bool face_tracker_manager::person_engine_available()
 {
 #ifdef WITH_NCNN
@@ -361,16 +363,20 @@ inline void face_tracker_manager::stage_to_detector()
 				// The follower: started (again) on the presenter as found in this look's picture, stopped when
 				// there is nobody to follow or it has slid onto someone else.
 				if (follow) {
-					if (presenter.follow_stop_wanted())
+					if (presenter.follow_stop_wanted()) {
 						follow->stop_following();
+						taken_t = 0.0;
+					}
 					float fx0, fy0, fx1, fy1;
 					if (follow_on && det_tex && !follow->model_error() &&
 					    presenter.follow_wanted(fx0, fy0, fx1, fy1)) {
 						follow->anchor(det_tex, det_tex_t, fx0, fy0, fx1, fy1);
+						taken_t = 0.0;
 						presenter.follow_started();
 					} else if (!follow_on && presenter.following()) {
 						presenter.follow_reset();
 						follow->stop_following();
+						taken_t = 0.0;
 					}
 				}
 				float bx, by;
@@ -591,8 +597,14 @@ void face_tracker_manager::stage_to_follower()
 	const double now = (double)os_gettime_ns() * 1e-9;
 	late.add(now, obs_get_lagged_frames(), obs_get_total_frames()); // (also while nobody is followed: no gaps)
 	for (const auto &r : res) {
-		if (!presenter.follow_update(r.t, r.x0, r.y0, r.x1, r.y1, r.score))
+		const bool took = presenter.follow_update(r.t, r.x0, r.y0, r.x1, r.y1, r.score);
+		if (!took)
 			follow_rejects++;
+		taken_t = took ? std::max(taken_t, r.t) : 0.0;
+		if (taken_t == r.t) {
+			taken_x = 0.5f * (r.x0 + r.x1);
+			taken_y = r.y0;
+		}
 		if (!r.carried || r.ms > 0) { // (a place only carried to a newer picture is not a run of the follower)
 			follow_results++;
 			follow_ms_sum += r.ms;
@@ -670,6 +682,24 @@ void face_tracker_manager::see_programme(std::vector<uint8_t> &&grey, const x70:
 		follow->see_programme(std::move(grey), at, t, since, (int)crop_cur.x1);
 #else
 	(void)grey, (void)at, (void)t, (void)since;
+#endif
+}
+
+bool face_tracker_manager::find_in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t,
+					     double since, double &from, float &dx, float &dy)
+{
+#ifdef WITH_NCNN
+	follower_thread::result_s r;
+	if (!follow || grey.size() != (size_t)at.w * (size_t)at.h ||
+	    !follow->find_in_programme(std::move(grey), at, t, since, (int)crop_cur.x1, r))
+		return false;
+	from = taken_t;
+	dx = 0.5f * (r.x0 + r.x1) - taken_x;
+	dy = r.y0 - taken_y;
+	return taken_t > 0.0 && t > taken_t && t - taken_t < SPOT_FROM && std::isfinite(dx) && std::isfinite(dy);
+#else
+	(void)grey, (void)at, (void)t, (void)since, (void)from, (void)dx, (void)dy;
+	return false;
 #endif
 }
 

@@ -53,6 +53,15 @@ int main()
 	check(!l.show(), "the counters start again: nothing is said from 5 s of them", l.share(), "no");
 	run(10, 0.5);
 	check(l.show(), "...then it counts on", l.share(), "yes");
+	// nobody asks for ten minutes, and OBS was late in some of them (6 % in all); asked again, all is in time
+	run(60, 0.0);
+	check(!l.show(), "in time again", l.share(), "no");
+	t += 600;
+	all += 36000;
+	late += 2160;
+	said_at = -1.0;
+	run(60, 0.0);
+	check(said_at < 0.0, "late while nobody asked: nothing is said of it afterwards", l.share(), "no");
 	printf("%s: %d check(s) failed\n", failures ? "FAILED" : "PASSED", failures);
 	return failures != 0;
 }

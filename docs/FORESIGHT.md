@@ -116,8 +116,8 @@ It runs only while the smooth shot is switched on (`x70shot::in_use()`), and not
 
 **At a cut: is this picture the X70's?** `feed_match::live()` in `src/x70-feed-match.*` answers for the newest picture, at once.
 
-- A picture belongs to the same shot as long as it goes on from the one before, and from the one before that.
-- Every own picture is compared with the programme picture of its moment. What that says holds for the newer pictures of that shot.
+- A picture belongs to the same shot as long as it goes on from the one before, and from the one before that (0.4 alike).
+- Every own picture is compared with the programme picture of its moment. What that says holds for the newer pictures of that shot, for up to 2.2 s without a new own picture (a busy USB bus).
 - Right after a cut there is only the newest own picture, 50 to 90 ms older. It has to be clearly alike (0.5). In doubt the answer is no: no place, no crop.
 - After every cut the carrying starts from nothing. A place is never carried from one shot into another.
 
@@ -127,14 +127,21 @@ It runs only while the smooth shot is switched on (`x70shot::in_use()`), and not
 | one picture to the next with the X70 on air, 129,270 pictures | never less than 0.67 |
 | 19 real cuts in three recordings, one picture to the next | never more than 0.14 |
 | made-up cuts between real stretches: 50 to 90 ms apart, noise, up to 8 % of the pictures lost | 2,785 cuts to the X70 and as many away: no picture of another camera was ever taken for the X70's. The X70 was known on its first picture 2,775 times, the other 10 times within 0.07 s |
-| fades of half a second | the X70's from 0.32 s on, no longer after 0.36 s |
+| the same again with the rules as they are now, 27 Dec and 29 Nov | 2,394 cuts to the X70 and as many away: all right on the first picture |
+| fades of half a second | the X70's from 0.32 s on, no longer after 0.37 s (at most 0.53); 1 wrong picture in 1,173 fades |
+| fades of a second | the X70's from 0.55 s on, no longer after 0.64 s (at most 0.93) |
+| **false drops**: whole recordings, each shot of 20 s or more as if the X70 were on air all through it | |
+| 27 Dec, 1.8 h, 60 pictures a second | none; also none with titles coming and going, none in 682 stalls of the own feed of 1 or 2 s |
+| 28 Nov, 0.16 h, 30 a second | none, the same |
+| 29 Nov, 2.9 h, 30 a second | 10 (26 pictures in all), where a close-up camera is swung round fast or somebody covers it; none in the 68 minutes of the preacher at the pulpit |
 
-So the threshold does not rest on 5 or 6 cuts any more. But all of this is one church's cameras, and the other cameras' pictures are from one service.
+So the threshold does not rest on 5 or 6 cuts any more. But all of this is one church's cameras. In the whole recordings the own feed is made from the programme (a tenth of a second later, every second picture, noise), because nobody has recorded the two together.
 
 **Known limits**
 
 - A blend of 0.05 to 0.1 s is neither a cut nor a fade: 2 or 3 pictures of the next camera are still taken for the X70's. The switcher cuts hard, so this should not come up.
-- The offset between the feeds has to be known first. It is learnt while the X70 is on air and moves; until then nothing is handed on and no crop is made.
+- If the switcher fades to another camera while the own feed stalls, the X70's crop can stay on for up to 2.2 s. At a hard cut it does not.
+- The offset between the feeds has to be known before pictures are handed on. It is learnt while the X70 is on air and moves (2 s in the middle, 5 s at most in 9 of 10 shots). Its first value is up to 16 ms off and settles within a second or so. The smooth shot keeps the last one for the next start.
 - It is used only while the tracker looks at the whole picture of the X70, and only while nobody else is near the preacher.
 
 **Cost**
@@ -150,6 +157,12 @@ So the threshold does not rest on 5 or 6 cuts any more. But all of this is one c
 - With more busy threads than cores (6 on 4) the pose comes only 1 to 2 times a second. Then the carrying runs out between two poses and the place is old, as it was before. The video thread still does not wait.
 
 **How to switch it on.** It is off. The smooth shot filter has a setting for it that is not shown, `program_places`; what it costs on the church's PC has to be measured first. The crop itself does not need it.
+
+**The measurement makes itself.** While the smooth shot is switched on, three programme pictures a minute are made small and thrown away. The line the smooth shot writes to OBS's log every minute ends with what that took, and what its other work took for each picture, both on OBS's video thread:
+
+`0.24 ms of work a picture (most 0.73), making one small for the tracker 0.05 ms (most 0.07, 3 tried)`
+
+(These are from a test with small pictures, so the second number says nothing about the church.) At 60 pictures a second OBS has 16.7 ms for each. My advice: switch `program_places` on if making one small takes under 2 ms, and under 5 ms at most, over a whole service.
 
 **Not proven yet:** none of it has run on the church PC. The filter's part runs in a real OBS core (`tests/test-x70-smooth-shot.cpp`), the carrying itself only on recordings. In the tests both feeds come from the same recording of the stream (640 by 360), and the difference between a USB camera picture and a capture card's is only imitated.
 

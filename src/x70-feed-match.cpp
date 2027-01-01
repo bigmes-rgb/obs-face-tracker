@@ -122,7 +122,7 @@ void feed_match::live_program(const feed_thumb &f)
 	const bool first = k == 0 || f.t - fresh[k - 1].t > 0.1 || f.contrast < 3.0f ||
 			   feed_alike(fresh[k - 1].p, n.p) < GOES_ON ||
 			   (k > 1 && fresh[k - 2].t >= run_t && f.t - fresh[k - 2].t < 0.05 &&
-			    feed_alike(fresh[k - 2].p, n.p) < GOES_ON_2);
+			    feed_alike(fresh[k - 2].p, n.p) < GOES_ON);
 	const double dt = fresh.empty() ? 0.0 : f.t - fresh.back().t;
 	if (first) {
 		run_t = f.t;

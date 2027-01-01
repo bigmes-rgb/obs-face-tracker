@@ -100,6 +100,25 @@ struct shot_settings
 	float with_him = 0.0f;
 	float with_share = 1.0f;
 	float go_speed = 0.12f; // widths / s he is taken to reach once word comes that he goes (see sure())
+	// A walk (for no hold; optional, see docs/SHOT-PLANNER.md for what each buys and costs). Once he has kept going
+	// one way (from walk_from s on, fully walk_over s later), the picture is asked for at least the motor's own
+	// speed his way, up to his own ('walk' of it; what 'stand', 'ride', with_share and guess_dead take off his
+	// speed is for the first moment of a move, when it may still be a lean). And it closes what it is behind him: by
+	// the distance over close_s seconds, never faster than close_share of the speed it is asked for anyway, so not
+	// while he stands. walk 0 / close_s 0: not used.
+	float walk = 0.0f;
+	float close_s = 0.0f;
+	float close_share = 0.33f;
+	float walk_from = 0.2f; // s he has to have kept going before any of that, and over how long it comes in
+	float walk_over = 0.3f;
+	// In a walk the motor is taken to keep following him (0 .. 1: its speed goes towards this much of his own, slowly
+	// from standing) where the plan looks beyond the head's newest report (cam_guess), and not to stop there.
+	float cam_follows = 0.0f;
+	// Going on to him (for no hold): when he stops and the picture is still behind him, it keeps what it has of its own
+	// speed, fading over land_fade seconds, and comes to him over land_s seconds: it arrives on him instead of
+	// stopping short. It never speeds up for this, so a picture that stands stays. land_s 0: not used.
+	float land_s = 0.0f;
+	float land_fade = 0.5f;
 	static shot_settings pan() { return shot_settings(); }
 	// The stream NOT held back: the picture goes out as it comes in, and the news of him is older than the frame asked
 	// for (about 0.12 s today). The plan is then made on a guess of where he goes from his newest reading, and the

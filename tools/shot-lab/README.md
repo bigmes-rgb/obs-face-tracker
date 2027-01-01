@@ -21,6 +21,8 @@ run the plugin. The movement recordings the searches ran on are not in the repos
 Python (numpy):
 
 - `felt.py`: the measures, "what a viewer notices".
+- `centring.py`: where the person is in the picture and how much of its room the crop uses, on a real service log, one
+  row per candidate of `candidates.json`; `hard.py`: what the hard pushes on a log are.
 - `lag.py`: the measures for a picture that is not held back: how long after the person the picture sets off, hard
   pushes split by what the person does at that moment, how fast the picture drifts while they stand.
 - `lab.py`: runs `shotsim` over the recordings named in `sets.json` (copy `sets.example.json`) and prints tables,

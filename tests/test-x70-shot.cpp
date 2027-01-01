@@ -128,6 +128,9 @@ struct feed
 	// planner's settings for that.
 	bool live = false;
 	float hold = 0.0f; // ... or held back only this long, s, with the settings for that
+	// The news of him older for a while (the fresher source has stopped): from old_t0 for old_len s it is old_extra s
+	// older than 'look' says; up to three such spells, old_every s apart
+	double old_t0 = -1.0, old_len = 0.0, old_extra = 0.0, old_every = 0.0;
 	// Word for the planner on whether he is setting off (sure()): from word_t0 to word_t1, how sure (0 .. 1), which way
 	double word_t0 = -1.0, word_t1 = -1.0;
 	float word_p = 0.5f;
@@ -199,6 +202,10 @@ static shot run(const stage_path &p, const feed &f)
 		if (tf > T)
 			break;
 		const double now = tf + lat + f.look;
+		double older = 0.0;
+		for (int i = 0; i < 3 && f.old_t0 >= 0.0; i++)
+			if (tf >= f.old_t0 + i * f.old_every && tf < f.old_t0 + i * f.old_every + f.old_len)
+				older = f.old_extra;
 		const auto t0 = std::chrono::steady_clock::now();
 		const long mem0 = memory_requests;
 		if (f.cut_at >= 0.0 && !cut_done && tf >= f.cut_at) {
@@ -208,7 +215,7 @@ static shot run(const stage_path &p, const feed &f)
 		// what has reached the plugin by now, in the order it came
 		for (;;) {
 			const double tc = (double)ic * 0.025; // the head reports its angle 40 times a second
-			const bool hc = tc <= now, hh = ih < tap.size() && tap[ih].t_ready <= now;
+			const bool hc = tc <= now, hh = ih < tap.size() && tap[ih].t_ready <= now - older;
 			if (!hc && !hh)
 				break;
 			if (hc && (!hh || tc <= tap[ih].t_ready)) {
@@ -601,6 +608,26 @@ static int live_checks()
 		      sign < 0 ? "-30 ms: no hard push (widths/s2)" : "+30 ms: no hard push (widths/s2)");
 		below(travel(s, 12.0, 22.0, SEEN), 0.02,
 		      "        the picture stands 2 s after he does (travel seen, widths)");
+	}
+
+	printf("The news now 0.05 s old, now 0.14 s (the fresher source stops for 2 s at a time): standing, a walk, standing\n");
+	{
+		feed f = normal;
+		f.look = hold - 0.05;
+		f.old_t0 = 3.0; // older from 3 to 5 (he stands), 7 to 9 (he walks), 11 to 13 (he stands again)
+		f.old_len = 2.0;
+		f.old_every = 4.0;
+		f.old_extra = 0.09;
+		const shot s = run(made_up({{6.0f, 10.0f, 0.45f}}, 18.0f), f);
+		note(s);
+		below(travel(s, 2.5, 5.5, SEEN), 0.005,
+		      "no bump while he stands (travel seen from 2.5 to 5.5 s, widths)");
+		below(top_push(s, 2.5, 5.5), 0.03, "... nor a push (widths/s2)");
+		below(top_push(s, 6.0, 10.5), L_WALK_PUSH,
+		      "the walk is as soft as with steady news (hardest push, widths/s2)");
+		below(jolt60(s, 6.0, 10.5), 1.0, "... with no jolt between frames where the news changes (widths/s2)");
+		below(out_and_back(s, 4.0, 16.0), 0.005, "the picture never turns back (widths)");
+		below(top_push(s, 11.5, 14.5), 0.06, "no push where it changes after he has stopped (widths/s2)");
 	}
 
 	printf("Older and rougher news: 0.2 s old, 17 readings a second, twice the jitter; a walk, then standing\n");

@@ -22,5 +22,26 @@
   "with_him": 0,
   "with_share": 1,
   "speed_noise": 0
+ },
+ "rides": {
+  "walk": 1,
+  "cam_follows": 1
+ },
+ "lands": {
+  "walk": 1,
+  "cam_follows": 1,
+  "close_s": 2,
+  "land_s": 0.5,
+  "land_fade": 0.5
+ },
+ "lands-fully": {
+  "walk": 1,
+  "cam_follows": 1,
+  "close_s": 2,
+  "land_s": 0.5,
+  "land_fade": 2
+ },
+ "looks-ahead": {
+  "cam_guess": 1
  }
 }

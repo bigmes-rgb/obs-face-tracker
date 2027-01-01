@@ -381,7 +381,8 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	while (last >= -NBACK && st[last + NBACK] != 1)
 		last--;
 	const bool end_seen = last >= -NBACK && last == kend - 1;
-	double v_end = 0.0;
+	double v_end = 0.0, v_raw = 0.0; // his speed at the end of what is known: as the guess uses it, and as it is
+	double kept = 0.0, going = 0.0;  // 0 .. 1: he has kept going one way, it is a walk; and 'walk' of that
 	if (end_seen) {
 		const int span = std::max(1, (int)std::lround(std::max((double)set.speed_span, reach_s) / h));
 		int a = last;
@@ -390,6 +391,17 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		if (a < last)
 			v_end = (x[last + NBACK] - x[a + NBACK]) / ((last - a) * h);
 		v_end = std::max(-0.6, std::min(0.6, v_end));
+		v_raw = v_end;
+		// how long he has kept going that way (as far back as his place is kept: 0.7 s)
+		if ((set.walk > 0.0f || set.cam_follows > 0.0f) && std::fabs(v_end) > 0.03) {
+			int j = last;
+			while (j - span >= -NBACK && st[j + NBACK] == 1 && st[j - span + NBACK] == 1 &&
+			       (x[j + NBACK] - x[j - span + NBACK]) / (span * h) * (v_end > 0 ? 1.0 : -1.0) > 0.03)
+				j--;
+			const double held = (last - j) * h;
+			kept = std::max(0.0, std::min(1.0, (held - set.walk_from) / std::max(0.05f, set.walk_over)));
+			going = set.walk * kept;
+		}
 		// (a speed this small at the end of what is known is the jitter of his readings as likely as a move: it
 		// is not carried on into the guess)
 		if (set.guess_dead > 0.0f)
@@ -427,12 +439,14 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	}
 	// his speed, the camera, and how far the picture may be from it
 	double vs[NMAX], q[NMAX];
+	double vw[NMAX]; // his whole speed at the guessed steps (nothing taken off), for a walk
 	bool qk[NMAX];
 	const int span = std::max(1, (int)std::lround(std::max((double)set.speed_span, reach_s) / h));
 	double q_last = 0.0;
 	bool q_any = false;
 	for (int k = 0; k < n; k++) {
 		vs[k] = 0.0;
+		vw[k] = 0.0;
 		if (st[k + NBACK] == 1) {
 			int a = k, b = k;
 			while (a > -NBACK && k - a < span && st[a - 1 + NBACK] == 1)
@@ -444,6 +458,7 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 		} else if (st[k + NBACK] == 2) {
 			const double f = fade_told > 1e-3 ? fade_told : 1e-3;
 			vs[k] = go_told ? vg[k + NBACK] : v_end * std::exp(-(k - last) * h / f);
+			vw[k] = v_raw * std::exp(-(k - last) * h / f);
 		}
 		double d = 0.0;
 		qk[k] = t0 + k * h <= t_c + 1e-9 && camera_at(t0 + k * h, d);
@@ -470,12 +485,22 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	if (set.cam_guess > 0.0f && cn >= 2) {
 		double at_end = 0.0, v_c = 0.0;
 		if (camera_at(t_c, at_end, &v_c)) {
-			const double tau = 0.3;
+			// (in a walk the motor does not stop: it keeps following him, so its speed goes towards his own; from
+			// standing it takes the motor the better part of a second, and the plan must not count on it sooner)
+			const double follows = set.cam_follows * kept;
+			const double tau = 0.3 + 0.5 * follows;
+			const double vh0 = follows * v_raw;
+			double walked = 0.0, dt_before = 0.0;
 			for (int k = 0; k < n; k++) {
 				const double dt = t0 + k * h - t_c;
 				if (qk[k] || dt <= 0.0 || dt > set.cam_guess)
 					continue;
-				q[k] = (at_end + v_c * tau * (1.0 - std::exp(-dt / tau)) - org) / w;
+				if (follows > 0.0) {
+					walked += follows * vw[k] * (dt - dt_before);
+					dt_before = dt;
+				}
+				q[k] = (at_end + (v_c - vh0 * w) * tau * (1.0 - std::exp(-dt / tau)) - org) / w +
+				       walked;
 				qg[k] = true;
 			}
 		}
@@ -501,6 +526,17 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 	if (!free)
 		for (int i = 0; i < 3; i++)
 			past[i] = (past_deg[i] - org) / w;
+	const double v_start = free ? 0.0 : (past[0] - past[1]) / h; // the picture's speed where the plan begins
+	double land[NMAX];
+	for (int k = 0; k < n; k++)
+		land[k] = 0.0;
+	// the motor's own speed lately, widths / s
+	double cam_v = 0.0;
+	if (set.walk > 0.0f && cn >= 2) {
+		double a0 = 0.0, a1 = 0.0;
+		if (camera_at(t_c, a1) && camera_at(t_c - 0.15, a0))
+			cam_v = (a1 - a0) / 0.15 / w;
+	}
 
 	const double c1[2] = {1.0 / h, -1.0 / h};
 	const double c2[3] = {1.0 / (h * h), -2.0 / (h * h), 1.0 / (h * h)};
@@ -536,8 +572,25 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 			if (k >= 1 || !free) { // speed
 				const double v = (pos(k) - pos(k - 1)) / h;
 				const double free_v = s >= 1 ? set.creep : std::max(set.creep, set.lost_speed);
-				const double up = std::max(free_v, (double)set.ride * vs[k] - set.stand);
-				const double dn = std::max(free_v, -(double)set.ride * vs[k] - set.stand);
+				double up = std::max(free_v, (double)set.ride * vs[k] - set.stand);
+				double dn = std::max(free_v, -(double)set.ride * vs[k] - set.stand);
+				if (going > 0.0) { // a walk: his whole speed is free, and what closes the gap
+					up = std::max(up, going * vw[k] * (1.0 + set.close_share));
+					dn = std::max(dn, -going * vw[k] * (1.0 + set.close_share));
+				}
+				land[k] = 0.0;
+				if (set.land_s > 0.0f && s >= 1 &&
+				    !free) { // going on to him at what is left of its own speed
+					const double e = x[k + NBACK] - c[k];
+					if (e * v_start > 0.0) {
+						land[k] = std::fabs(v_start) * std::exp(-(k + 1) * h / set.land_fade);
+						const double fv = std::min(std::fabs(e) / set.land_s, land[k]);
+						if (e > 0)
+							up = std::max(up, fv);
+						else
+							dn = std::max(dn, fv);
+					}
+				}
 				B.add(k, 2, c1, up,
 				      h * set.still_price / (4.0 * std::sqrt((v - up) * (v - up) + ev * ev)), past);
 				B.add(k, 2, c1, -dn,
@@ -554,8 +607,37 @@ void shot_planner::solve(int64_t first, const double *past_deg, bool free, doubl
 				const double share_k = lean_go > 0.0 ? set.with_share + (1.0 - set.with_share) * lean_go
 								     : set.with_share * (1.0 + lean_go);
 				const double a = std::fabs(vs[k]) * set.ride - stand_k;
-				const double vt = a > 0.0 ? (vs[k] > 0 ? a : -a) * share_k : 0.0;
-				B.add(k, 2, c1, vt, h * set.with_him, past);
+				double vt = a > 0.0 ? (vs[k] > 0 ? a : -a) * share_k : 0.0;
+				if (going > 0.0) { // a walk: at least the motor's own speed his way, up to his own
+					const double sg = vw[k] > 0 ? 1.0 : -1.0;
+					const double with_cam = std::max(0.0, std::min(std::fabs(vw[k]), sg * cam_v));
+					if (with_cam > std::fabs(vt))
+						vt += going * (sg * with_cam - vt);
+				}
+				// ... and it closes what it is behind him: slowly while it moves with him anyway, and when he
+				// stops it goes on to him, more and more slowly (never faster than it is going already)
+				const double e = x[k + NBACK] - c[k];
+				double cap = set.close_s > 0.0f && s >= 1 ? set.close_share * std::fabs(vt) : 0.0;
+				double tau = set.close_s;
+				if (land[k] > 0.0 && e * vt >= 0.0) {
+					const double more = land[k] - std::fabs(vt);
+					if (std::min(std::fabs(e) / set.land_s, more) >
+					    (cap > 0.0 ? std::min(std::fabs(e) / set.close_s, cap) : 0.0)) {
+						cap = more;
+						tau = set.land_s;
+					}
+				}
+				if (cap > 0.0) {
+					const double gap = e / tau;
+					if (std::fabs(gap) < cap) {
+						const double cc[2] = {1.0 / h + 1.0 / tau, -1.0 / h};
+						B.add(k, 2, cc, vt + x[k + NBACK] / tau, h * set.with_him, past);
+					} else {
+						B.add(k, 2, c1, vt + (gap > 0 ? cap : -cap), h * set.with_him, past);
+					}
+				} else {
+					B.add(k, 2, c1, vt, h * set.with_him, past);
+				}
 			}
 			if (k >= 2 || !free) { // push
 				const double a = (pos(k) - 2 * pos(k - 1) + pos(k - 2)) / (h * h);

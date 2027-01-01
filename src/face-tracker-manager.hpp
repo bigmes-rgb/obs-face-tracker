@@ -85,8 +85,11 @@ public: // properties
 	look_pace pace;             // ... and when it may take all of it
 	double look_start_s = -1e9; // when the last look began
 	const texture_object *follow_offered = nullptr;
-	double follow_last_t = 0.0;                                    // picture time of the follower's latest result
-	x70::late_pictures late;                                       // OBS's own count of pictures shown late ...
+	double follow_last_t = 0.0; // picture time of the follower's latest result
+	x70::late_pictures late;    // OBS's own count of pictures shown late ...
+	double taken_t =
+		0.0; // the newest place the tracker took from the follower (0: none, or the last was refused) ...
+	float taken_x = 0.0f, taken_y = 0.0f;                          // ... and where: the middle of the box, its top
 	double carry_again = 0.0;                                      // ... and until when nothing is carried for that
 	float follow_latency = 0.0f;                                   // how old its knowledge is on average, s
 	float det_latency = 0.0f;                                      // the same for the detector's looks
@@ -135,6 +138,11 @@ public:
 	// (follower_thread::programme_part)? Then see_programme() with that part. (OBS's video thread.)
 	bool wants_programme(double t, x70::small_part &at);
 	void see_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since);
+	// The same, and they are looked for in it at once (follower_thread::find_in_programme). True: found, and by how much
+	// they have moved (pixels of the camera's own picture, + right, + down) since the picture of time 'from', the newest
+	// place the tracker itself has taken: what it holds against a place, it holds against this one too.
+	bool find_in_programme(std::vector<uint8_t> &&grey, const x70::small_part &at, double t, double since,
+			       double &from, float &dx, float &dy);
 
 	static void get_properties(obs_properties_t *);
 	static void get_defaults(obs_data_t *settings);

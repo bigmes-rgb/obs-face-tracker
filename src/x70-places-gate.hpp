@@ -4,6 +4,8 @@
 // it is measured on the computer it runs on. At first the pictures are only made, timed and thrown away. When that was cheap
 // and OBS has time to spare, the tracker gets them, and it is measured on. As soon as it does not hold any more it stops,
 // at once, and is tried again five minutes later.
+// The same once more for the next step: whether the presenter is looked for in the picture at once, on OBS's video thread too,
+// so that the very picture that goes out is cropped by where they are in it.
 // No dependency on OBS: tests/test-x70-places-gate.cpp.
 
 #include <algorithm>
@@ -21,8 +23,19 @@ public:
 	static constexpr float NONE = 0.001f; // that is: fewer than this, of the last 20 s
 	static constexpr double REST = 300.0; // s without, after it did not hold
 
+	// What is said of it in the log, when it is so and when it is not.
+	explicit places_gate(const char *so = "the tracker gets the program's pictures",
+			     const char *not_so = "no program pictures for the tracker")
+		: yes(so), no(not_so)
+	{
+	}
+
 	// The smooth shot was switched on.
-	void start() { *this = places_gate(); }
+	void start()
+	{
+		const places_gate fresh(yes, no);
+		*this = fresh;
+	}
 
 	// t: seconds. Is a picture to be made now, and does the tracker get it?
 	bool make(double t) const { return !(resting && t < until); }
@@ -60,29 +73,21 @@ public:
 			if (!was)
 				snprintf(
 					said, sizeof said,
-					"the tracker gets the program's pictures: one takes %.2f ms here (95 of 100 under "
-					"%.2f), and OBS needs %.0f %% of its time",
-					m, s, 100.0f * busy);
+					"%s: one takes %.2f ms here (95 of 100 under %.2f), and OBS needs %.0f %% of its time",
+					yes, m, s, 100.0f * busy);
 			return !was;
 		}
 		if (!cheap)
-			snprintf(
-				said, sizeof said,
-				"no program pictures for the tracker for five minutes: one takes %.2f ms here (95 of 100 "
-				"under %.2f)",
-				m, s);
+			snprintf(said, sizeof said,
+				 "%s for five minutes: one takes %.2f ms here (95 of 100 under %.2f)", no, m, s);
 		else if (late)
-			snprintf(
-				said, sizeof said,
-				"no program pictures for the tracker for five minutes: OBS shows %.1f %% of its pictures "
-				"late",
-				100.0f * share);
+			snprintf(said, sizeof said, "%s for five minutes: OBS shows %.1f %% of its pictures late", no,
+				 100.0f * share);
 		else
 			snprintf(
 				said, sizeof said,
-				"no program pictures for the tracker for five minutes: OBS needs %.0f %% of its time, and "
-				"shows %.1f %% of its pictures late",
-				100.0f * busy, 100.0f * std::max(0.0f, share));
+				"%s for five minutes: OBS needs %.0f %% of its time, and shows %.1f %% of its pictures late",
+				no, 100.0f * busy, 100.0f * std::max(0.0f, share));
 		on = false;
 		resting = true;
 		until = t + REST;
@@ -117,7 +122,8 @@ private:
 	int n = 0, first = 0;
 	bool on = false, resting = false;
 	double until = 0.0;
-	char said[200] = "";
+	char said[240] = "";
+	const char *yes, *no;
 };
 
 } // namespace x70
